@@ -327,8 +327,7 @@ export const authConfig: NextAuthConfig = {
     },
 
     authorized({ auth, request }) {
-      const { nextUrl } = request;
-      const host = request.headers.get("host");
+      const { nextUrl, headers } = request;
       // important: a session whose refresh token the IdP refused is over, whatever the cookie still
       // holds. Read as signed in, a deep link renders with an expired token and every socket ticket
       // comes back 401; read as signed out, it goes through /auth/signin, which is silent while the
@@ -352,7 +351,7 @@ export const authConfig: NextAuthConfig = {
       if (isOnAuthPage) {
         if (isLoggedIn) {
           const target = safeCallbackPath(nextUrl.searchParams.get("callbackUrl"), nextUrl.origin) ?? "/";
-          return Response.redirect(redirectTo(nextUrl, host, target));
+          return Response.redirect(redirectTo(nextUrl, headers, target));
         }
         return true;
       }
@@ -365,7 +364,7 @@ export const authConfig: NextAuthConfig = {
       // loopback liveness probe is never sent through the public edge.
       if (!isLoggedIn) {
         return Response.redirect(
-          redirectTo(nextUrl, host, "/auth/signin", { callbackUrl: callbackPath(nextUrl) })
+          redirectTo(nextUrl, headers, "/auth/signin", { callbackUrl: callbackPath(nextUrl) })
         );
       }
 
@@ -416,7 +415,7 @@ export const authConfig: NextAuthConfig = {
       const belowPartner = hasMappedRole(userGroups) && !isPartner;
 
       if ((isAdminOrPartnerRoute && belowPartner) || (isAdminOnlyRoute && !isAdmin)) {
-        return Response.redirect(redirectTo(nextUrl, host, "/"));
+        return Response.redirect(redirectTo(nextUrl, headers, "/"));
       }
 
       return true;

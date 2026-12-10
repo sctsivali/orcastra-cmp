@@ -132,12 +132,21 @@ class TheFrontendProbeNeverLeavesTheBox(unittest.TestCase):
         auth = AUTH.read_text()
         self.assertNotIn('new URL("/auth/signin", nextUrl.origin)', auth)
         self.assertNotIn('new URL("/", nextUrl)', auth)
-        self.assertIn('request.headers.get("host")', auth)
         redirects = re.findall(r"Response\.redirect\(\s*(\w+)\(", auth)
         self.assertEqual(redirects, ["redirectTo"] * 3, "three redirects, all through the helper")
+        self.assertEqual(
+            len(re.findall(r"redirectTo\(nextUrl, headers,", auth)), 3,
+            "every redirect hands the helper the request's own headers",
+        )
+        self.assertIn("const { nextUrl, headers } = request;", auth)
         helper = AUTH_REDIRECT.read_text()
         self.assertIn("127", helper)
         self.assertIn("localhost", helper)
+        self.assertIn('headers?.get("host")', helper, "the loopback test reads the request's Host")
+        # The probe sends no X-Forwarded-Proto, so its redirect stays on plain http at 127.0.0.1;
+        # only a request the TLS edge marks https is answered on https.
+        self.assertIn('"x-forwarded-proto"', helper)
+        self.assertRegex(helper, r'=== "https" \? "https" : "http"', "anything but https is http")
         self.assertIn("nextUrl.origin", helper, "a non-loopback host keeps the app origin")
         self.assertNotIn("nextUrl.href", auth, "callbackUrl is relative, so it resolves on whichever origin signs in")
 
