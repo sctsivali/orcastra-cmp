@@ -7,7 +7,7 @@ import type { NextAuthConfig, User, Session } from "next-auth";
 import type { JWT } from "next-auth/jwt";
 import { callbackPath, redirectTo, safeCallbackPath } from "@/lib/auth-redirect";
 import { readGroupsClaim, roleGroups } from "@/lib/token-claims";
-import { Role, hasMappedRole, hasMinimumRole, resolveRoles } from "@/types/rbac";
+import { Role, hasMappedRole, hasMinimumRole, orcastraGroups, resolveRoles } from "@/types/rbac";
 import { forget, grantOnce, holdTombstones, upgradeSpent, type GrantOutcome, type RefreshedFields } from "@/lib/refresh-grants";
 import { REFRESH_FAILED, REFRESH_TOKEN_REVOKED, createIdpClient } from "@/lib/auth-refresh";
 import { tokenStamp } from "@/lib/token-stamp";
@@ -304,14 +304,19 @@ export const authConfig: NextAuthConfig = {
     jwt: jwtCallback,
 
     async session({ session, token }): Promise<Session> {
+      // important: only the groups that map to an Orcastra role reach the page. A shared identity
+      // provider also lists other applications' memberships, which are not this app's to show.
+      // Every role check gives the same answer from this set. An edition's own sign-in writes
+      // token.groups itself, so the filter sits here and covers it too.
+      const groups = orcastraGroups(token.groups);
       return {
         ...session,
         user: {
           ...session.user,
           // Use authentikId (persistent) instead of token.sub (session-based)
           id: token.authentikId || token.sub || "",
-          groups: token.groups || [],
-          roles: token.roles || [],
+          groups,
+          roles: roleGroups(groups),
         },
         // important: never the access token. Everything this returns reaches page JavaScript through
         // /api/auth/session and the layout's hydrated session.

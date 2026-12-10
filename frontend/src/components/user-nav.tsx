@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The signed-in user's menu: avatar, name, roles, a link to the identity provider's account
- * settings, and sign-out.
+ * The signed-in user's menu: avatar, name, Orcastra role, a link to the identity provider's
+ * account settings, and sign-out.
  */
 
 import { useSession } from "next-auth/react";
@@ -17,13 +17,17 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { ExternalLink, LogOut, User, Shield, Loader2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { ExternalLink, LogOut, User, Loader2 } from "lucide-react";
 import { IDP_ACCOUNT_SETTINGS_URL } from "@/lib/identity-provider";
 import { federatedSignOut } from "@/lib/sign-out";
 import { EditionProfileItem } from "@/components/edition-slots";
+import { usePermissions } from "@/hooks/use-permissions";
+import { ROLE_LABELS } from "@/types/rbac";
 
 export function UserNav() {
   const { data: session, status } = useSession();
+  const { highestRole } = usePermissions();
   const [isSigningOut, setIsSigningOut] = useState(false);
 
   // A spinner while the session loads; nothing once it is known there is no user.
@@ -83,28 +87,26 @@ export function UserNav() {
 
       <DropdownMenuContent className="w-64" align="end" forceMount>
         <DropdownMenuLabel className="font-normal">
-          <div className="flex flex-col space-y-2">
-            <div className="flex items-center gap-2">
-              <Avatar className="h-10 w-10">
-                <AvatarImage src={user.image || undefined} alt={user.name || ""} />
-                <AvatarFallback className="bg-primary/10 text-primary font-medium">
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-              <div className="flex flex-col">
-                <p className="text-sm font-medium leading-none">{user.name}</p>
-                <p className="break-all text-xs text-muted-foreground">
-                  {user.email}
-                </p>
-              </div>
+          <div className="flex items-center gap-2">
+            <Avatar className="h-10 w-10">
+              <AvatarImage src={user.image || undefined} alt={user.name || ""} />
+              <AvatarFallback className="bg-primary/10 text-primary font-medium">
+                {initials}
+              </AvatarFallback>
+            </Avatar>
+            <div className="flex min-w-0 flex-col">
+              <p className="text-sm font-medium leading-none">{user.name}</p>
+              <p className="break-all text-xs text-muted-foreground">
+                {user.email}
+              </p>
+              {/* The role this account holds here, never its identity provider groups: a
+                  shared provider also lists other applications' memberships. The access gate
+                  stops an account with no role before this header renders. */}
+              <Badge variant="secondary" className="mt-1.5 w-fit px-2">
+                <span className="sr-only">Role: </span>
+                {ROLE_LABELS[highestRole]}
+              </Badge>
             </div>
-
-            {user.groups && user.groups.length > 0 && (
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <Shield className="h-3 w-3" />
-                <span className="break-words">{user.groups.join(", ")}</span>
-              </div>
-            )}
           </div>
         </DropdownMenuLabel>
 
