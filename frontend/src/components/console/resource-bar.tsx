@@ -25,6 +25,8 @@ import { GRAPHICS_SESSION_PROTOCOL, sessionProtocolLabel } from "@/lib/session-d
 import { useSession } from "next-auth/react";
 import { useInstanceMetrics } from "@/hooks";
 import { useByteFormat } from "@/hooks/use-byte-format";
+import { usePermissions } from "@/hooks/use-permissions";
+import { ROLE_LABELS, roleLabel } from "@/types/rbac";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { InstanceResourceChips, InstanceResourcesPanel } from "./instance-resources";
 
@@ -78,15 +80,6 @@ function formatDuration(seconds: number): string {
   return parts.join(" ");
 }
 
-/** An IdP group name as a role label, ex; "authentik Admins" becomes "Admin". */
-function formatRole(role: string): string {
-  if (!role || role === "unknown") return "User";
-  const cleaned = role
-    .replace(/^authentik\s+/i, "")
-    .replace(/s$/i, "");
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
-
 export function ConsoleResourceBar({
   sessionId,
   instanceName,
@@ -99,9 +92,7 @@ export function ConsoleResourceBar({
   const { data: authSession } = useSession();
   const { formatBytes, formatNetworkRate } = useByteFormat();
   const userEmail = authSession?.user?.email ?? "";
-  const userRole = (authSession?.user as any)?.roles?.[0]
-    ?? (authSession?.user as any)?.groups?.[0]
-    ?? "unknown";
+  const { highestRole } = usePermissions();
 
   const { data: instanceMetrics, isLoading: metricsLoading } = useInstanceMetrics(
     host,
@@ -229,9 +220,9 @@ export function ConsoleResourceBar({
   const isConnected = connectionStatus === "connected";
   const isConnecting = connectionStatus === "connecting" || connectionStatus === "loading";
   const displayDuration = sessionStats?.duration_seconds ?? liveDuration;
-  const displayRole = formatRole(
-    sessionStats?.user?.role || userRole || "unknown"
-  );
+  // The role the session was opened under, as the backend recorded it; the signed-in role until
+  // the first stats poll answers. Never an identity provider group name.
+  const displayRole = roleLabel(sessionStats?.user?.role) ?? ROLE_LABELS[highestRole];
   const displayEmail = sessionStats?.user?.email || userEmail || "";
   // The display session is named as the Sessions page lists it, so the bar and the table agree.
   const displayProtocol =

@@ -24,7 +24,7 @@ import httpx
 
 from app.core.auth import AuthenticatedUser
 from app.core.config import get_settings
-from app.core.rbac import AUTHENTIK_GROUP_MAP, Role, get_highest_role
+from app.core.rbac import Role, get_highest_role, group_role
 
 logger = logging.getLogger(__name__)
 
@@ -284,24 +284,23 @@ def _mapped_role(groups: list[Any]) -> tuple[Role, tuple[str, ...]]:
                 "Authentik returned invalid group membership data.",
             )
         name = group.get("name")
-        if (
-            not isinstance(name, str)
-            or not name
-            or name != name.strip()
-            or len(name) > 255
-            or any(ord(character) < 32 for character in name)
-        ):
+        if not isinstance(name, str):
             raise AuthorityResponseError(
                 "authentik_groups_invalid",
                 "Authentik returned invalid group membership data.",
             )
-        normalized = name.lower()
-        role = AUTHENTIK_GROUP_MAP.get(normalized)
-        if role is None and normalized.startswith("role_"):
-            role = AUTHENTIK_GROUP_MAP.get(normalized[5:])
-        if role is not None:
-            mapped_roles.add(role)
-            mapped_names.add(normalized)
+        role = group_role(name)
+        if role is None:
+            # Another application's group in a shared identity provider: it grants nothing here,
+            # and its name is not ours to judge, so an odd one must not block this user.
+            continue
+        if name != name.strip() or len(name) > 255 or any(ord(character) < 32 for character in name):
+            raise AuthorityResponseError(
+                "authentik_groups_invalid",
+                "Authentik returned invalid group membership data.",
+            )
+        mapped_roles.add(role)
+        mapped_names.add(name.lower())
 
     highest = get_highest_role(list(mapped_roles))
     if highest not in _ALLOWED_ROLES:

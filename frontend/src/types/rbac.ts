@@ -22,11 +22,19 @@ export const ROLE_HIERARCHY: Record<Role, number> = {
   [Role.ADMIN]: 2,
 };
 
+/** The role as the account menu and the console name it: the house wording, not the group name. */
 export const ROLE_LABELS: Record<Role, string> = {
-  [Role.ADMIN]: "Administrator",
+  [Role.ADMIN]: "Admin",
   [Role.PARTNER]: "Partner",
   [Role.TENANT]: "Tenant",
 };
+
+/** The label for a role value as the backend reports it ("admin"), or null for anything else. */
+export function roleLabel(role: unknown): string | null {
+  return typeof role === "string" && Object.prototype.hasOwnProperty.call(ROLE_LABELS, role)
+    ? ROLE_LABELS[role as Role]
+    : null;
+}
 
 // ---------------------------------------------------------------------------
 // Permissions - mirrors backend Permission enum
@@ -145,21 +153,47 @@ export const AUTHENTIK_GROUP_MAP: Record<string, Role> = {
 // Utility functions
 // ---------------------------------------------------------------------------
 
+const isMappedGroup = (key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(AUTHENTIK_GROUP_MAP, key);
+
+/**
+ * The role one Authentik group name maps to, or null for a group of no meaning here.
+ *
+ * important: an own-property test, not `in`. A group named "constructor" or "role_toString" found
+ * Object.prototype through `in` and counted as a role in the UI.
+ */
+export function groupRole(group: string): Role | null {
+  const key = group.toLowerCase().trim();
+  if (isMappedGroup(key)) return AUTHENTIK_GROUP_MAP[key];
+  if (key.startsWith("role_") && isMappedGroup(key.slice(5))) return AUTHENTIK_GROUP_MAP[key.slice(5)];
+  return null;
+}
+
 /** The roles these Authentik groups map to, with no default: empty means no role at all. */
 export function resolveMappedRoles(groups: string[]): Role[] {
   const roles = new Set<Role>();
-  for (const g of groups) {
-    const key = g.toLowerCase().trim();
-    if (key in AUTHENTIK_GROUP_MAP) {
-      roles.add(AUTHENTIK_GROUP_MAP[key]);
-    } else if (key.startsWith("role_")) {
-      const stripped = key.slice(5);
-      if (stripped in AUTHENTIK_GROUP_MAP) {
-        roles.add(AUTHENTIK_GROUP_MAP[stripped]);
-      }
-    }
+  for (const group of groups) {
+    const role = groupRole(group);
+    if (role) roles.add(role);
   }
   return Array.from(roles);
+}
+
+/**
+ * The group names that map to an Orcastra role, in their given order and spelling.
+ *
+ * One identity provider serves several applications, so the groups claim also lists memberships
+ * that mean nothing here. The session hands page JavaScript only these; every role check reads
+ * the same answer from them, since every other name maps to nothing. The backend keeps the same
+ * set (core/rbac.py orcastra_groups).
+ */
+export function orcastraGroups(groups: unknown): string[] {
+  if (!Array.isArray(groups)) return [];
+  const kept: string[] = [];
+  for (const group of groups) {
+    if (typeof group === "string" && !kept.includes(group) && groupRole(group)) kept.push(group);
+  }
+  return kept;
 }
 
 /** Whether any group maps to an Orcastra role. The backend refuses a session without one. */

@@ -53,6 +53,34 @@ assert.equal(rbac.hasMappedRole(["Everyone", " ROLE_TENANT "]), true);
 assert.equal(rbac.hasMappedRole(["role_orcastra-partners"]), true, "the role_ prefix strips like the backend");
 assert.deepEqual(rbac.resolveRoles([]), ["tenant"], "permission checks keep the Tenant default");
 
+// --- only the groups that mean something here leave the session or name a role
+// One identity provider serves several applications, so the claim also lists their memberships
+// ("founding-100", "app-partner-wowrack"). The page sees the Orcastra groups alone and shows the
+// role, never a group name. Object.prototype names are not groups of the table.
+for (const name of ["constructor", "role_toString", "__proto__", "hasOwnProperty", "role_valueOf"]) {
+  assert.equal(rbac.hasMappedRole([name]), false, `${name} is not a role group`);
+}
+assert.deepEqual(
+  rbac.orcastraGroups(["role_tenant", "founding-100", "authentik Admins", "role_tenant", 7, "app-partner-wowrack", "Everyone"]),
+  ["role_tenant", "authentik Admins"],
+);
+for (const claim of [undefined, null, "role_admin", { role_admin: true }]) {
+  assert.deepEqual(rbac.orcastraGroups(claim), [], `no groups from ${JSON.stringify(claim)}`);
+}
+assert.deepEqual(rbac.ROLE_LABELS, { admin: "Admin", partner: "Partner", tenant: "Tenant" });
+assert.equal(rbac.roleLabel("partner"), "Partner");
+for (const role of ["unknown", "constructor", "role_admin", undefined]) assert.equal(rbac.roleLabel(role), null);
+
+const authSource = readFileSync(join(root, "frontend/src/auth.ts"), "utf8");
+const sessionCallback = authSource.slice(authSource.indexOf("async session({ session, token })"));
+assert.match(sessionCallback, /const groups = orcastraGroups\(token\.groups\);/, "the session hands the page only Orcastra groups");
+assert.doesNotMatch(sessionCallback.slice(0, 1200), /groups: token\.groups/, "the session must not copy the token's groups");
+const userNav = readFileSync(join(root, "frontend/src/components/user-nav.tsx"), "utf8");
+assert.doesNotMatch(userNav, /\.groups/, "the account menu shows the role, never group names");
+assert.match(userNav, /ROLE_LABELS\[highestRole\]/);
+const resourceBar = readFileSync(join(root, "frontend/src/components/console/resource-bar.tsx"), "utf8");
+assert.doesNotMatch(resourceBar, /\?\.(groups|roles)\b/, "the console Role row reads the role, never a group name");
+
 // --- the gate runs before any of the shell
 const layout = readFileSync(join(root, "frontend/src/components/main-layout.tsx"), "utf8");
 const gate = layout.indexOf('access.state !== "allowed"');

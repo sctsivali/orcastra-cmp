@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Literal, Mapping, Optional, Tuple
 
 from app.core.auth import AuthenticatedUser
+from app.core.rbac import orcastra_groups
 
 WsKind = Literal["monitoring", "events", "tasks", "terminal", "console"]
 WS_KINDS: Tuple[str, ...] = ("monitoring", "events", "tasks", "terminal", "console")
@@ -99,6 +100,10 @@ class TicketClaims:
 def claims_for(kind: str, target: WsTarget, user: Optional[AuthenticatedUser]) -> TicketClaims:
     """The claims a ticket of `kind` for `target` carries for `user` (None when auth is off)."""
     raw: Mapping[str, Any] = user.raw_claims if user is not None else {}
+    claims = {key: raw[key] for key in _KEPT_CLAIMS if key in raw}
+    # The ticket sits in Redis, so it keeps the same groups the principal does, not the token's.
+    if "groups" in claims:
+        claims["groups"] = orcastra_groups(claims["groups"] if isinstance(claims["groups"], list) else [])
     return TicketClaims(
         kind=kind,
         target=target,
@@ -107,7 +112,7 @@ def claims_for(kind: str, target: WsTarget, user: Optional[AuthenticatedUser]) -
         name=user.name if user is not None else None,
         groups=tuple(user.groups) if user is not None else (),
         roles=tuple(user.roles) if user is not None else (),
-        claims={key: raw[key] for key in _KEPT_CLAIMS if key in raw},
+        claims=claims,
         session_exp=user.session_exp if user is not None else None,
         minted_at=time.time(),
     )

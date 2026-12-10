@@ -10,7 +10,7 @@ accepted aliases.
 
 import logging
 from enum import Enum
-from typing import Optional
+from typing import Iterable, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 
@@ -152,18 +152,33 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
 # Helpers
 # ---------------------------------------------------------------------------
 
+def group_role(group_name: str) -> Optional[Role]:
+    """The role one Authentik group name maps to, or None for a group of no meaning here."""
+    group_lower = group_name.lower().strip()
+    if group_lower in AUTHENTIK_GROUP_MAP:
+        return AUTHENTIK_GROUP_MAP[group_lower]
+    if group_lower.startswith("role_"):
+        return AUTHENTIK_GROUP_MAP.get(group_lower[5:])
+    return None
+
+
 def mapped_roles(group_names: list[str]) -> list[Role]:
     """The roles these Authentik group names map to, with no default: empty means no role."""
-    roles: list[Role] = []
+    return list({role for group in group_names if (role := group_role(group)) is not None})
+
+
+def orcastra_groups(group_names: Iterable[object]) -> list[str]:
+    """The group names that map to an Orcastra role, in their given order and spelling.
+
+    One identity provider serves several applications, so a groups claim also lists memberships
+    that mean nothing here. Only these names are kept on the principal, logged or stored; roles
+    resolve the same either way, since every other name maps to nothing.
+    """
+    kept: list[str] = []
     for group in group_names:
-        group_lower = group.lower().strip()
-        if group_lower in AUTHENTIK_GROUP_MAP:
-            roles.append(AUTHENTIK_GROUP_MAP[group_lower])
-        elif group_lower.startswith("role_"):
-            stripped = group_lower[5:]
-            if stripped in AUTHENTIK_GROUP_MAP:
-                roles.append(AUTHENTIK_GROUP_MAP[stripped])
-    return list(set(roles))
+        if isinstance(group, str) and group not in kept and group_role(group) is not None:
+            kept.append(group)
+    return kept
 
 
 def _resolve_roles_uncached(user: AuthenticatedUser) -> list[Role]:
