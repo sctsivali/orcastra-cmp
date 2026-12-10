@@ -36,11 +36,17 @@ class AuthenticatedUser:
         raw_claims: Optional[dict] = None,
         session_exp: Optional[float] = None,
     ):
+        # Imported here because rbac imports this module.
+        from app.core.rbac import orcastra_groups
+
         self.user_id = user_id
         self.email = email
         self.name = name
-        self.groups = groups or []
-        self.roles = roles or []
+        # important: only the groups that map to an Orcastra role. A shared identity provider also
+        # lists other applications' memberships, and the principal feeds the access and audit logs
+        # and the socket tickets.
+        self.groups = orcastra_groups(groups or [])
+        self.roles = orcastra_groups(roles or [])
         self.raw_claims = raw_claims or {}
         # The access token's expiry, epoch seconds. A long-lived socket outlives its token, and
         # this is when the session it was opened under ends.
@@ -54,6 +60,16 @@ class AuthenticatedUser:
 
     def __repr__(self) -> str:
         return f"AuthenticatedUser(id={self.user_id}, email={self.email})"
+
+
+def groups_claim(value: object) -> list[str]:
+    """The string entries of a groups claim; anything but a list carries no groups.
+
+    A claim sent as one string would otherwise be read one character at a time.
+    """
+    if not isinstance(value, list):
+        return []
+    return [group for group in value if isinstance(group, str)]
 
 
 def validate_jwt(token: str, settings: Settings) -> AuthenticatedUser:
@@ -101,7 +117,7 @@ def validate_jwt(token: str, settings: Settings) -> AuthenticatedUser:
         user_id = payload.get("email") or payload.get("sub", "")
         email = payload.get("email")
         name = payload.get("name") or payload.get("preferred_username")
-        groups = payload.get("groups", [])
+        groups = groups_claim(payload.get("groups"))
         roles = [g for g in groups if g.startswith("role_")]
 
         exp = payload.get("exp")
