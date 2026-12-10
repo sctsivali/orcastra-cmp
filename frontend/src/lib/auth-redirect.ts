@@ -32,7 +32,13 @@ function arrivedScheme(forwardedProto: string | null): "http" | "https" {
 export function redirectOrigin(nextUrl: URL, headers: Headers | null | undefined): string {
   const host = headers?.get("host") ?? null;
   if (!isLoopbackHost(host)) return nextUrl.origin;
-  return `${arrivedScheme(headers!.get("x-forwarded-proto"))}://${host!.trim()}`;
+  // The pattern admits a port above 65535 or an octet above 255, which no URL can hold; such a
+  // Host keeps the app origin rather than throwing a 500 from the redirect.
+  try {
+    return new URL(`${arrivedScheme(headers!.get("x-forwarded-proto"))}://${host!.trim()}`).origin;
+  } catch {
+    return nextUrl.origin;
+  }
 }
 
 /** An absolute redirect URL for `pathname` on the origin the request should stay on. */

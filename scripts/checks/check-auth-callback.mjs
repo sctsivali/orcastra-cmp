@@ -86,6 +86,10 @@ for (const [host, proto, expected, why] of [
   ["evil.example", "https", ORIGIN, "a forwarded scheme never moves another host off the app origin"],
   ["[::1]@evil.com", "https", ORIGIN, "a loopback prefix is not a loopback host"],
   [undefined, "https", ORIGIN, "no Host keeps the app origin"],
+  // Shapes the loopback pattern admits but a URL cannot hold: they keep the app origin instead
+  // of throwing, which would answer that page load with a 500.
+  ["localhost:99999", "https", ORIGIN, "a port above 65535"],
+  ["127.999.0.1", undefined, ORIGIN, "an IPv4 octet above 255"],
 ]) {
   assert.equal(redirect.redirectOrigin(nextUrl, headers(host, proto)), expected, why);
 }
