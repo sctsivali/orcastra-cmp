@@ -9,7 +9,9 @@
  * public one, so a loopback liveness probe would be redirected to the edge in front of the
  * container. The `Host` header survives the rewrite, so a request that arrived over loopback is
  * answered with a loopback redirect. Only loopback hosts are reflected, so this is not an open
- * redirect.
+ * redirect. The scheme is the one the request arrived with: the probe asks over plain HTTP, while
+ * a browser on an SSH tunnel (https://localhost:6969) comes through the TLS edge, which sends
+ * `X-Forwarded-Proto: https`.
  */
 
 // important: match the whole header, port included. A prefix match admits "[::1]@evil.com"
@@ -21,20 +23,26 @@ export function isLoopbackHost(hostHeader: string | null | undefined): boolean {
   return LOOPBACK_HOST.test(hostHeader.trim().toLowerCase());
 }
 
+/** "https" when the first hop says the request arrived over TLS, else "http". */
+function arrivedScheme(forwardedProto: string | null): "http" | "https" {
+  return forwardedProto?.split(",")[0].trim().toLowerCase() === "https" ? "https" : "http";
+}
+
 /** The origin a redirect should carry: the request's own loopback host, else the app origin. */
-export function redirectOrigin(nextUrl: URL, hostHeader: string | null | undefined): string {
-  if (isLoopbackHost(hostHeader)) return `http://${hostHeader!.trim()}`;
-  return nextUrl.origin;
+export function redirectOrigin(nextUrl: URL, headers: Headers | null | undefined): string {
+  const host = headers?.get("host") ?? null;
+  if (!isLoopbackHost(host)) return nextUrl.origin;
+  return `${arrivedScheme(headers!.get("x-forwarded-proto"))}://${host!.trim()}`;
 }
 
 /** An absolute redirect URL for `pathname` on the origin the request should stay on. */
 export function redirectTo(
   nextUrl: URL,
-  hostHeader: string | null | undefined,
+  headers: Headers | null | undefined,
   pathname: string,
   params?: Record<string, string>
 ): URL {
-  const origin = redirectOrigin(nextUrl, hostHeader);
+  const origin = redirectOrigin(nextUrl, headers);
   let target = new URL(pathname, origin);
   // A path that resolves to another origin ("//host") is never followed, whoever produced it.
   if (target.origin !== new URL(origin).origin) target = new URL("/", origin);

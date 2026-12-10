@@ -69,6 +69,31 @@ for (const path of ["//evil.com", "/\\evil.com", "/inventory?x=1"]) {
 }
 assert.equal(redirect.redirectTo(nextUrl, null, "/inventory?x=1").href, `${ORIGIN}/inventory?x=1`);
 
+// A loopback Host stays on that box, on the scheme the request arrived with: the container's own
+// probe asks over plain HTTP, a browser on an SSH tunnel (https://localhost:6969) comes through
+// the TLS edge, which says so in X-Forwarded-Proto. Plain http there sent every signed-out page
+// to http://localhost:6969, which the edge answers 400.
+const headers = (host, proto) => new Headers({ ...(host ? { host } : {}), ...(proto ? { "x-forwarded-proto": proto } : {}) });
+for (const [host, proto, expected, why] of [
+  ["127.0.0.1:2025", undefined, "http://127.0.0.1:2025", "a direct probe stays on http"],
+  ["127.0.0.1:2025", "http", "http://127.0.0.1:2025", "a forwarded http stays http"],
+  ["localhost:6969", "https", "https://localhost:6969", "a tunnelled browser stays on https"],
+  ["localhost:6969", "HTTPS", "https://localhost:6969", "the scheme is case-insensitive"],
+  ["localhost:6969", "https, http", "https://localhost:6969", "the first hop names the scheme"],
+  ["[::1]:6969", "https", "https://[::1]:6969", "IPv6 loopback"],
+  ["localhost:6969", "javascript", "http://localhost:6969", "an unknown scheme is http"],
+  ["localhost:6969", "https://evil.example", "http://localhost:6969", "a URL is not a scheme"],
+  ["evil.example", "https", ORIGIN, "a forwarded scheme never moves another host off the app origin"],
+  ["[::1]@evil.com", "https", ORIGIN, "a loopback prefix is not a loopback host"],
+  [undefined, "https", ORIGIN, "no Host keeps the app origin"],
+]) {
+  assert.equal(redirect.redirectOrigin(nextUrl, headers(host, proto)), expected, why);
+}
+assert.equal(
+  redirect.redirectTo(nextUrl, headers("localhost:6969", "https"), "/auth/signin", { callbackUrl: "/inventory" }).href,
+  "https://localhost:6969/auth/signin?callbackUrl=%2Finventory",
+);
+
 // The tab stash re-validates on every read and survives storage that throws.
 const store = new Map();
 globalThis.window = {
