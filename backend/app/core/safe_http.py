@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 
 # Per-phase limits. httpx applies `read` to each wait for the next chunk; there is no total.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=3.0, read=10.0, write=5.0, pool=2.0)
+# important: the total. Without it a server that sends a byte just inside `read` holds a worker for
+# as long as it likes, and /user-preferences/proxy-image is open to every tenant.
+DEFAULT_TOTAL_SECONDS = 30.0
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
@@ -155,16 +158,50 @@ async def fetch_guarded(
     transport: Optional[httpx.AsyncBaseTransport] = None,
     allowed_hosts: Optional[FrozenSet[str]] = None,
     exemptions: Sequence[Any] = (),
+    total_timeout: float = DEFAULT_TOTAL_SECONDS,
 ) -> Tuple[str, bytes]:
     """GET `url`, following redirects only to destinations that pass the same check.
 
-    Returns (content_type, body). Raises SafeHTTPError on refusal, transport failure, or a body
-    past `max_bytes`; the body is streamed and abandoned as soon as it exceeds the cap.
+    Returns (content_type, body). Raises SafeHTTPError on refusal, transport failure, a body past
+    `max_bytes`, or an exchange past `total_timeout` seconds; the body is streamed and abandoned as
+    soon as it exceeds the cap or the deadline.
 
     `allowed_hosts` (lowercase) pins every hop, the first included, to those names, for a fetch
     with a fixed purpose such as the release feed. `exemptions` are the private networks an
     operator allowed for it (url_safety.describe_url_risk).
     """
+    return await _within(
+        total_timeout,
+        _fetch_guarded(
+            url, max_bytes=max_bytes, timeout=timeout, max_redirects=max_redirects,
+            require_https=require_https, headers=headers, transport=transport,
+            allowed_hosts=allowed_hosts, exemptions=exemptions,
+        ),
+    )
+
+
+async def _within(seconds: float, exchange):
+    """Run one outbound exchange under a deadline; cancelling it closes the open response."""
+    try:
+        async with asyncio.timeout(seconds):
+            return await exchange
+    except TimeoutError:
+        logger.warning("Outbound exchange abandoned at its %.0f s deadline", seconds)
+        raise SafeHTTPError("the URL did not finish answering in time") from None
+
+
+async def _fetch_guarded(
+    url: str,
+    *,
+    max_bytes: int,
+    timeout: httpx.Timeout,
+    max_redirects: int,
+    require_https: bool,
+    headers: Optional[dict],
+    transport: Optional[httpx.AsyncBaseTransport],
+    allowed_hosts: Optional[FrozenSet[str]],
+    exemptions: Sequence[Any],
+) -> Tuple[str, bytes]:
     current = url
     # No keepalive: a pooled connection outlives the moment its address was judged (see _pin).
     limits = httpx.Limits(max_connections=4, max_keepalive_connections=0)
@@ -285,15 +322,37 @@ async def post_pinned(
     transport: Optional[httpx.AsyncBaseTransport] = None,
     exemptions: Optional[Sequence[Any]] = None,
     require_https: Optional[bool] = None,
+    total_timeout: float = DEFAULT_TOTAL_SECONDS,
 ) -> Tuple[int, bytes, int]:
     """Deliver a signed body to a caller-registered endpoint, pinned to the judged address.
 
     Returns (status_code, first bytes of the response, total bytes seen). A redirect is a delivery
-    failure: the receiver controls the URL it registered, so it has no need to redirect.
+    failure: the receiver controls the URL it registered, so it has no need to redirect. The whole
+    exchange is held to `total_timeout` seconds, as fetch_guarded is.
 
     `exemptions` and `require_https` default to the webhook settings. A caller whose URL was
     accepted under a stricter boundary passes that boundary.
     """
+    return await _within(
+        total_timeout,
+        _post_pinned(
+            url, content=content, headers=headers, max_response_bytes=max_response_bytes,
+            timeout=timeout, transport=transport, exemptions=exemptions, require_https=require_https,
+        ),
+    )
+
+
+async def _post_pinned(
+    url: str,
+    *,
+    content: bytes,
+    headers: Mapping[str, str],
+    max_response_bytes: int,
+    timeout: httpx.Timeout,
+    transport: Optional[httpx.AsyncBaseTransport],
+    exemptions: Optional[Sequence[Any]],
+    require_https: Optional[bool],
+) -> Tuple[int, bytes, int]:
     from app.core.config import webhook_destination_exemptions, webhook_requires_https
 
     if exemptions is None:

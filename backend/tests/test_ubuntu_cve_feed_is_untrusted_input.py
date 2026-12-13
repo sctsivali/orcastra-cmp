@@ -445,4 +445,4 @@ def test_the_address_check_runs_off_the_event_loop() -> None:
 
     from app.core import safe_http
 
-    assert "to_thread(\n                describe_url_risk" in inspect.getsource(safe_http.fetch_guarded)
+    assert "to_thread(\n                describe_url_risk" in inspect.getsource(safe_http._fetch_guarded)
