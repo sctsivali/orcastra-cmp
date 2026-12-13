@@ -97,7 +97,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.21.0'         # matches frontend/Dockerfile
+          node-version: '24.24.0'         # matches frontend/Dockerfile
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies for typed guards
@@ -393,7 +393,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
@@ -465,7 +465,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
