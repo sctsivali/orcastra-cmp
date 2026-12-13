@@ -21,7 +21,7 @@ x-logging: &default-logging
 services:
   postgres:
     logging: *default-logging
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
     container_name: ${CONTAINER_PREFIX:-orcastra-mini}-postgres
     restart: always
     environment:
@@ -41,7 +41,9 @@ services:
 
   redis:
     logging: *default-logging
-    image: redis:8-alpine
+    # Redis loads a dump only from its own release or an older one, and earlier releases ran the
+    # floating redis:8-alpine: raise this pin, never lower it.
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: ${CONTAINER_PREFIX:-orcastra-mini}-redis
     restart: always
     command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
@@ -57,13 +59,16 @@ services:
 
   vault:
     logging: *default-logging
-    image: hashicorp/vault:1.17
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: ${CONTAINER_PREFIX:-orcastra-mini}-vault
     restart: always
     # Starts as root only to fix the data volume's ownership, then runs as the vault user.
     user: root
     entrypoint: ["sh", "-c", "chown -R 100:1000 /vault/data && exec docker-entrypoint.sh server"]
-    cap_add: [IPC_LOCK]
+    # vault.hcl turns mlock off, as HashiCorp recommends with raft storage, so the entrypoint
+    # does not try to grant it (the 2.x image ships no setcap).
+    environment:
+      - SKIP_SETCAP=true
     ports:
       - "127.0.0.1:${VAULT_HOST_PORT:-8200}:8200"   # loopback only, for init and unseal
     volumes:
@@ -169,7 +174,7 @@ services:
 
   nginx:
     logging: *default-logging
-    image: nginx:1.27-alpine
+    image: nginx:1.30.9-alpine@sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5
     container_name: ${CONTAINER_PREFIX:-orcastra-mini}-nginx
     restart: always
     ports:

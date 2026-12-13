@@ -15,4 +15,6 @@ listener "tcp" {
 
 api_addr     = "http://vault:8200"
 cluster_addr = "http://vault:8201"
-disable_mlock = false
+# Raft memory-maps its data, which mlock would pin into RAM whole. Turn swap off on this host
+# (or encrypt it) instead, so Vault's memory never reaches the disk.
+disable_mlock = true
