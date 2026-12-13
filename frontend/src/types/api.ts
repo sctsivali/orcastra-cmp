@@ -1564,6 +1564,8 @@ export interface KeyCapability {
   reason?: string | null;
   version?: string | null;
   minimum?: string | null;
+  /** Set when keys are allowed but the cluster's line still lacks fixes a newer track carries. */
+  notice?: string | null;
 }
 
 export interface KeyCreateRequest {

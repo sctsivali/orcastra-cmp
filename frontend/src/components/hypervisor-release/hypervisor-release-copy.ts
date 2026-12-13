@@ -86,10 +86,26 @@ export function securitySentence(release: HypervisorRelease, current: string): s
   if (!release.security_update || !release.security_fixed_in) return null;
   const engine = engineName(release);
   const fixed = release.security_fixed_in;
-  const head = `${engine} ${judgedVersion(release, current)} predates ${fixed}, the first build of its line with the fixes for published ${engine} security advisories.`;
+  const judged = judgedVersion(release, current);
+  const line = lineOf(judged);
+  if (line && line !== lineOf(fixed)) {
+    // The baseline names a build on another line: a feature release behind the track, or an LTS
+    // line with no patched build yet. Only an LTS line can still get one.
+    const base = `${engine} ${judged} lacks the fixes for published ${engine} security advisories; ${fixed} or later carries them.`;
+    return release.lts
+      ? `${base} No ${line} build carries them yet: move to ${fixed}, or wait for a ${line} point release that includes them.`
+      : `${base} Upgrade to ${fixed} or later.`;
+  }
+  const head = `${engine} ${judged} predates ${fixed}, the first build of its line with the fixes for published ${engine} security advisories.`;
   const onTrack = release.latest_version && compareVersions(release.latest_version, fixed) >= 0;
   if (onTrack || !release.channel) return `${head} Upgrade to ${fixed} or later.`;
   return `${head} ${fixed} is not on ${channelPhrase(release, release.channel)} yet; it is expected in the next point release.`;
+}
+
+/** "7.0" for "7.0.2"; empty when the version has no readable major and minor. */
+function lineOf(version: string): string {
+  const match = /^(\d+)\.(\d+)/.exec(version.trim());
+  return match ? `${match[1]}.${match[2]}` : "";
 }
 
 function compareVersions(a: string, b: string): number {

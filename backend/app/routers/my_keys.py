@@ -88,6 +88,9 @@ class KeyCapability(BaseModel):
     reason: Optional[str] = None
     version: Optional[str] = Field(None, description="The build the cluster runs")
     minimum: Optional[str] = Field(None, description="The first build of its line keys need")
+    notice: Optional[str] = Field(
+        None, description="Set when keys are allowed but the cluster's line still lacks fixes a newer track has"
+    )
 
 
 class KeyCreateRequest(BaseModel):
@@ -411,9 +414,11 @@ def _key_capability(client: Any, node: str) -> KeyCapability:
         )
     verdict = floor_verdict("client_keys", engine, client_identities.server_version(client))
     if verdict.allowed:
-        return KeyCapability(node=node, engine=engine, allowed=True, version=verdict.seen, minimum=verdict.minimum)
-    # important: below the baseline a restricted certificate can reach the default project
-    # (published Incus advisories), so a project key would not be held to its project.
+        return KeyCapability(
+            node=node, engine=engine, allowed=True, version=verdict.seen, minimum=verdict.minimum, notice=verdict.notice
+        )
+    # important: below the baseline a restricted certificate can reach the default project or the
+    # host (published LXD and Incus advisories), so a project key would not be held to its project.
     reason = (
         f"{verdict.engine} {verdict.seen} predates {verdict.minimum}, the first build that holds a "
         "project certificate to its project. Upgrade the cluster to issue keys."

@@ -66,7 +66,7 @@ def _lxd_verdict(version: tuple[int, int, int], raw: str) -> BuildVerdict:
             "newer_series",
             f"LXD {raw} belongs to a release series the migration build policy does not list "
             "yet. Add lxd:" + raw + " to MIGRATION_BUILD_ALLOW once it is confirmed to carry the "
-            "GHSA-5g5r-wh97-qcq2 fix.",
+            "GHSA-5g5r-wh97-qcq2 and later migration fixes.",
         )
     if major == 6:
         minimum = _LXD_6_MINIMUM
@@ -101,7 +101,8 @@ def _incus_verdict(raw: str) -> BuildVerdict:
     if verdict.code == "newer_series":
         reason = (
             f"Incus {raw} belongs to a release series the migration build policy does not list yet. "
-            f"Add incus:{raw} to MIGRATION_BUILD_ALLOW once it is confirmed to carry the 7.6.0 fixes."
+            f"Add incus:{raw} to MIGRATION_BUILD_ALLOW once it is confirmed to carry the "
+            f"{verdict.minimum} fixes."
         )
     elif verdict.code == "below_floor":
         reason = f"Incus {raw} is older than {verdict.minimum}, the first patched build of its line."

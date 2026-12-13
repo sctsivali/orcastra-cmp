@@ -161,13 +161,12 @@ def test_members_on_one_version_are_not_listed_and_unreadable_ones_are_ignored()
 
 
 @pytest.mark.parametrize("version, lts, security, fixed_in", [
-    # The Incus advisories in the baseline are fixed in 7.6.0; the LTS backports land after the newest
-    # LTS tags, so 7.0.2 and 6.0.7 still read as needing a security update (core/engine_baseline.py).
-    ("7.6", False, False, None),
-    ("7.5", None, True, "7.6.0"),
-    ("7.0.2", True, True, "7.0.3"),
-    ("6.0.7", None, True, "6.0.8"),
-    ("7.0.3", True, False, None),
+    # The Incus advisories in the baseline are fixed in 7.7.0, and no LTS build carries them yet, so
+    # every LTS build reads as needing a security update that 7.7.0 provides (core/engine_baseline.py).
+    ("7.7", False, False, None),
+    ("7.6", None, True, "7.7.0"),
+    ("7.0.2", True, True, "7.7.0"),
+    ("6.0.7", None, True, "7.7.0"),
 ])
 def test_an_incus_build_below_the_security_baseline_is_flagged(version, lts, security, fixed_in) -> None:
     out = verdict(INCUS, version, lts)
@@ -178,23 +177,30 @@ def test_the_security_flag_does_not_wait_for_the_feed() -> None:
     """The baseline describes the build, so an unreachable feed still flags it."""
     out = verdict(INCUS, "7.0.2", True, tracks={})
     assert out["status"] == "not_checked"
-    assert (out["security_update"], out["security_fixed_in"]) == (True, "7.0.3")
+    assert (out["security_update"], out["security_fixed_in"]) == (True, "7.7.0")
 
 
-def test_an_engine_without_a_baseline_is_not_judged() -> None:
-    """LXD has no security baseline wired, so the card must not read 'no known issue' either."""
-    out = verdict(LXD, "5.21.5", True)
-    assert (out["security_update"], out["security_fixed_in"]) == (None, None)
+@pytest.mark.parametrize("version, lts, security, fixed_in", [
+    # The LXD restricted-client batch is fixed in 5.21.11 on the LTS line and 6.10.3 on 6.x.
+    ("5.21.5", True, True, "5.21.11"),
+    ("5.21.10", True, True, "5.21.11"),
+    ("5.21.11", True, False, None),
+    ("6.10.2", False, True, "6.10.3"),
+    ("6.10.3", False, False, None),
+])
+def test_an_lxd_build_below_the_security_baseline_is_flagged(version, lts, security, fixed_in) -> None:
+    out = verdict(LXD, version, lts)
+    assert (out["security_update"], out["security_fixed_in"]) == (security, fixed_in)
 
 
 def test_a_mixed_incus_cluster_is_flagged_by_its_oldest_member() -> None:
     out = evaluate(
         engine=INCUS,
-        server_version="7.6",
+        server_version="7.7",
         server_lts=False,
         engine_state=FRESH,
         tracks=INCUS_TRACKS,
         now=NOW,
-        member_versions=[("a1", "7.6"), ("a2", "7.5"), ("a3", "7.6")],
+        member_versions=[("a1", "7.7"), ("a2", "7.6"), ("a3", "7.7")],
     )
-    assert (out["security_update"], out["security_fixed_in"]) == (True, "7.6.0")
+    assert (out["security_update"], out["security_fixed_in"]) == (True, "7.7.0")

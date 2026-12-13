@@ -106,7 +106,7 @@ class _Store:
 
 
 class _Incus:
-    def __init__(self, store: _Store, version: str = "7.6"):
+    def __init__(self, store: _Store, version: str = "7.7"):
         self.host_info = {"auth": "trusted", "environment": {"server": "incus", "server_version": version}}
         self.api = type("api", (), {"certificates": store})()
 
