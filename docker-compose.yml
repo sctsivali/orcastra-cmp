@@ -34,7 +34,10 @@ services:
 
   # Redis Cache
   redis:
-    image: redis:8.8.6-alpine@sha256:4b830f6ad71812b89ad3b7763b41db50258020b466deed3be33cfd60b40a0180
+    # important: Redis loads a dump only from its own release or an older one. Earlier composes ran
+    # the floating redis:8-alpine, so a pin below what that tag served would refuse the dump and
+    # never start. Raise this pin; never lower it.
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: ${CONTAINER_PREFIX:-dev-orcastra-dashboard}-redis
     restart: always
     security_opt:
