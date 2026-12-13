@@ -127,6 +127,18 @@ function firstIpHeaderValue(value: string | null): string | null {
   return value.split(",")[0]?.trim() || null;
 }
 
+/**
+ * The address a header names for the client. X-Forwarded-For is appended to by each proxy, so its
+ * leftmost entry is whatever the client wrote; the rightmost is what the proxy in front of this
+ * server saw. The other headers carry one address, set by the edge.
+ */
+function clientIpHeaderValue(headerName: string, value: string | null): string | null {
+  if (!value) return null;
+  if (headerName !== "x-forwarded-for") return firstIpHeaderValue(value);
+  const entries = value.split(",").map((part) => part.trim()).filter(Boolean);
+  return entries[entries.length - 1] ?? null;
+}
+
 function isValidPublicIpHeader(value: string | null): value is string {
   const candidate = firstIpHeaderValue(value);
   if (!candidate || candidate.length > 45) return false;
@@ -135,7 +147,7 @@ function isValidPublicIpHeader(value: string | null): value is string {
 
 function trustedForwardedClientIp(req: NextRequest): { ip: string; source: string } | null {
   for (const headerName of TRUSTED_CLIENT_IP_HEADERS) {
-    const candidate = firstIpHeaderValue(req.headers.get(headerName));
+    const candidate = clientIpHeaderValue(headerName, req.headers.get(headerName));
     if (!isValidPublicIpHeader(candidate)) continue;
     if (candidate.includes(".") && candidate.includes(":")) continue;
     if (candidate.includes(":")) {

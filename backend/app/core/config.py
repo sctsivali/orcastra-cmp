@@ -121,6 +121,15 @@ class Settings(BaseSettings):
         alias="SECURITY_PROBE_BLOCK_ENABLED",
         description="Block traversal, sensitive-file, and framework scanner probes before routing"
     )
+    frontend_proxy_hosts: str = Field(
+        default="frontend",
+        alias="FRONTEND_PROXY_HOSTS",
+        description=(
+            "Comma-separated names or addresses of this deployment's frontend proxy. Only these send "
+            "the client address and session mark the frontend sets; another trusted proxy passing "
+            "a copy is ignored. If none resolves, every trusted proxy is believed, with a warning"
+        ),
+    )
     trusted_proxy_cidrs: str = Field(
         default="127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7,fe80::/10",
         alias="TRUSTED_PROXY_CIDRS",

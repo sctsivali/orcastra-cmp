@@ -161,11 +161,25 @@ async def lifespan(app: FastAPI):
     instance_operation_recovery_task = None
     migration_recovery_task = None
 
-    from app.core.request_security import own_address, untrusted_own_network_warning
+    from app.core.request_security import (
+        keep_frontend_peers_fresh,
+        own_address,
+        refresh_frontend_peers,
+        untrusted_own_network_warning,
+    )
 
     proxy_warning = untrusted_own_network_warning(settings.trusted_proxy_cidrs, own_ip=own_address())
     if proxy_warning:
         logger.warning(proxy_warning)
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(refresh_frontend_peers, settings.frontend_proxy_hosts), timeout=5.0
+        )
+    except Exception:  # noqa: BLE001 - startup must not stop on a slow resolver
+        pass
+    # The frontend starts after the backend is healthy, so its name often resolves only later; the
+    # refresh loop warns if it never does.
+    frontend_peer_task = asyncio.create_task(keep_frontend_peers_fresh(settings.frontend_proxy_hosts))
 
     # important: the per-key budget isolates integrations from each other only while it is
     # strictly below the per-IP one. The first bucket reached refuses the request, so at or above
@@ -784,6 +798,9 @@ async def lifespan(app: FastAPI):
             logger.warning("Interrupted %d running rebuild(s) on shutdown", interrupted)
     except Exception as exc:  # noqa: BLE001 - shutting down; the stranded sweep is the fallback
         logger.warning("Could not interrupt running rebuilds on shutdown: %s", exc)
+
+    frontend_peer_task.cancel()
+    await asyncio.gather(frontend_peer_task, return_exceptions=True)
 
     if instance_operation_recovery_task is not None:
         instance_operation_recovery_task.cancel()
