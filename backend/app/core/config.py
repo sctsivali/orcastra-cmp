@@ -121,6 +121,14 @@ class Settings(BaseSettings):
         alias="SECURITY_PROBE_BLOCK_ENABLED",
         description="Block traversal, sensitive-file, and framework scanner probes before routing"
     )
+    identity_binding_enabled: bool = Field(
+        default=True,
+        alias="IDENTITY_BINDING_ENABLED",
+        description=(
+            "Refuse a token whose email is bound to another account at its issuer "
+            "(services/identity_binding.py). Off only for an emergency; reset bindings instead"
+        ),
+    )
     frontend_proxy_hosts: str = Field(
         default="frontend",
         alias="FRONTEND_PROXY_HOSTS",

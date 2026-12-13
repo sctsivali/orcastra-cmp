@@ -303,6 +303,22 @@ export function onAuthRecovered(fn: () => void) {
   _onAuthRecovered = fn;
 }
 
+let _identityMismatchShown = false;
+
+function isIdentityMismatch(detail: unknown): boolean {
+  return (
+    typeof detail === 'object' &&
+    detail !== null &&
+    (detail as { code?: unknown }).code === 'identity_mismatch'
+  );
+}
+
+function showIdentityMismatch(): void {
+  if (_identityMismatchShown) return;
+  _identityMismatchShown = true;
+  window.location.assign('/auth/error?error=IdentityMismatch');
+}
+
 function handle401() {
   if (_authFailureAnnounced) return false;
 
@@ -763,6 +779,12 @@ async function _fetchAPIInternal<T>(
         typeof (errorDetail as { message?: unknown }).message === 'string';
       if (response.status === 429 && !carriesSentence) {
         errorMessage = `Rate limited by the API. Try again in ${retryAfter ?? 30}s.`;
+      }
+
+      // A genuine token for an address bound to another account (services/identity_binding.py).
+      // Every request would meet it, so the page that explains it replaces the console once.
+      if (response.status === 403 && typeof window !== 'undefined' && isIdentityMismatch(errorDetail)) {
+        showIdentityMismatch();
       }
 
       // On 401, trigger session refresh and retry once after token is refreshed
@@ -3047,6 +3069,11 @@ export const api = {
       fetchAPI<UserGroupRemoveResponse>(
         `/user-groups/${encodeURIComponent(email)}`,
         { method: "DELETE" }
+      ),
+    resetIdentity: (email: string) =>
+      fetchAPI<{ user_email: string; removed: number }>(
+        `/user-groups/${encodeURIComponent(email)}/reset-identity`,
+        { method: "POST" }
       ),
     syncStatus: () => fetchAPI<AuthentikSyncStatus>("/user-groups/sync-status"),
   },

@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useId, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Loader2, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
+import { AlertCircle, Fingerprint, Loader2, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from "@/components/ui/card";
@@ -31,6 +31,7 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { TenantAccessDialog } from "@/components/tenant-access-dialog";
+import { ResetIdentityDialog } from "@/components/user-groups/reset-identity-dialog";
 import { api, integrationsAPI } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -101,6 +102,7 @@ function AssignedUsersPanelContent() {
   const fieldId = useId();
   const [assignOpen, setAssignOpen] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [resettingIdentity, setResettingIdentity] = useState<string | null>(null);
   const [accessUser, setAccessUser] = useState<{ email: string; orgIds: number[] } | null>(null);
 
   const [email, setEmail] = useState("");
@@ -348,6 +350,18 @@ function AssignedUsersPanelContent() {
                                 Access<span className="sr-only"> for {user.user_email}</span>
                               </Button>
                             )}
+                            {isAdmin && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                onClick={() => setResettingIdentity(user.user_email)}
+                                aria-label={`Reset sign-in identity for ${user.user_email}`}
+                                title="Reset sign-in identity"
+                              >
+                                <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -501,6 +515,8 @@ function AssignedUsersPanelContent() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ResetIdentityDialog email={resettingIdentity} onClose={() => setResettingIdentity(null)} />
 
       <AlertDialog
         open={removing !== null}

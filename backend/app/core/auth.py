@@ -151,9 +151,10 @@ def validate_jwt(token: str, settings: Settings) -> AuthenticatedUser:
         )
     except jwt.PyJWTError as e:
         logger.warning(f"JWT validation failed: {e}")
+        # The reason stays in the log: it describes the token's structure to whoever sent it.
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid token: {e}",
+            detail="Invalid token",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -189,7 +190,81 @@ async def verify_access_token(token: str, settings: Settings, connection: HTTPCo
             )
         return user
     await _jwks_client.ensure_keys(token, settings)
-    return validate_jwt(token, settings)
+    user = validate_jwt(token, settings)
+    await enforce_identity_binding(user, settings)
+    return user
+
+
+# One refused identity sends every request it makes into the refusal; the record of it is kept
+# once a minute per (issuer, email, subject) per worker, so it cannot flood the audit trail.
+_MISMATCH_RECORD_SECONDS = 60.0
+_mismatch_recorded: dict = {}
+
+
+def _record_identity_mismatch(user: AuthenticatedUser, issuer: str) -> None:
+    import time
+
+    from app.services.activity_logger import get_activity_logger
+
+    claims = user.raw_claims or {}
+    key = (issuer, str(user.email or "").lower(), str(claims.get("sub") or ""))
+    now = time.monotonic()
+    if now - _mismatch_recorded.get(key, float("-inf")) < _MISMATCH_RECORD_SECONDS:
+        return
+    if len(_mismatch_recorded) > 10_000:
+        _mismatch_recorded.clear()
+    _mismatch_recorded[key] = now
+    logger.warning("Refused a sign-in: the email is bound to another account at its issuer")
+    get_activity_logger().log_activity(
+        action="auth.identity_mismatch",
+        target_type="user",
+        target_id=str(user.email or ""),
+        result="denied",
+        error_code="identity_mismatch",
+        details={"issuer": issuer},
+    )
+
+
+async def enforce_identity_binding(user: AuthenticatedUser, settings: Settings) -> None:
+    """Refuse a token whose email is bound to another account at its issuer (403), or 503.
+
+    important: organizations are keyed by email (services/identity_binding.py says why). 403 rather
+    than 401: the token is genuine, and a 401 would send the browser round a refresh loop that the
+    same account can never pass.
+    """
+    enabled = getattr(settings, "identity_binding_enabled", None)
+    if enabled is None:
+        # A settings stand-in without the field (tests, an edition's own) follows the process's.
+        enabled = get_settings().identity_binding_enabled
+    if not enabled:
+        return
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.services import identity_binding
+
+    claims = user.raw_claims or {}
+    issuer = str(claims.get("iss") or "")
+    try:
+        await identity_binding.check(issuer, claims.get("email"), claims.get("sub"))
+    except identity_binding.IdentityMismatch:
+        _record_identity_mismatch(user, issuer)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "identity_mismatch",
+                "message": (
+                    "This email address first signed in with a different account at the identity "
+                    "provider. An Administrator can reset its sign-in identity in Settings > User "
+                    "Groups."
+                ),
+            },
+        )
+    except (SQLAlchemyError, OSError) as exc:
+        logger.error("Could not confirm a sign-in identity: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not confirm the sign-in identity. Try again shortly.",
+        )
 
 
 async def admit_socket(user: AuthenticatedUser, websocket: WebSocket) -> Optional[str]:
