@@ -92,8 +92,8 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
           <div className="grid gap-6">
             <ByteUnitsSettings />
             {/* Desktop Control lives in Integrations, beside the API keys it governs. A tenant
-                cannot open that tab, and this consent is the tenant's own to give, so for a
-                tenant it stays here. */}
+                cannot open that tab, so it reads its organization's consent here; a Partner of
+                the organization or an Administrator changes it. */}
             {!isPartner && <DesktopControlSettings />}
             {/* Extensions is a route rather than a tab: a refresh inside a tab would destroy
                 the one-time credential an install shows. */}
