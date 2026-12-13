@@ -16,6 +16,8 @@ from typing import Any, Dict, Mapping, Optional
 
 from fastapi import HTTPException
 
+from app.core.lxd_config_text import body_text_problem
+
 logger = logging.getLogger(__name__)
 
 FIELD_NAME = re.compile(r"[a-z0-9_-]+")
@@ -70,13 +72,33 @@ def canonical_raw_proxy_body(method: str, body: Optional[Dict[str, Any]]) -> Opt
     if method.upper() not in BODY_METHODS or body is None:
         return None
     assert_canonical_body(body, where="request body")
+    assert_single_line_config(body, where="request body")
     return body
+
+
+def assert_single_line_config(body: Any, *, where: str) -> None:
+    """Raise 400 when config or devices carry a line break a daemon could read as a directive.
+
+    core/lxd_config_text.py says which keys may hold documents. The value is never echoed.
+    """
+    problem = body_text_problem(body)
+    if problem is None:
+        return
+    logger.warning("Refusing a %s: %s", where, problem)
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"The {where} was refused: {problem}. A line break there could add runtime directives on "
+            "the host, so only cloud-init, user.*, image.* and raw.* values may span lines."
+        ),
+    )
 
 
 def assert_canonical_proxy_params(operation: str, params: Mapping[str, Any]) -> None:
     """Hold /proxy params, and any definition an operation forwards in their place, to the rule."""
     assert_canonical_body(params, where="params")
     assert_proxy_maps_are_objects(params, where="params")
+    assert_single_line_config(params, where="params")
     nested = _FORWARDED_DEFINITIONS.get(operation)
     if nested is not None:
         definition = params.get(nested)
@@ -85,6 +107,7 @@ def assert_canonical_proxy_params(operation: str, params: Mapping[str, Any]) -> 
         assert_canonical_body(definition, where=f"params {nested}")
         if isinstance(definition, Mapping):
             assert_proxy_maps_are_objects(definition, where=f"params.{nested}")
+            assert_single_line_config(definition, where=f"params {nested}")
 
 
 def _not_an_object(field: str, value: Any) -> HTTPException:

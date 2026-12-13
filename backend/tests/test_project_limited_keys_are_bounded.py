@@ -450,6 +450,17 @@ REACHING = [
     ({"devices": {"u": {"type": "usb"}}}, "usb"),
     ({"devices": {"k": {"type": "unix-char", "source": "/dev/kvm"}}}, "unix-char"),
     ({"devices": {"e": {"type": "nic", "nictype": "physical", "parent": "eno1"}}}, "physical"),
+    # These NIC types sit on a host interface or the host's routing table, beside every project.
+    ({"devices": {"e": {"type": "nic", "nictype": "macvlan", "parent": "eno1"}}}, "host interface"),
+    ({"devices": {"e": {"type": "nic", "nictype": "IPVLAN", "parent": "eno1"}}}, "host interface"),
+    ({"devices": {"e": {"type": "nic", "nictype": "sriov", "parent": "enp5s0f0"}}}, "host interface"),
+    ({"devices": {"e": {"type": "nic", "nictype": "routed", "parent": "eno1"}}}, "host interface"),
+    ({"devices": {"e": {"type": "nic", "nictype": "p2p"}}}, "host interface"),
+    # Routes on a NIC are host routes (Incus GHSA-cwm9-v2v8-5grh).
+    ({"devices": {"e": {"type": "nic", "network": "br0", "ipv4.routes": "0.0.0.0/0"}}}, "routes"),
+    ({"devices": {"e": {"type": "nic", "network": "br0", "ipv6.routes.external": "::/0"}}}, "routes"),
+    ({"config": {"linux.sysctl.net.ipv4.conf.all.forwarding": "1"}}, "linux.sysctl"),
+    ({"config": {"Linux.Sysctl.kernel.x": "1"}}, "Linux.Sysctl"),
 ]
 SAFE = [
     {"config": {"security.privileged": "false"}},
@@ -462,6 +473,7 @@ SAFE = [
     {"devices": {"cloud": {"type": "disk", "source": "cloud-init:config"}}},
     {"devices": {"agent": {"type": "disk", "source": "agent:config"}}},
     {"devices": {"eth0": {"type": "nic", "network": "br0"}, "root": {"type": "disk", "path": "/", "pool": "default"}}},
+    {"devices": {"eth0": {"type": "nic", "nictype": "bridged", "parent": "lxdbr0"}}},
 ]
 
 

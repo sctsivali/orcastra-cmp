@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import AuthenticatedUser
+from app.core.lxd_config_text import config_text_problem, devices_text_problem
 from app.core.rbac import Role, get_highest_role, resolve_roles
 from app.models.db_models import OrganizationCluster
 from app.core import sale_term
@@ -319,6 +320,9 @@ def validate_instance_payload(
     """
 
     ensure_write_role(policy)
+    assert_single_line_payload(config, devices)
+    for profile_config, profile_devices in profile_payloads:
+        assert_single_line_payload(profile_config, profile_devices)
     if not policy.requires_safe_allowlist:
         return
     findings = list(shared_payload_findings(config, devices))
@@ -336,6 +340,22 @@ def validate_instance_payload(
             "shared_cluster_policy_violation",
             "This configuration needs host-level access and is not allowed on a shared cluster.",
             findings=findings,
+        )
+
+
+def assert_single_line_payload(config: Mapping[str, Any], devices: Mapping[str, Any] | None = None) -> None:
+    """Refuse a key or value a daemon could read as an extra runtime directive, for every owner.
+
+    This holds even where the owner may set raw.* (core/lxd_config_text.py): the fix it stands in
+    for is in the daemon, and an older build would run the injected line as root on the host.
+    """
+    problem = config_text_problem(config) or devices_text_problem(devices or {})
+    if problem is not None:
+        raise InstanceSecurityPolicyViolation(
+            "config_text_not_allowed",
+            f"This configuration was refused: {problem}. Only cloud-init, user.*, image.* and raw.* "
+            "values may span lines.",
+            status_code=422,
         )
 
 
@@ -463,6 +483,7 @@ def prepare_project_create_config(
     """
 
     ensure_write_role(policy)
+    assert_single_line_payload(config)
     result = dict(config)
     if not policy.requires_safe_allowlist:
         return result
