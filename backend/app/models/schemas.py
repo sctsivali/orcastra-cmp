@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import urlparse
 
-from app.core.url_safety import normalize_endpoint
+from app.core.url_safety import cluster_endpoint_risk, normalize_endpoint
 from app.core.lxd_names import LXD_NAME_PATTERN, POLICY_CONFIG_KEYS
 # ClusterStatus lives in cluster_status.py beside derive_status, the only function that may
 # produce it. Re-exported here for imports from this module.
@@ -1318,6 +1318,9 @@ class ClusterRegisterRequest(BaseModel):
                 raise ValueError("IP address octets must be between 0 and 255")
             if not parsed.port:
                 raise ValueError("Port is required when using an IP address")
+        risk = cluster_endpoint_risk(parsed.hostname)
+        if risk:
+            raise ValueError(risk)
         # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
         # answers 404 instead of the 403 that means "not trusted yet". Normalize at the
         # boundary so nothing stored can carry the fault.
