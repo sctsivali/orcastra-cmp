@@ -113,7 +113,7 @@ jobs:
       # newer ESLint rejects.
       - name: Lint
         working-directory: frontend
-        run: ./node_modules/.bin/eslint src --ext .ts,.tsx
+        run: ./node_modules/.bin/eslint src
 
       # Only the build catches a useSearchParams call without a Suspense boundary.
       - name: Build

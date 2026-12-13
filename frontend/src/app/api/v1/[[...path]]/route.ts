@@ -7,10 +7,11 @@
  * important: the backend runs GZipMiddleware, and Node's fetch() decodes gzip while
  * Content-Length/Content-Encoding still describe the compressed body, which truncates it in the
  * browser. buildForwardHeaders asks the backend for `identity` so the body streams through
- * unbuffered, and both headers are dropped below if it compresses anyway. The browser leg is
- * gzipped here (lib/proxy-compression.ts), because
- * Next's own compression never applies to a route handler's response. Because the body streams,
- * a backend failure mid-body reaches the client truncated instead of as the 502 JSON below.
+ * unbuffered. Next (15.5.29 and later, the GHSA-pc58-hwjq-p385 fix) drops content-length,
+ * content-encoding and transfer-encoding from every route handler response, so the browser leg
+ * is always a chunked, unencoded body: this handler cannot compress it, and the edge in front of
+ * the deployment (Cloudflare, nginx) is where compression belongs. Because the body streams, a
+ * backend failure mid-body reaches the client truncated instead of as the 502 JSON below.
  */
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -22,12 +23,6 @@ import {
 import { inspectRequestTarget } from "@/lib/request-security";
 import { editionAuth } from "@/lib/edition-auth";
 import { sessionSecret } from "@/lib/session-cookie-echo";
-import {
-  gzipBody,
-  isCompressibleType,
-  shouldCompress,
-  varyOnAcceptEncoding,
-} from "@/lib/proxy-compression";
 
 // Docker-internal backend URL (no browser access needed)
 const BACKEND_URL =
@@ -287,34 +282,13 @@ async function proxyRequest(req: NextRequest): Promise<Response> {
     responseHeaders.delete("connection");
     finishProxyResponse(responseHeaders, auth);
 
-    const upstreamEncoding = upstream.headers.get("content-encoding");
-    if (isNullBody) {
-      responseHeaders.delete("content-length");
-    } else if (upstreamEncoding && upstreamEncoding.toLowerCase() !== "identity") {
-      // important: identity was requested. If the backend compressed anyway, undici decodes
-      // the stream while content-length still describes the compressed bytes, which truncates
-      // the body in the browser. Drop both and let Node chunk it.
-      responseHeaders.delete("content-encoding");
-      responseHeaders.delete("content-length");
-    }
-    // else: identity confirmed, so the upstream content-length is accurate. Keeping it is
-    // what gives the browser a real progress bar on a download that sends one.
+    // The body below is what undici decoded, so the upstream framing headers do not describe it.
+    // Next drops them from a route handler response anyway; dropping them here keeps this handler
+    // correct on its own and says so.
+    responseHeaders.delete("content-encoding");
+    responseHeaders.delete("content-length");
 
-    // The browser leg is compressed here, because Next's own compression never reaches a route
-    // handler (lib/proxy-compression.ts says why). Only JSON and text with a known length of at
-    // least 1 KB, only for a client that accepts gzip: downloads, uploads and streams pass through.
-    let outgoing: ReadableStream<Uint8Array> | null = body;
-    if (!isNullBody && isCompressibleType(responseHeaders)) {
-      varyOnAcceptEncoding(responseHeaders);
-      if (
-        upstream.body &&
-        shouldCompress(req.method, upstream.status, req.headers.get("accept-encoding"), responseHeaders)
-      ) {
-        outgoing = gzipBody(upstream.body, responseHeaders);
-      }
-    }
-
-    return new Response(outgoing, {
+    return new Response(body, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: responseHeaders,

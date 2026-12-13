@@ -1,6 +1,6 @@
 "use client";
 
-import { FORM_SIZE_UNITS, FORM_UNIT_BYTES, formUnitSystem, isFormSizeUnit } from "@/lib/byte-units";
+import { FORM_SIZE_UNITS, FORM_UNIT_BYTES, formUnitSystem, isFormSizeUnit, type FormSizeUnit } from "@/lib/byte-units";
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
@@ -47,9 +47,9 @@ const projectCreateSchema = z.object({
   enableNetworks: z.boolean(),
   maxCpu: z.string().min(1, "Max vCPU is required"),
   maxRamValue: z.string().min(1, "Max memory value is required"),
-  maxRamUnit: z.string().refine(isFormSizeUnit, "Max memory unit is required"),
+  maxRamUnit: z.custom<FormSizeUnit>(isFormSizeUnit, "Max memory unit is required"),
   maxStorageValue: z.string().min(1, "Max Storage value is required"),
-  maxStorageUnit: z.string().refine(isFormSizeUnit, "Max Storage unit is required"),
+  maxStorageUnit: z.custom<FormSizeUnit>(isFormSizeUnit, "Max Storage unit is required"),
 });
 
 type ProjectCreateFormData = z.infer<typeof projectCreateSchema>;
