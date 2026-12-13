@@ -117,10 +117,13 @@ class DataEncryption:
             key_path = os.environ.get('VAULT_ENCRYPTION_KEY_PATH', 'secret/data/orcastra/encryption-key')
             url = f"{vault_addr.rstrip('/')}/v1/{key_path}"
             
+            from app.core.vault_tls import vault_verify
+
             response = requests.get(
                 url,
                 headers={"X-Vault-Token": vault_token},
-                timeout=(2, 3)
+                timeout=(2, 3),
+                verify=vault_verify(),
             )
             
             if response.status_code == 404:

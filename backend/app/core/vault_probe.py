@@ -20,6 +20,7 @@ from typing import Literal, Optional
 
 import requests
 
+from app.core.vault_tls import vault_verify
 from app.core import vault_status
 from app.core.config import get_settings
 
@@ -88,7 +89,9 @@ _last: Optional[SealProbe] = None
 def _ask(addr: str) -> SealProbe:
     now = time.time()
     try:
-        response = requests.get(f"{addr.rstrip('/')}/v1/sys/seal-status", timeout=_TIMEOUT, allow_redirects=False)
+        response = requests.get(
+            f"{addr.rstrip('/')}/v1/sys/seal-status", timeout=_TIMEOUT, allow_redirects=False, verify=vault_verify()
+        )
     except requests.RequestException as exc:
         return SealProbe("unreachable", now, vault_status.public_error(f"{type(exc).__name__}: {exc}"))
     if response.status_code != 200:

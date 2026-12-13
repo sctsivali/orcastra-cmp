@@ -59,11 +59,11 @@ class FakeVault:
         monkeypatch.setattr(vault_probe.requests, "get", self.get)
         monkeypatch.setattr(vault_unseal.requests, "put", self.put)
 
-    def get(self, url, timeout=None, allow_redirects=True):
+    def get(self, url, timeout=None, allow_redirects=True, verify=True):
         assert url.endswith("/v1/sys/seal-status")
         return _Resp(200, dict(self.state))
 
-    def put(self, url, json=None, timeout=None, allow_redirects=True):
+    def put(self, url, json=None, timeout=None, allow_redirects=True, verify=True):
         self.puts.append({"url": url, "body": dict(json), "timeout": timeout, "allow_redirects": allow_redirects})
         if self.fail_put is not None:
             raise self.fail_put
@@ -163,7 +163,7 @@ def test_vault_states_that_cannot_take_a_share(monkeypatch, state, status, code)
 
 
 def test_an_unreachable_vault_is_503_and_nothing_is_sent(monkeypatch) -> None:
-    def dead(url, timeout=None, allow_redirects=True):
+    def dead(url, timeout=None, allow_redirects=True, verify=True):
         raise requests.ConnectionError(f"HTTPConnectionPool(host='vault.internal.example', port=8200)")
 
     monkeypatch.setattr(vault_probe.requests, "get", dead)
@@ -185,7 +185,7 @@ def test_a_put_that_never_answers_and_changed_nothing_says_to_check_progress(mon
 class _LateVault(FakeVault):
     """Counts the share, then the answer is lost on the way back."""
 
-    def put(self, url, json=None, timeout=None, allow_redirects=True):
+    def put(self, url, json=None, timeout=None, allow_redirects=True, verify=True):
         super().put(url, json=json, timeout=timeout, allow_redirects=allow_redirects)
         raise requests.ReadTimeout("read timed out")
 
@@ -405,7 +405,7 @@ def test_the_dialog_status_is_vaults_answer_now_never_a_cached_one(monkeypatch) 
     asked: list = []
     original = vault.get
 
-    def counting(url, timeout=None, allow_redirects=True):
+    def counting(url, timeout=None, allow_redirects=True, verify=True):
         asked.append(url)
         return original(url, timeout=timeout, allow_redirects=allow_redirects)
 

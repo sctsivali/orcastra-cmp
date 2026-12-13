@@ -24,6 +24,7 @@ from typing import Optional
 
 import requests
 
+from app.core.vault_tls import vault_verify
 from app.core import vault_token
 from app.core.config import get_settings
 from app.services import ops_events
@@ -57,7 +58,7 @@ def _renew(addr: str, token: str) -> tuple[Optional[int], Optional[int]]:
     try:
         response = requests.post(
             f"{addr}/v1/auth/token/renew-self", headers={"X-Vault-Token": token}, json={},
-            timeout=_TIMEOUT, allow_redirects=False,
+            timeout=_TIMEOUT, allow_redirects=False, verify=vault_verify(),
         )
     except requests.RequestException:
         return None, None

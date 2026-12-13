@@ -713,6 +713,14 @@ class Settings(BaseSettings):
         alias="VAULT_TOKEN",
         description="Vault authentication token"
     )
+    vault_cacert: str = Field(
+        default="",
+        alias="VAULT_CACERT",
+        description=(
+            "PEM bundle of the CA that signed Vault's listener certificate (core/vault_tls.py). "
+            "Empty uses the system trust store; verification is never skipped"
+        ),
+    )
     vault_token_renew_enabled: bool = Field(
         default=True,
         alias="VAULT_TOKEN_RENEW_ENABLED",

@@ -13,6 +13,8 @@ import logging
 import time
 from typing import Dict, Any, List, Optional, Tuple
 import requests
+
+from app.core.vault_tls import vault_verify
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -157,6 +159,8 @@ class VaultClient:
     def _create_session(self) -> requests.Session:
         """Create HTTP session with retry strategy and connection pooling."""
         session = requests.Session()
+        # The CA that signed Vault's listener, when it is private (core/vault_tls.py).
+        session.verify = vault_verify()
         
         retry_strategy = Retry(
             total=2,  # Reduce retries for faster failure
