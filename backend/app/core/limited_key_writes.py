@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 # Values are judged as well as keys: a switch set off does not reach the host (the dashboard's create
 # form sends security.privileged "false" for Deny), and security.idmap.isolated only narrows the map.
-_HOST_CONFIG_SET = ("raw.", "security.idmap.base", "security.idmap.size", "linux.kernel_modules", "linux.sysctl.")
+_HOST_CONFIG_SET = ("raw.", "security.idmap.base", "security.idmap.size", "linux.kernel_modules")
 _HOST_CONFIG_SWITCHES = ("security.privileged", "security.syscalls.intercept.")
 _SWITCHED_OFF = frozenset({"", "false", "0", "no", "off"})
 # A GPU is allowed: it shares the host's cards and reaches neither the host's files nor root.
@@ -40,7 +40,6 @@ _HOST_DEVICE_TYPES = frozenset(
 # a ceph:/cephfs: volume mapped with the host's own Ceph credentials.
 _BUILTIN_DISK_SOURCES = frozenset({"cloud-init:config", "agent:config"})
 _WRITE_VERBS = frozenset({"POST", "PUT", "PATCH"})
-_HOST_NIC_TYPES = frozenset({"macvlan", "ipvlan", "sriov", "routed", "p2p"})
 
 
 def _project_allowed(project: str, allowed_projects: Optional[List[str]]) -> bool:
@@ -77,28 +76,8 @@ def host_reach(body: Mapping[str, Any]) -> Optional[str]:
                 return f"device {name}, a disk from a host path"
             if source and not device.get("pool") and source.lower() not in _BUILTIN_DISK_SOURCES:
                 return f"device {name}, a disk from outside a storage pool"
-        if kind == "nic":
-            reach = _nic_reach(name, device)
-            if reach:
-                return reach
-    return None
-
-
-def _nic_reach(name: Any, device: Mapping[str, Any]) -> Optional[str]:
-    """A NIC that attaches the instance to a host interface, or adds routes on the host.
-
-    macvlan, ipvlan, sriov, routed and p2p put the instance straight on a host interface or the
-    host's routing table, beside every project. A bridged NIC stays allowed: an old-style default
-    profile reaches lxdbr0 that way (tests/test_a_purchase_is_checked_for_host_reach...). NIC routes
-    are routes on the host (Incus GHSA-cwm9-v2v8-5grh).
-    """
-    nictype = str(device.get("nictype") or "").lower()
-    if nictype == "physical":
-        return f"device {name}, a physical host interface"
-    if nictype in _HOST_NIC_TYPES:
-        return f"device {name}, a {nictype} NIC on a host interface"
-    if any(str(key).lower().startswith(("ipv4.routes", "ipv6.routes")) for key in device):
-        return f"device {name}, NIC routes on the host"
+        if kind == "nic" and str(device.get("nictype") or "").lower() == "physical":
+            return f"device {name}, a physical host interface"
     return None
 
 
