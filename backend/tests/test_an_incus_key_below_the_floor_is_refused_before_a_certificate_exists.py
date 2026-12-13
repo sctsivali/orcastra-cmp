@@ -1,10 +1,9 @@
 """An Incus key is refused below the security baseline, before any certificate exists.
 
-Below Incus 7.6.0, or the LTS point releases 7.0.3 and 6.0.8, a project certificate is not held to
-its project: a restricted client can create or read resources in the default project
-(GHSA-5c64-j5m6-8433, GHSA-8r3h-vc36-6xpx, GHSA-jcw9-v2ff-8m79). A key there would be an admin
-credential, so it is refused with the reason and the build to move to, and nothing is minted or
-posted.
+Below the security baseline a project certificate is not held to its project: a restricted client
+can create or read resources in the default project or reach the host (the Incus batches fixed in
+7.6.0 and 7.7.0; no LTS build carries the second one yet). A key there would be an admin credential,
+so it is refused with the reason and the build to move to, and nothing is minted or posted.
 
 A key whose record cannot be stored also loses its cluster credential: the private key exists only
 in the failed request, so it could not be revoked afterwards.
@@ -29,7 +28,7 @@ def _user() -> AuthenticatedUser:
 
 @pytest.mark.parametrize(
     "version,allowed,minimum",
-    [("7.6", True, "7.6.0"), ("7.5.1", False, "7.6.0"), ("7.0.2", False, "7.0.3"), ("6.0.7", False, "6.0.8"), ("6.0.8", True, "6.0.8")],
+    [("7.7", True, "7.7.0"), ("7.6.0", False, "7.7.0"), ("7.0.2", False, "7.7.0"), ("6.0.7", False, "7.7.0")],
 )
 def test_the_capability_names_the_build_keys_need(version, allowed, minimum):
     capability = my_keys._key_capability(_Incus(_Store(), version), "incus-lts")
@@ -38,10 +37,25 @@ def test_the_capability_names_the_build_keys_need(version, allowed, minimum):
         assert f"Incus {version}" in capability.reason and minimum in capability.reason
 
 
-def test_lxd_keeps_its_behaviour():
-    client = SimpleNamespace(host_info={"auth": "trusted", "environment": {"server": "lxd", "server_version": "5.21.8"}})
-    capability = my_keys._key_capability(client, "nuc2")
+def _lxd(version: str) -> SimpleNamespace:
+    return SimpleNamespace(host_info={"auth": "trusted", "environment": {"server": "lxd", "server_version": version}})
+
+
+def test_lxd_below_the_november_fixes_is_refused_with_the_build_to_reach():
+    capability = my_keys._key_capability(_lxd("5.21.8"), "nuc2")
+    assert (capability.engine, capability.allowed, capability.minimum) == ("lxd", False, "5.21.11")
+    assert "LXD 5.21.8" in capability.reason and "5.21.11" in capability.reason
+
+
+def test_lxd_lts_with_its_newest_fixes_issues_keys_and_names_what_only_6_10_fixes():
+    capability = my_keys._key_capability(_lxd("5.21.11"), "nuc2")
     assert (capability.engine, capability.allowed) == ("lxd", True)
+    assert capability.notice and "6.10.3" in capability.notice
+
+
+def test_lxd_on_the_patched_feature_track_issues_keys_without_a_notice():
+    capability = my_keys._key_capability(_lxd("6.10.3"), "nuc2")
+    assert (capability.allowed, capability.notice) == (True, None)
 
 
 def test_an_engine_not_known_yet_is_refused_as_unavailable():
@@ -81,7 +95,7 @@ async def test_a_key_below_the_floor_is_refused_before_anything_is_minted_or_pos
     with pytest.raises(HTTPException) as caught:
         await my_keys.create_key(request, _service(_Incus(store, "7.0.2")), None, _user(), None)
     assert caught.value.status_code == 409
-    assert caught.value.detail["error"] == "below_floor" and "7.0.3" in caught.value.detail["message"]
+    assert caught.value.detail["error"] == "below_floor" and "7.7.0" in caught.value.detail["message"]
     assert issuing["minted"] == [] and store.posts == []
 
 
@@ -98,7 +112,7 @@ async def test_a_key_that_cannot_be_stored_takes_its_certificate_with_it(issuing
     monkeypatch.setattr(my_keys, "save_key_to_vault", _vault_down)
     request = my_keys.KeyCreateRequest(name="ci", node="incus-lab", project="web", auth_level="standard", expire_days=30)
     with pytest.raises(HTTPException) as caught:
-        await my_keys.create_key(request, _service(_Incus(store, "7.6")), None, _user(), None)
+        await my_keys.create_key(request, _service(_Incus(store, "7.7")), None, _user(), None)
     assert caught.value.status_code == 500
     assert len(store.posts) == 1 and store.entries == {} and len(store.deleted) == 1
 
@@ -110,7 +124,7 @@ async def test_a_key_for_a_project_that_does_not_exist_is_refused_before_anythin
     from tests.test_an_incus_key_is_a_restricted_certificate_on_its_project import _Response
 
     store = _Store()
-    client = _Incus(store, "7.6")
+    client = _Incus(store, "7.7")
 
     class _Projects:
         def __getitem__(self, name):

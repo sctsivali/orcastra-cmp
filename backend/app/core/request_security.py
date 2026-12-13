@@ -132,6 +132,112 @@ class ClientIpResolution:
     direct_ip: str
     source: str
     trusted_proxy: bool
+    # The direct peer is this deployment's own frontend proxy, the only sender of its headers.
+    from_frontend: bool = False
+
+
+# important: the frontend proxy's own headers (x-orcastra-client-ip, the session mark) are believed
+# only from the frontend itself. A Cloudflare tunnel connector or a LAN host on a trusted private
+# range would otherwise pass a client's copy straight through. None means the frontend's addresses
+# are unknown (its name does not resolve, as outside Docker): those headers then keep the trust of
+# any trusted proxy, and the startup log says so.
+_FRONTEND_PEERS: frozenset[str] | None = None
+_FRONTEND_HEADERS = frozenset({"x-orcastra-client-ip"})
+
+
+def set_frontend_peers(addresses: Iterable[str] | None) -> None:
+    """Replace the frontend proxy's known addresses (None: unknown)."""
+    global _FRONTEND_PEERS
+    if addresses is None:
+        _FRONTEND_PEERS = None
+        return
+    parsed = {str(ip) for ip in (_parse_ip(a) for a in addresses) if ip is not None}
+    _FRONTEND_PEERS = frozenset(parsed) if parsed else None
+
+
+def frontend_peers_known() -> bool:
+    return _FRONTEND_PEERS is not None
+
+
+def refresh_frontend_peers(hosts_text: str | None) -> frozenset[str] | None:
+    """Resolve FRONTEND_PROXY_HOSTS (names or addresses) into the frontend's addresses. Blocking.
+
+    A name that does not resolve is skipped; when nothing resolves the set stays unknown.
+    """
+    found: set[str] = set()
+    for raw in (hosts_text or "").split(","):
+        host = raw.strip()
+        if not host:
+            continue
+        literal = _parse_ip(host)
+        if literal is not None:
+            found.add(str(literal))
+            continue
+        try:
+            for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP):
+                found.add(str(ipaddress.ip_address(info[4][0])))
+        except (OSError, ValueError):
+            continue
+    if not found and _FRONTEND_PEERS is not None:
+        # A lookup that fails once (a DNS hiccup, the frontend mid-recreate) keeps the last answer
+        # rather than widening the trust until the next refresh.
+        return _FRONTEND_PEERS
+    set_frontend_peers(found or None)
+    return _FRONTEND_PEERS
+
+
+FRONTEND_REFRESH_SECONDS = 10.0
+
+
+FRONTEND_WARN_AFTER_SECONDS = 60.0
+
+
+async def keep_frontend_peers_fresh(
+    hosts_text: str | None,
+    interval: float = FRONTEND_REFRESH_SECONDS,
+    warn_after: float = FRONTEND_WARN_AFTER_SECONDS,
+) -> None:
+    """Re-resolve the frontend's addresses, which change when its container is recreated.
+
+    The backend starts before the frontend (the frontend waits for it to be healthy), so the name
+    usually does not resolve at first. Only a name still unresolved after `warn_after` seconds is
+    reported, once.
+    """
+    import asyncio
+    import logging
+
+    log = logging.getLogger(__name__)
+    unresolved_for = 0.0
+    warned = False
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(refresh_frontend_peers, hosts_text), timeout=5.0)
+        except Exception as exc:  # noqa: BLE001 - a refresh must never end the loop
+            log.debug("Frontend address refresh failed: %s", type(exc).__name__)
+        if frontend_peers_known():
+            unresolved_for = 0.0
+            continue
+        unresolved_for += interval
+        if not warned and unresolved_for >= warn_after:
+            warned = True
+            log.warning(
+                "FRONTEND_PROXY_HOSTS (%s) has not resolved for %.0f s, so the frontend's "
+                "client-address header is believed from every trusted proxy, including one that "
+                "passes a client's copy through. Set FRONTEND_PROXY_HOSTS to the frontend's name or "
+                "address.",
+                hosts_text,
+                unresolved_for,
+            )
+
+
+def is_frontend_peer(ip_value: str | None) -> bool:
+    parsed = _parse_ip(ip_value)
+    if parsed is None:
+        return False
+    if parsed.is_loopback:
+        return True
+    return _FRONTEND_PEERS is not None and str(parsed) in _FRONTEND_PEERS
 
 
 def decode_repeatedly(value: str, rounds: int = 3) -> str:
@@ -327,6 +433,35 @@ def _first_valid_header_ip(
     return None
 
 
+def _rightmost_forwarded_ip(
+    header_value: str | None,
+    trusted_proxy_cidrs: str | None,
+    allow_private_forwarded_ips: bool,
+) -> str | None:
+    """The client in an X-Forwarded-For chain: the rightmost entry no trusted proxy wrote.
+
+    Each proxy appends the address it saw, so everything left of the last trusted hop is whatever
+    the client sent. Walking from the right stops at the first entry outside the trusted ranges.
+    An unreadable entry ends the walk: nothing to its left can be vouched for. When every entry is
+    a trusted range (a LAN client behind a LAN proxy) the leftmost is the client, as nginx's
+    real_ip_recursive reads it.
+    """
+    if not header_value:
+        return None
+    parts = [part.strip() for part in header_value.split(",") if part.strip()]
+    for raw in reversed(parts):
+        parsed = _parse_ip(raw)
+        if parsed is None:
+            return None
+        if any(parsed in network for network in _trusted_networks(trusted_proxy_cidrs)):
+            continue
+        return str(parsed) if _is_allowed_forwarded_ip(parsed, allow_private_forwarded_ips) else None
+    leftmost = _parse_ip(parts[0]) if parts else None
+    if leftmost is not None and _is_allowed_forwarded_ip(leftmost, allow_private_forwarded_ips):
+        return str(leftmost)
+    return None
+
+
 def resolve_client_ip(
     request: Request,
     trusted_proxy_cidrs: str | None = None,
@@ -342,18 +477,28 @@ def resolve_client_ip(
             trusted_proxy=False,
         )
 
+    # Unknown frontend addresses keep the old rule (see _FRONTEND_PEERS).
+    from_frontend = is_frontend_peer(direct_ip) or not frontend_peers_known()
     for header_name in CLIENT_IP_HEADERS:
-        candidate = _first_valid_header_ip(
-            header_name,
-            request.headers.get(header_name),
-            allow_private_forwarded_ips,
-        )
+        if header_name in _FRONTEND_HEADERS and not from_frontend:
+            continue
+        if header_name == "x-forwarded-for":
+            candidate = _rightmost_forwarded_ip(
+                request.headers.get(header_name), trusted_proxy_cidrs, allow_private_forwarded_ips
+            )
+        else:
+            candidate = _first_valid_header_ip(
+                header_name,
+                request.headers.get(header_name),
+                allow_private_forwarded_ips,
+            )
         if candidate:
             return ClientIpResolution(
                 client_ip=candidate,
                 direct_ip=direct_ip,
                 source=header_name,
                 trusted_proxy=True,
+                from_frontend=from_frontend,
             )
 
     return ClientIpResolution(
@@ -361,6 +506,7 @@ def resolve_client_ip(
         direct_ip=direct_ip,
         source="direct",
         trusted_proxy=True,
+        from_frontend=from_frontend,
     )
 
 

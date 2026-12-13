@@ -85,11 +85,7 @@ def _as_response(org_id: int, consent: DesktopConsent) -> DesktopControlPolicyRe
 async def _assert_member(
     org_id: int, user: AuthenticatedUser, db: AsyncSession
 ) -> None:
-    """Allow any member of the organization, and an admin acting for it.
-
-    important: membership is the boundary, whatever the role tier. A Tenant member must be able to
-    give or withdraw its organization's consent; requiring Partner would leave the Admin, who also
-    issues the key grant, holding both halves of the control.
+    """Allow any member of the organization, and an admin acting for it, to read the consent.
 
     A non-member gets 404, as on the rest of the org surface, so a stranger cannot learn whether
     the organization exists.
@@ -98,6 +94,25 @@ async def _assert_member(
     service = OrganizationService(db)
     if not await service.user_has_access(org_id, user.email, role):
         raise HTTPException(status_code=404, detail="Organization not found")
+
+
+def _assert_may_change(user: AuthenticatedUser) -> None:
+    """Changing the consent takes a Partner who belongs to the organization, or an Administrator.
+
+    important: the consent is organization-wide, and an OrcaHub organization's roster holds every
+    buyer. A Tenant member switching it on would open the other buyers' screens and guests to an
+    add-on, so Tenants read it and a Partner of the organization (or an Administrator) changes it.
+    Membership is judged first, so a stranger still gets 404.
+    """
+    if get_highest_role(resolve_roles(user)).value in ("admin", "partner"):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Only a Partner who manages this organization or an Administrator can change its "
+            "desktop control consent."
+        ),
+    )
 
 
 @router.get(
@@ -128,6 +143,7 @@ async def set_policy(
     db: AsyncSession = Depends(get_db),
 ) -> DesktopControlPolicyResponse:
     await _assert_member(org_id, user, db)
+    _assert_may_change(user)
     consent = await set_consent(
         db,
         org_id,

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone
+import asyncio
 import logging
 import base64
 
@@ -349,9 +350,16 @@ async def reset_user_preferences(
 # core/url_safety.py) like every other outbound fetch, so there is one filter to keep current.
 
 
+# important: every tenant can call this, so it gets a short deadline and a per-worker cap on fetches
+# in flight. A slow server then costs a few slots for a few seconds, not a worker's whole pool.
+PROXY_IMAGE_CONCURRENCY = 8
+PROXY_IMAGE_DEADLINE_SECONDS = 10.0
+_PROXY_IMAGE_SLOTS = asyncio.Semaphore(PROXY_IMAGE_CONCURRENCY)
+
+
 class ProxyImageRequest(BaseModel):
     """Request to proxy-fetch an image from a URL."""
-    url: str = Field(..., description="URL of the image to fetch")
+    url: str = Field(..., max_length=2048, description="URL of the image to fetch")
 
 class ProxyImageResponse(BaseModel):
     """Base64-encoded image data."""
@@ -372,8 +380,17 @@ async def proxy_image(
     url = request.url.strip()
     max_size = 2 * 1024 * 1024
 
+    if _PROXY_IMAGE_SLOTS.locked():
+        raise HTTPException(
+            status_code=429,
+            detail="Too many image fetches are in progress. Try again in a few seconds.",
+            headers={"Retry-After": "5"},
+        )
     try:
-        content_type, body = await fetch_guarded(url, max_bytes=max_size)
+        async with _PROXY_IMAGE_SLOTS:
+            content_type, body = await fetch_guarded(
+                url, max_bytes=max_size, total_timeout=PROXY_IMAGE_DEADLINE_SECONDS
+            )
     except SafeHTTPError as exc:
         # The reason names a category, never a resolved address, so a refusal cannot be walked
         # to map the network. Reachable by any authenticated user, tenants included.

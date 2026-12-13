@@ -225,7 +225,7 @@ stage_backend() {
 
 stage_frontend() {
   step "frontend typecheck" frontend npx tsc --noEmit
-  step "frontend lint" frontend ./node_modules/.bin/eslint src --ext .ts,.tsx
+  step "frontend lint" frontend ./node_modules/.bin/eslint src
   step "frontend build" frontend env NEXT_TELEMETRY_DISABLED=1 npm run build
 }
 

@@ -12,9 +12,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { AlertTriangle, ArrowLeft, LogIn, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, LogIn, LogOut, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { recallReturnPath } from "@/lib/auth-return";
+import { federatedSignOut } from "@/lib/sign-out";
 import { AuthBrandMark } from "@/components/branding/auth-brand-mark";
 import { IllustrationFallback } from "@/components/illustrations/illustration-frame";
 import { AccessGateIllustration } from "@/components/illustrations/scenes/states";
@@ -54,6 +55,11 @@ const errorDetails: Record<string, { title: string; description: string }> = {
     title: "Account Not Linked",
     description:
       "This email is already associated with another sign-in method. Use that method instead.",
+  },
+  IdentityMismatch: {
+    title: "Sign-in Identity Changed",
+    description:
+      "This email address first signed in with a different account at the identity provider, so this account cannot use it. Sign out and sign in with the account you used before, or ask an Administrator to reset the sign-in identity in Settings > User Groups.",
   },
   SessionRequired: {
     title: "Session Required",
@@ -99,12 +105,20 @@ function ErrorContent() {
 
         <CardContent className="space-y-4">
           <div className="flex flex-col gap-3">
-            <Link href={signInHref} className="w-full">
-              <Button className="w-full" size="lg">
-                <LogIn className="mr-2 h-4 w-4" />
-                Back to sign in
+            {/* The session is valid; only another account can get past this, so the way on is out. */}
+            {error === "IdentityMismatch" ? (
+              <Button className="w-full" size="lg" onClick={() => void federatedSignOut()}>
+                <LogOut className="mr-2 h-4 w-4" />
+                Sign out
               </Button>
-            </Link>
+            ) : (
+              <Link href={signInHref} className="w-full">
+                <Button className="w-full" size="lg">
+                  <LogIn className="mr-2 h-4 w-4" />
+                  Back to sign in
+                </Button>
+              </Link>
+            )}
 
             <Link href="/" className="w-full">
               <Button variant="outline" className="w-full" size="lg">

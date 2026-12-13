@@ -383,13 +383,13 @@ class RequestSecurityMiddleware(BaseHTTPMiddleware):
 
         Every operator's page calls arrive from the frontend container's one address, so an
         address-keyed budget is shared by everyone signed in to the deployment. The proxy's mark is
-        believed only from a trusted proxy address, the trust `x-orcastra-client-ip` already gets.
+        believed only from the frontend itself, the trust `x-orcastra-client-ip` already gets.
         important: never the bearer alone. A cookieless caller's own Authorization passes through
         the proxy unmarked, and keying on it would let random tokens open a bucket per request.
         """
         if request.headers.get(PROXY_SESSION_HEADER) != "session":
             return None
-        if not resolve_client_ip(request, self.settings.trusted_proxy_cidrs).trusted_proxy:
+        if not resolve_client_ip(request, self.settings.trusted_proxy_cidrs).from_frontend:
             return None
         subject = _rate_limit_subject(request, "")
         return subject if subject.startswith("tok:") else None

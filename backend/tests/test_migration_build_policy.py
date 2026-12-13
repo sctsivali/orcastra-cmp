@@ -30,15 +30,16 @@ def _lxd(version: Optional[str]) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("version", "approved", "basis"),
     [
-        ("5.0.8", True, "policy"),
-        ("5.0.10", True, "policy"),
-        ("5.0.7", False, "below_patched_minimum"),
+        # Migration secrets and push-mode receive fixes: 5.0.12, 5.21.10, 6.10.2 (core/engine_baseline.py).
+        ("5.0.12", True, "policy"),
+        ("5.0.13", True, "policy"),
+        ("5.0.11", False, "below_patched_minimum"),
         ("5.0", False, "below_patched_minimum"),
-        ("5.21.6", True, "policy"),
+        ("5.21.10", True, "policy"),
         ("5.21.12", True, "policy"),
-        ("5.21.5", False, "below_patched_minimum"),
-        ("6.10", True, "policy"),
-        ("6.10.0", True, "policy"),
+        ("5.21.9", False, "below_patched_minimum"),
+        ("6.10.2", True, "policy"),
+        ("6.10.1", False, "below_patched_minimum"),
         ("6.11", True, "policy"),
         ("6.9.3", False, "below_patched_minimum"),
         ("6.1", False, "below_patched_minimum"),
@@ -60,7 +61,7 @@ def test_lxd_builds_are_judged_by_the_patched_minimum_of_their_series(
 def test_a_refused_build_names_the_first_patched_build_of_its_series() -> None:
     verdict = build_verdict(_lxd("5.21.5"), _settings())
 
-    assert "5.21.6" in verdict.reason
+    assert "5.21.10" in verdict.reason
 
 
 def test_a_series_newer_than_the_policy_is_refused_until_allowlisted() -> None:
@@ -110,22 +111,22 @@ def test_an_incus_build_below_the_baseline_is_refused_unless_it_is_allow_listed(
     admitted = build_verdict(identity, _settings(allow="incus:6.0.1"))
 
     assert (refused.approved, refused.basis) == (False, "below_patched_minimum")
-    assert "6.0.8" in refused.reason
+    assert "7.7.0" in refused.reason
     assert (admitted.approved, admitted.basis) == (True, "allow")
 
 
 @pytest.mark.parametrize(
     "version,approved,basis",
     [
-        # The Incus advisory batch (migration websocket secrets, dependent volumes) is fixed in
-        # 7.6.0; the LTS backports first ship in 7.0.3 and 6.0.8 (core/engine_baseline.py).
-        ("7.6", True, "policy"),
-        ("7.6.0", True, "policy"),
-        ("7.5.1", False, "below_patched_minimum"),
+        # The Incus migration fixes are in 7.7.0, and no LTS build carries them yet
+        # (core/engine_baseline.py).
+        ("7.7", True, "policy"),
+        ("7.7.0", True, "policy"),
+        ("7.6.0", False, "below_patched_minimum"),
         ("7.0.2", False, "below_patched_minimum"),
-        ("7.0.3", True, "policy"),
+        ("7.0.3", False, "below_patched_minimum"),
         ("6.0.7", False, "below_patched_minimum"),
-        ("6.0.8", True, "policy"),
+        ("6.0.8", False, "below_patched_minimum"),
         ("8.0.0", False, "newer_series"),
         ("not-a-version", False, "unreadable_version"),
     ],
@@ -172,7 +173,7 @@ def test_a_build_without_an_engine_is_never_judged_as_lxd() -> None:
 
 
 def test_settings_without_build_lists_fall_back_to_the_series_policy() -> None:
-    assert build_verdict(_lxd("6.10"), object()).basis == "policy"
+    assert build_verdict(_lxd("6.10.2"), object()).basis == "policy"
     assert build_verdict(_lxd("6.9"), object()).basis == "below_patched_minimum"
 
 

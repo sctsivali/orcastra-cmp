@@ -349,7 +349,12 @@ export const authConfig: NextAuthConfig = {
       // names a safe one (a second tab, a bookmarked sign-in step), else home. An ended session
       // is not logged in, so its sign-in page stays put and signs in again.
       if (isOnAuthPage) {
-        if (isLoggedIn) {
+        // A session the API refuses for its identity (backend services/identity_binding.py) is
+        // signed in yet can use nothing. Its explanation renders here; sent home, every call is
+        // refused again and the console bounces back, in a loop.
+        const explainsRefusedIdentity =
+          nextUrl.pathname === "/auth/error" && nextUrl.searchParams.get("error") === "IdentityMismatch";
+        if (isLoggedIn && !explainsRefusedIdentity) {
           const target = safeCallbackPath(nextUrl.searchParams.get("callbackUrl"), nextUrl.origin) ?? "/";
           return Response.redirect(redirectTo(nextUrl, headers, target));
         }

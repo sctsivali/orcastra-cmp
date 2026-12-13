@@ -121,6 +121,23 @@ class Settings(BaseSettings):
         alias="SECURITY_PROBE_BLOCK_ENABLED",
         description="Block traversal, sensitive-file, and framework scanner probes before routing"
     )
+    identity_binding_enabled: bool = Field(
+        default=True,
+        alias="IDENTITY_BINDING_ENABLED",
+        description=(
+            "Refuse a token whose email is bound to another account at its issuer "
+            "(services/identity_binding.py). Off only for an emergency; reset bindings instead"
+        ),
+    )
+    frontend_proxy_hosts: str = Field(
+        default="frontend",
+        alias="FRONTEND_PROXY_HOSTS",
+        description=(
+            "Comma-separated names or addresses of this deployment's frontend proxy. Only these send "
+            "the client address and session mark the frontend sets; another trusted proxy passing "
+            "a copy is ignored. If none resolves, every trusted proxy is believed, with a warning"
+        ),
+    )
     trusted_proxy_cidrs: str = Field(
         default="127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7,fe80::/10",
         alias="TRUSTED_PROXY_CIDRS",
@@ -695,6 +712,14 @@ class Settings(BaseSettings):
         default=None,
         alias="VAULT_TOKEN",
         description="Vault authentication token"
+    )
+    vault_cacert: str = Field(
+        default="",
+        alias="VAULT_CACERT",
+        description=(
+            "PEM bundle of the CA that signed Vault's listener certificate (core/vault_tls.py). "
+            "Empty uses the system trust store; verification is never skipped"
+        ),
     )
     vault_token_renew_enabled: bool = Field(
         default=True,

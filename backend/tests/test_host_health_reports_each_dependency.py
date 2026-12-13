@@ -274,7 +274,7 @@ def vault_state(monkeypatch):
         def json(self):
             return self.body
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, verify=True):
         if url.endswith("/lookup-self"):
             return R({"data": state["token"]})
         return R(state["leader"])

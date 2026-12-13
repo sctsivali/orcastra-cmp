@@ -51,7 +51,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
 def _answer(monkeypatch: pytest.MonkeyPatch, outcome) -> list:
     calls: list = []
 
-    def fake_get(url, timeout=None, allow_redirects=True):
+    def fake_get(url, timeout=None, allow_redirects=True, verify=True):
         calls.append({"url": url, "timeout": timeout, "allow_redirects": allow_redirects})
         if isinstance(outcome, Exception):
             raise outcome
@@ -106,7 +106,7 @@ def test_the_answer_is_kept_briefly_and_a_forced_probe_has_a_floor(monkeypatch) 
 def test_a_burst_shares_one_probe(monkeypatch) -> None:
     calls: list = []
 
-    def slow_get(url, timeout=None, allow_redirects=True):
+    def slow_get(url, timeout=None, allow_redirects=True, verify=True):
         calls.append(url)
         time.sleep(0.2)
         return _Response(200, {"initialized": True, "sealed": True})
@@ -240,7 +240,7 @@ def test_peek_never_waits_for_a_probe_in_flight(monkeypatch) -> None:
     """/health runs on the event loop: it must not queue behind a probe of a dead Vault."""
     release = threading.Event()
 
-    def hanging_get(url, timeout=None, allow_redirects=True):
+    def hanging_get(url, timeout=None, allow_redirects=True, verify=True):
         release.wait(5)
         return _Response(200, {"initialized": True, "sealed": True})
 
@@ -260,7 +260,7 @@ def test_the_answer_is_stamped_when_it_arrives(monkeypatch) -> None:
     clock = [1_000.0]
     monkeypatch.setattr(vault_probe.time, "time", lambda: clock[0])
 
-    def slow_get(url, timeout=None, allow_redirects=True):
+    def slow_get(url, timeout=None, allow_redirects=True, verify=True):
         clock[0] += 3  # a full read timeout
         raise requests.Timeout("Read timed out.")
 

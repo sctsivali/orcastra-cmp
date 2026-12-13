@@ -53,9 +53,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'          # matches backend/Dockerfile
           cache: pip
@@ -93,11 +93,11 @@ jobs:
     name: Frontend types, lint and build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.21.0'         # matches frontend/Dockerfile
+          node-version: '24.24.0'         # matches frontend/Dockerfile
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -113,7 +113,7 @@ jobs:
       # newer ESLint rejects.
       - name: Lint
         working-directory: frontend
-        run: ./node_modules/.bin/eslint src --ext .ts,.tsx
+        run: ./node_modules/.bin/eslint src
 
       # Only the build catches a useSearchParams call without a Suspense boundary.
       - name: Build
@@ -126,15 +126,19 @@ jobs:
     name: Structural guards
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies for typed guards
         working-directory: frontend
         run: npm ci
+      # Live advisories for what ships, read from npm and OSV on every run, because a lockfile that
+      # was clean when written goes stale by itself. Exceptions: scripts/checks/advisory-allowlist.json.
+      - name: Dependency advisories
+        run: node scripts/checks/check-dependency-advisories.mjs .
       - name: Mutation coherence registry
         run: node scripts/checks/check-mutation-coherence.mjs .
       - name: Instance inventory freshness
@@ -388,12 +392,12 @@ jobs:
     runs-on: ubuntu-24.04
     if: github.event_name == 'pull_request'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
@@ -402,7 +406,11 @@ jobs:
       # Same rules as .githooks/commit-msg. config-conventional ignores merge commits.
       - name: Lint commit messages
         working-directory: frontend
-        run: npx commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }}
+        # The SHAs reach the shell as variables, never interpolated into the script.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npx commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
 
   # Same scan as the `secrets` stage of `make ci-local` and .githooks/pre-commit. A pull request
   # scans its own commits; a manual run scans the whole history. Reviewed false positives are in
@@ -415,7 +423,7 @@ jobs:
       GITLEAKS_SHA256_X64: '5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba'
       GITLEAKS_SHA256_ARM64: '654c935542c89f565aabe7bf7c6c500830f116c114f0aeb509d2460c1ac2e6da'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install gitleaks
@@ -461,11 +469,11 @@ jobs:
       NEXT_PUBLIC_API_URL: ''
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.21.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -498,7 +506,7 @@ jobs:
 
       - name: Upload browser QA artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: browser-e2e-artifacts-${{ matrix.project }}
           path: |

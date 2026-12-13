@@ -1,9 +1,9 @@
 """An image import is refused on an unpatched build when the uploader does not hold the cluster.
 
 The daemon unpacks an imported image's metadata area as root on the host. On a build without the
-fixes, a crafted image turns that into host file access: symlinks in image data (fixed in LXD
-5.21.6, 5.0.8, 4.0.12 and 6.9) and, on Incus, special files and hard links in the metadata area
-(GHSA-5pgx-q9xx-j3qv, fixed in 7.6.0 and the LTS releases after 7.0.2 and 6.0.7). On a cluster one
+fixes, a crafted image turns that into host file access: device nodes, symlinks and special files in
+image archives and metadata (LXD GHSA-f886-r3x9-fp2r, GHSA-f5f6-6x9q-gh3f, fixed in 5.21.10, 5.0.12,
+4.0.16 and 6.10.2; Incus GHSA-mmh3-jfjc-6vc2, fixed in 7.7.0 with no LTS build yet).On a cluster one
 party holds alone that is the party's own host, so the upload stays allowed; where another party
 holds the cluster, or the uploader is an integration key, it is a way out of the tenancy.
 """
@@ -47,7 +47,7 @@ async def test_a_shared_cluster_on_an_unpatched_incus_build_is_refused_with_the_
         await gate.refuse_unpatched_import(object(), "incus-lts", db=None, user=None)
     assert caught.value.status_code == 409
     assert caught.value.detail["error"] == "unpatched_image_import"
-    assert "Incus 7.0.2" in caught.value.detail["message"] and "7.0.3" in caught.value.detail["message"]
+    assert "Incus 7.0.2" in caught.value.detail["message"] and "7.7.0" in caught.value.detail["message"]
 
 
 async def test_an_integration_key_is_refused_on_an_unpatched_build_wherever_it_is(world):
@@ -56,7 +56,7 @@ async def test_an_integration_key_is_refused_on_an_unpatched_build_wherever_it_i
     assert caught.value.status_code == 409
 
 
-@pytest.mark.parametrize("server,version", [("incus", "7.6"), ("incus", "6.0.8"), ("lxd", "5.21.8"), ("lxd", "6.9")])
+@pytest.mark.parametrize("server,version", [("incus", "7.7"), ("lxd", "5.21.10"), ("lxd", "5.0.12"), ("lxd", "6.10.2")])
 async def test_a_patched_build_imports_for_everyone(world, server, version):
     world["held_elsewhere"] = {"c"}
     world["client"] = _client(server, version)
@@ -66,10 +66,10 @@ async def test_a_patched_build_imports_for_everyone(world, server, version):
 
 async def test_an_unpatched_lxd_build_is_refused_where_others_hold_it(world):
     world["held_elsewhere"] = {"c"}
-    world["client"] = _client("lxd", "5.21.5")
+    world["client"] = _client("lxd", "5.21.9")
     with pytest.raises(HTTPException) as caught:
         await gate.refuse_unpatched_import(object(), "c", db=None, user=None)
-    assert "LXD 5.21.5" in caught.value.detail["message"] and "5.21.6" in caught.value.detail["message"]
+    assert "LXD 5.21.9" in caught.value.detail["message"] and "5.21.10" in caught.value.detail["message"]
 
 
 async def test_a_build_that_cannot_be_read_is_not_waved_through(world):

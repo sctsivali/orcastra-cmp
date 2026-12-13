@@ -353,22 +353,20 @@ def test_a_cluster_past_its_paid_term_refuses_files_like_a_console(partner_scope
 @pytest.mark.parametrize(
     "server,version,supported",
     [
-        ("lxd", "5.21.8", True),
-        ("lxd", "5.21.6", True),
-        ("lxd", "5.21.5", False),
-        ("lxd", "5.0.8", True),
-        ("lxd", "5.0.7", False),
-        ("lxd", "4.0.12", True),
-        ("lxd", "6.9", True),
-        ("lxd", "6.8", False),
-        ("incus", "7.3.0", True),
-        ("incus", "7.2.0", False),
-        # The LTS lines carry the symlink fixes as backports from 7.0.2 and 6.0.7 on
-        # (test_every_feature_floor_reads_one_table.py has the commits).
-        ("incus", "7.0.2", True),
-        ("incus", "7.0.1", False),
-        ("incus", "6.0.7", True),
-        ("incus", "6.0.6", False),
+        # The file API helper fix (GHSA-7w4q-6726-h2w5) is in 5.21.10, 5.0.12, 4.0.16 and 6.10.2.
+        ("lxd", "5.21.10", True),
+        ("lxd", "5.21.11", True),
+        ("lxd", "5.21.9", False),
+        ("lxd", "5.0.12", True),
+        ("lxd", "5.0.11", False),
+        ("lxd", "4.0.16", True),
+        ("lxd", "6.10.2", True),
+        ("lxd", "6.10.1", False),
+        # Incus fixes it in 7.7.0 (GHSA-28m6-7v43-rr8m); no LTS build carries it yet.
+        ("incus", "7.7.0", True),
+        ("incus", "7.6.0", False),
+        ("incus", "7.0.2", False),
+        ("incus", "6.0.7", False),
         ("lxd", "not-a-version", False),
         ("", "", False),
     ],

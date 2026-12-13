@@ -546,9 +546,9 @@ class APIKeyListResponse(BaseModel):
 
 
 class APIKeyValidateRequest(BaseModel):
-    """Request to validate an API key."""
-    api_key_id: str = Field(..., description="API Key ID")
-    api_key_secret: str = Field(..., description="API Key Secret")
+    """Request to validate an API key. Public, so both fields are bounded."""
+    api_key_id: str = Field(..., max_length=128, description="API Key ID")
+    api_key_secret: str = Field(..., max_length=512, description="API Key Secret")
 
 
 class ServerIdentity(BaseModel):
@@ -1200,6 +1200,15 @@ def save_api_key_secret_to_vault(vault_client, key_id: str, secret_hash: str, ra
     )
 
 
+# A key id is one Vault path level (`oak_` plus hex for every key this server mints). Anything
+# else, a slash or a dot segment included, is no key and never reaches a Vault path.
+_KEY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+def is_key_id(key_id: Any) -> bool:
+    return isinstance(key_id, str) and _KEY_ID.fullmatch(key_id) is not None
+
+
 def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True) -> tuple[Dict[str, Any], str]:
     """Get API key metadata and secret hash from Vault.
 
@@ -1208,6 +1217,8 @@ def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True)
     so a read-modify-write from the mirror can put a revoked key back. The secret path is never
     mirrored.
     """
+    if not is_key_id(key_id):
+        raise HTTPException(status_code=404, detail="API key not found")
     try:
         metadata = vault_client.vault_read(
             f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata", use_cache=use_cache
@@ -1234,6 +1245,8 @@ def _read_key_metadata_blocking(vault_client, key_id: str) -> Tuple[Optional[Dic
     """
     from app.core.vault_client import VaultClientError
 
+    if not is_key_id(key_id):
+        return None, "missing"
     try:
         metadata = vault_client.vault_read(
             f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata", use_cache=False

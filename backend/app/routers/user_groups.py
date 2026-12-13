@@ -405,3 +405,41 @@ async def get_sync_status(
         groups_exist=bool(groups),
         details=details,
     )
+
+
+class IdentityResetResponse(BaseModel):
+    user_email: str
+    removed: int = Field(description="Bindings removed; the next sign-in of this address binds again")
+
+
+@router.post(
+    "/{user_email}/reset-identity",
+    response_model=IdentityResetResponse,
+    dependencies=[Depends(check_read_only_mode)],
+)
+async def reset_sign_in_identity(
+    user_email: str,
+    user: AuthenticatedUser = Depends(require_partner()),
+):
+    """Let the next sign-in of this address bind again (services/identity_binding.py). Admin only.
+
+    For an account the identity provider recreated: its new subject is refused until the old binding
+    is gone. The person keeps every organization and role; only which account may use them changes.
+    """
+    if get_highest_role(resolve_roles(user)) != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="Only an Administrator can reset a sign-in identity")
+    address = (user_email or "").strip()
+    if not _plausible_address(address):
+        raise HTTPException(status_code=422, detail="Give the email address whose sign-in identity to reset")
+    from app.services import identity_binding
+    from app.services.activity_logger import get_activity_logger
+
+    removed = await identity_binding.reset(address)
+    get_activity_logger().log_activity(
+        action="auth.identity_binding.reset",
+        target_type="user",
+        target_id=address.lower(),
+        result="success",
+        details={"removed": removed},
+    )
+    return IdentityResetResponse(user_email=address.lower(), removed=removed)

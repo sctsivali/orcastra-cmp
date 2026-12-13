@@ -143,6 +143,12 @@ export function CreateKeyDialog({
                 <AlertDescription>{capability.data.reason}</AlertDescription>
               </Alert>
             )}
+            {capability.data?.allowed && capability.data.notice && (
+              <Alert variant="warning" role="status" data-key-capability="notice">
+                <ShieldAlert className="h-4 w-4" />
+                <AlertDescription>{capability.data.notice}</AlertDescription>
+              </Alert>
+            )}
           </div>
           {formData.auth_level === "standard" && (
             <div className="grid gap-2">

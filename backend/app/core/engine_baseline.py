@@ -9,6 +9,10 @@ track minimum, which refuses a feature release that never got the backport. Each
 minimum is the first tag on that branch containing the backport, read from github.com/lxc/incus
 (tests/test_every_feature_floor_reads_one_table.py lists the commits); it cannot be derived from
 the track minimum. Revisit when a new advisory batch lands.
+
+A line mapped to None has no released build with the fix yet: every version on it is refused and
+the track minimum is named as the way forward. A line in `residual_lines` passes, but its newest
+fixes still leave advisories that only the feature track carries, so the verdict carries a notice.
 """
 
 from __future__ import annotations
@@ -26,40 +30,58 @@ _ENGINE_LABELS = {"lxd": "LXD", "incus": "Incus"}
 @dataclass(frozen=True)
 class Floor:
     track: Version
-    lines: Mapping[tuple[int, int], Version] = field(default_factory=dict)
+    lines: Mapping[tuple[int, int], Optional[Version]] = field(default_factory=dict)
     # Majors above this are refused until someone reviews them; None admits any newer major.
     newest_major: Optional[int] = None
+    # Lines whose newest fix still leaves advisories only the track carries (see the docstring).
+    residual_lines: frozenset[tuple[int, int]] = frozenset()
+    residual_advisories: str = ""
 
     def minimum_for(self, version: Version) -> Version:
-        return self.lines.get(version[:2], self.track)
+        line = version[:2]
+        if line in self.lines:
+            return self.lines[line] or self.track
+        return self.track
+
+    def unpatched_line(self, version: Version) -> bool:
+        return version[:2] in self.lines and self.lines[version[:2]] is None
 
 
-_INCUS_IMAGE_SYMLINKS = Floor(track=(7, 3, 0), lines={(6, 0): (6, 0, 7), (7, 0): (7, 0, 2)})
-_INCUS_SECURITY_BASELINE = Floor(track=(7, 6, 0), lines={(6, 0): (6, 0, 8), (7, 0): (7, 0, 3)})
+# The LXD advisory batch on the file API helper, images, backups, migration secrets and
+# restricted projects (GHSA-7w4q-6726-h2w5, GHSA-f886-r3x9-fp2r, GHSA-3p86-jgmm-hp96 and others),
+# fixed in 4.0.16, 5.0.12, 5.21.10 and 6.10.2. It also covers the 5.21.9 certificate-chain fix.
+_LXD_NOVEMBER_2026 = Floor(track=(6, 10, 2), lines={(4, 0): (4, 0, 16), (5, 0): (5, 0, 12), (5, 21): (5, 21, 10)})
+# What a restricted certificate meets: the batch plus GHSA-jgqp-w77q-4m87 and GHSA-86fg-v73j-r37j
+# (5.0.13, 5.21.11, 6.10.3). GHSA-m976-4gjw-7vhp and GHSA-xcgc-pm37-9frm are fixed only on 6.10.
+_LXD_RESTRICTED_CLIENTS = Floor(
+    track=(6, 10, 3),
+    lines={(4, 0): (4, 0, 16), (5, 0): (5, 0, 13), (5, 21): (5, 21, 11)},
+    residual_lines=frozenset({(4, 0), (5, 0), (5, 21)}),
+    residual_advisories="GHSA-m976-4gjw-7vhp, GHSA-xcgc-pm37-9frm",
+)
+# The matching Incus batch, fixed in 7.7.0. No LTS tag past v6.0.7 and v7.0.2 carries it yet; list the
+# first one that does here once it is verified.
+_INCUS_NOVEMBER_2026 = Floor(track=(7, 7, 0), lines={(6, 0): None, (7, 0): None})
 
 # feature -> engine -> floor. An engine missing from a feature has no floor wired for it.
 FLOORS: dict[str, dict[str, Floor]] = {
-    # Files reached through a symlink in an image (Canonical's image symlink advisory; Incus 7.3.0).
-    "instance_files": {
-        "lxd": Floor(track=(6, 9, 0), lines={(4, 0): (4, 0, 12), (5, 0): (5, 0, 8), (5, 21): (5, 21, 6)}),
-        "incus": _INCUS_IMAGE_SYMLINKS,
-    },
-    # LXD: GHSA-5g5r-wh97-qcq2 (cross-project move ignored target restrictions). Incus: the
-    # migration secrets and dependent-volume advisories fixed in 7.6.0.
+    # Files read through the daemon's file API helper, which instance-controlled files and container
+    # root could steer onto the host (LXD GHSA-7w4q-6726-h2w5, Incus GHSA-28m6-7v43-rr8m).
+    "instance_files": {"lxd": _LXD_NOVEMBER_2026, "incus": _INCUS_NOVEMBER_2026},
+    # Migration secrets leaked to event and operation viewers, and push-mode receive paths that trusted
+    # the peer (LXD GHSA-3p86-jgmm-hp96, GHSA-w75w-3wf7-g5pg, GHSA-hfwr-h8hx-pw2g; Incus GHSA-j5qp-xv8h-whfp).
     "migration": {
-        "lxd": Floor(track=(6, 10, 0), lines={(5, 0): (5, 0, 8), (5, 21): (5, 21, 6)}, newest_major=6),
-        "incus": Floor(
-            track=_INCUS_SECURITY_BASELINE.track, lines=_INCUS_SECURITY_BASELINE.lines, newest_major=7
-        ),
+        "lxd": Floor(track=(6, 10, 2), lines={(5, 0): (5, 0, 12), (5, 21): (5, 21, 10)}, newest_major=6),
+        "incus": Floor(track=_INCUS_NOVEMBER_2026.track, lines=_INCUS_NOVEMBER_2026.lines, newest_major=7),
     },
-    # Restricted certificates: the batch fixed restricted clients reaching the default project.
-    "client_keys": {"incus": _INCUS_SECURITY_BASELINE},
+    # Restricted certificates: a key must be held to its project.
+    "client_keys": {"lxd": _LXD_RESTRICTED_CLIENTS, "incus": _INCUS_NOVEMBER_2026},
     # What the release card calls a security update.
-    "security_baseline": {"incus": _INCUS_SECURITY_BASELINE},
+    "security_baseline": {"lxd": _LXD_RESTRICTED_CLIENTS, "incus": _INCUS_NOVEMBER_2026},
+    # An image import unpacks the image's metadata area as root on the host (LXD GHSA-f886-r3x9-fp2r,
+    # GHSA-f5f6-6x9q-gh3f, GHSA-cqmv-vjc9-5h35; Incus GHSA-mmh3-jfjc-6vc2).
+    "image_import": {"lxd": _LXD_NOVEMBER_2026, "incus": _INCUS_NOVEMBER_2026},
 }
-# An image import unpacks the image's metadata area as root on the host: LXD needs the image
-# symlink fixes, Incus the 7.6 batch as well (non-regular files and hard links, GHSA-5pgx-q9xx-j3qv).
-FLOORS["image_import"] = {"lxd": FLOORS["instance_files"]["lxd"], "incus": _INCUS_SECURITY_BASELINE}
 
 
 @dataclass(frozen=True)
@@ -70,6 +92,8 @@ class FloorVerdict:
     seen: Optional[str] = None
     minimum: Optional[str] = None
     engine: Optional[str] = None  # display label, ex; "Incus"
+    # Set on an allowed verdict whose line still lacks fixes only the feature track carries.
+    notice: Optional[str] = None
 
 
 def parse_version(value: object) -> Optional[Version]:
@@ -127,6 +151,16 @@ def floor_verdict(
             minimum=minimum,
             engine=label,
         )
+    if floor.unpatched_line(parsed):
+        line = f"{parsed[0]}.{parsed[1]}"
+        return FloorVerdict(
+            False,
+            "below_floor",
+            f"No released {label} {line} build carries the fix this needs yet; {minimum} does.",
+            seen=raw,
+            minimum=minimum,
+            engine=label,
+        )
     if parsed < floor.minimum_for(parsed):
         return FloorVerdict(
             False,
@@ -136,7 +170,16 @@ def floor_verdict(
             minimum=minimum,
             engine=label,
         )
-    return FloorVerdict(True, "ok", f"{label} {raw} carries the fix.", seen=raw, minimum=minimum, engine=label)
+    notice = None
+    if parsed[:2] in floor.residual_lines:
+        track = _dotted(floor.track)
+        notice = (
+            f"{label} {parsed[0]}.{parsed[1]} has every fix its line has received, but "
+            f"{floor.residual_advisories} are fixed only in {track}. Moving to {track} or newer is recommended."
+        )
+    return FloorVerdict(
+        True, "ok", f"{label} {raw} carries the fix.", seen=raw, minimum=minimum, engine=label, notice=notice
+    )
 
 
 __all__ = ["FLOORS", "Floor", "FloorVerdict", "floor_verdict", "parse_version"]

@@ -267,6 +267,29 @@ def split_scheme_host(url: str) -> Tuple[str, str]:
     return parsed.scheme.lower(), (parsed.hostname or "")
 
 
+def cluster_endpoint_risk(hostname: Optional[str]) -> Optional[str]:
+    """Why a cluster endpoint host may not be registered, or None.
+
+    Registration probes `{endpoint}/1.0` from this server before any certificate exists. An LXD
+    endpoint is private by nature and a lab may use loopback, so only the addresses no cluster
+    answers on are refused: link-local (where the cloud metadata service listens), unspecified,
+    multicast, reserved and broadcast, and the metadata names. The URL filter above is not used: it
+    refuses every private range, which would refuse every real cluster.
+    """
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    if host in BLOCKED_HOSTNAMES and host != "localhost":
+        return "Endpoint may not name a cloud metadata service"
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    if address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
+        return "Endpoint may not be a link-local, unspecified, multicast or reserved address"
+    return None
+
+
 def normalize_endpoint(endpoint: Optional[str]) -> str:
     """Strip whitespace and trailing slashes from a hypervisor endpoint.
 

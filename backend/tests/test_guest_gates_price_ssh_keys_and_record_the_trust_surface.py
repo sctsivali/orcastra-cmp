@@ -32,8 +32,10 @@ ROOT, DEPLOY = "cloud-init.ssh-keys.root", "cloud-init.ssh-keys.deploy"
 PRICED_NAMES = [ROOT, "cloud-init.ssh-keys.Root", "CLOUD-INIT.SSH-KEYS.root", "Cloud-Init.Ssh-Keys.deploy",
                 "cloud-init.ssh-keys.a.b", "cloud-init.ssh-keys.x-y_z", "cloud-init.ssh-keys.1", "cloud-init.ssh-keys."]
 UNPRICED_NAMES = ["cloud-init.ssh-keys", "cloud-init.ssh-keysroot", "user.ssh-keys.root", "cloud-init.ssh_keys.root",
-                  "cloud-init.sshkeys.root", "cloud-init.ssh-key.root", " cloud-init.ssh-keys.root",
-                  "cloud-init.ssh-keys-root"]
+                  "cloud-init.sshkeys.root", "cloud-init.ssh-key.root", "cloud-init.ssh-keys-root"]
+# A key with a space in it is no LXD key; the config text rule (core/lxd_config_text.py) refuses it
+# before any price is read, so it is neither priced nor passed.
+SPACED_NAME = " cloud-init.ssh-keys.root"
 DENIED = [(NO_GUEST, None), (FILES, None), (ORCAHUB, "cust-buyer"), (LEGACY, None), (NARROW, "tenant-a")]
 DENIED_IDS = ["no-guest", "files", "orcahub", "legacy", "narrow"]
 GRANTED = [EXEC, BOTH, EVERY]
@@ -86,6 +88,13 @@ def test_raw_create_with_an_ssh_key_is_sent_for_a_key_holding_exec(door: Any, pa
 @pytest.mark.parametrize("path,body", RAW_CREATES, ids=RAW_CREATE_IDS)
 def test_a_near_miss_key_is_not_priced(door: Any, path: str, body: Dict[str, Any], name: str) -> None:
     _passed(door.raw(NO_GUEST, "POST", path, body={**body, "config": {name: KEY_A}}))
+
+
+@pytest.mark.parametrize("path,body", RAW_CREATES, ids=RAW_CREATE_IDS)
+def test_a_key_with_a_space_is_refused_before_it_is_priced(door: Any, path: str, body: Dict[str, Any]) -> None:
+    outcome = door.raw(NO_GUEST, "POST", path, body={**body, "config": {SPACED_NAME: KEY_A}})
+    assert outcome.status == 400, outcome
+    assert outcome.cluster.untouched
 
 
 @pytest.mark.parametrize("name", PRICED_NAMES)

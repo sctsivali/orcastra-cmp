@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 import { toast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/use-permissions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -122,6 +123,10 @@ const CONTROLS: {
 
 export function DesktopControlSettings() {
   const queryClient = useQueryClient();
+  // The consent is organization-wide and an OrcaHub roster holds every buyer, so a Tenant reads it
+  // and a Partner of the organization or an Administrator changes it (routers/desktop_policy.py).
+  const { isPartner, isLoading: roleLoading } = usePermissions();
+  const readOnly = roleLoading || !isPartner;
   const orgsQuery = useQuery({
     queryKey: ["organizations"],
     queryFn: () => api.organizations.list(),
@@ -297,7 +302,7 @@ export function DesktopControlSettings() {
                       <Switch
                         id={id}
                         checked={draft[control.key]}
-                        disabled={gated || saved === null || saving}
+                        disabled={readOnly || gated || saved === null || saving}
                         onCheckedChange={(value) => update(control.key, value)}
                         aria-describedby={
                           control.elevated ? `${id}-elevated ${id}-description` : `${id}-description`
@@ -309,22 +314,29 @@ export function DesktopControlSettings() {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                onClick={() => void handleSave()}
-                disabled={!dirty || saving}
-              >
-                {saving ? "Saving…" : "Save consent"}
-              </Button>
-              {dirty ? (
-                <>
-                  <Button variant="outline" onClick={() => setEdits(null)} disabled={saving}>
-                    Discard changes
-                  </Button>
-                  <span className="text-sm text-muted-foreground" role="status">Not saved yet</span>
-                </>
-              ) : null}
-            </div>
+            {readOnly ? (
+              <p className="text-sm text-muted-foreground" data-desktop-consent="read-only">
+                Only a Partner who manages this organization or an Administrator can change this
+                consent. It is shown here so you can see what agents may do.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  onClick={() => void handleSave()}
+                  disabled={!dirty || saving}
+                >
+                  {saving ? "Saving…" : "Save consent"}
+                </Button>
+                {dirty ? (
+                  <>
+                    <Button variant="outline" onClick={() => setEdits(null)} disabled={saving}>
+                      Discard changes
+                    </Button>
+                    <span className="text-sm text-muted-foreground" role="status">Not saved yet</span>
+                  </>
+                ) : null}
+              </div>
+            )}
 
             <p className="text-sm text-muted-foreground">
               A cluster shared with another organization needs every organization on it to agree,

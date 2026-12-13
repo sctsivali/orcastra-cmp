@@ -258,3 +258,16 @@ def test_a_restart_is_seen_even_when_the_new_process_has_delivered_more() -> Non
     after_restart = _sample(1_780.0, proc=48, retries=0, uptime=120)  # 13 min later, up for 2 min
     result = logging_check.assess(after_restart, [before_restart], stall_seconds=180)
     assert _facts(result)["Audit Logs"] == "48 delivered since Fluent Bit started"
+
+
+def test_a_fluent_bit_5_2_scrape_parses_into_the_same_counters() -> None:
+    # The sidecar moved to 5.2.1 (distroless). Its scrape must still feed every counter the
+    # check reads; the fixture is a live capture of an emitter feeding a delivering output.
+    flowing = (FIXTURES / "fluent_bit_5_2_1_flowing.prom").read_text()
+    sample = fbm.parse_prometheus(flowing, at=1_000.0)
+    assert sample.version == "5.2.1"
+    assert sample.uptime is not None and sample.uptime > 0
+    assert sample.inputs["dummy.0"].records > 0 and sample.inputs["dummy.0"].paused is False
+    assert sample.inputs["emit_app"].records > 0 and sample.inputs["emit_app"].overlimit is False
+    assert sample.outputs["null.0"].proc_records > 0
+    assert sample.outputs["null.0"].capacity_pct is not None

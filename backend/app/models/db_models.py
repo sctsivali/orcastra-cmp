@@ -1147,3 +1147,28 @@ def _keep_the_primary_in_the_owner_set(session: Session, _flush_context: object,
             ).first()
         if present is None:
             session.add(OrganizationOwnerKey(organization_id=obj.id, api_key_id=obj.api_key_id, added_via=via, added_by=by))
+
+
+class IdentityBinding(Base):
+    """The identity-provider account an email address signs in as, fixed at its first sign-in.
+
+    Organization membership is keyed by email. If the identity provider ever let one account take
+    another's address (an email change, an enrolling source that does not verify), that account
+    would inherit the other's organizations. The first (issuer, email, subject) seen is kept, and a
+    later token naming the same email with another subject is refused (services/identity_binding.py).
+    An Administrator removes the row to let the next sign-in bind again.
+    """
+
+    __tablename__ = "identity_bindings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    issuer = Column(String(512), nullable=False)
+    email = Column(String(320), nullable=False)
+    subject = Column(String(255), nullable=False)
+    first_seen_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    last_seen_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("issuer", "email", name="uq_identity_binding_issuer_email"),
+        Index("ix_identity_bindings_email", "email"),
+    )

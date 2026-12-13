@@ -23,7 +23,7 @@ def test_general_migration_build_baseline_has_no_disable_switch() -> None:
             migration_approved_builds="",
         ),
     ) is False
-    assert approved_build(_identity(version="6.10"), SimpleNamespace()) is True
+    assert approved_build(_identity(version="6.10.2"), SimpleNamespace()) is True
     assert approved_build(
         _identity(version="6.9"),
         SimpleNamespace(migration_approved_builds="lxd:6.9"),

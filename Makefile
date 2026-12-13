@@ -417,7 +417,7 @@ lint-backend: ## Lint backend code
 # newer ESLint rejects. Scope: frontend/.eslintrc.README.md.
 lint-frontend: ## Lint frontend code
 	@echo "$(COLOR_GREEN)Linting frontend code...$(COLOR_RESET)"
-	@cd frontend && ./node_modules/.bin/eslint src --ext .ts,.tsx
+	@cd frontend && ./node_modules/.bin/eslint src
 
 ##@ Cleanup Commands
 

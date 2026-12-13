@@ -24,6 +24,7 @@ from typing import Callable, List, Literal, Optional, Tuple
 
 import requests
 
+from app.core.vault_tls import vault_verify
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ def _token_still_lists(addr: str, token: str, registry_path: str) -> Optional[bo
     try:
         response = requests.request(
             "LIST", f"{addr}/v1/{path}", headers={"X-Vault-Token": token},
-            timeout=_TIMEOUT, allow_redirects=False,
+            timeout=_TIMEOUT, allow_redirects=False, verify=vault_verify(),
         )
     except requests.RequestException:
         return None
@@ -94,7 +95,7 @@ def _ask(addr: str, token: str, registry_path: str) -> TokenStatus:
     try:
         response = requests.get(
             f"{addr}/v1/auth/token/lookup-self", headers={"X-Vault-Token": token},
-            timeout=_TIMEOUT, allow_redirects=False,
+            timeout=_TIMEOUT, allow_redirects=False, verify=vault_verify(),
         )
     except requests.RequestException:
         return TokenStatus("unknown", now)

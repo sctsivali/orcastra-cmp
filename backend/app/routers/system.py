@@ -3,6 +3,7 @@ System settings and configuration endpoints.
 """
 
 import asyncio
+import logging
 from typing import Optional
 from typing import Literal
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,8 @@ from app.services.system_resources import collect_resource_usage
 from app.core.rbac import is_admin
 from app.services.lxd.lxd_service import LXDService, get_lxd_service
 from app.services.vault_health import VaultState, resolve_vault_health
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/system",
@@ -218,8 +221,9 @@ async def get_vault_status(
 
 
 @router.get("/cache/stats")
-async def get_cache_stats():
-    """Return hit and miss counts for the in-memory and Redis caches, and the in-memory size."""
+async def get_cache_stats(_rbac: AuthenticatedUser = Depends(require_admin())):
+    """Hit and miss counts for the in-memory and Redis caches, and the in-memory size. Administrator
+    only, like clearing them: the namespace list names what the deployment treats as sensitive."""
     try:
         from app.core.cache import get_cache_manager
         from app.core.encryption import get_encryption
@@ -236,9 +240,11 @@ async def get_cache_stats():
             "stats": stats
         }
     except Exception as e:
+        # The exception text can carry a connection URL; it stays in the log.
+        logger.warning("Cache stats could not be read: %s", e)
         return {
             "enabled": False,
-            "error": str(e)
+            "error": "The cache statistics could not be read",
         }
 
 

@@ -21,6 +21,13 @@ test.beforeAll(async ({}, testInfo) => {
       entry.bytes += chunk.length;
     });
     req.on("end", () => {
+      if (req.url.startsWith("/api/v1/proxy-probe/large")) {
+        // Past every compression threshold the proxy ever had, with an exact length.
+        const body = JSON.stringify({ items: Array.from({ length: 200 }, (_, n) => ({ n, name: "x".repeat(40) })) });
+        res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
+        res.end(body);
+        return;
+      }
       res.writeHead(200, {
         "content-type": "application/json",
         "cache-control": "public, max-age=60",
@@ -185,4 +192,28 @@ test("a session the identity provider ended is over at the proxy", async ({ page
   expect(response.status()).toBe(401);
   expect(response.headers()["x-orcastra-auth"]).toBe("session-ended");
   expect(lastUpstream("/proxy-probe/ended")).toBeUndefined();
+});
+
+test("a large JSON answer reaches the page whole and readable", async ({ page }) => {
+  // Next 15.5.29 drops content-encoding, content-length and transfer-encoding from every route
+  // handler response. A body the proxy compressed itself would then reach the browser as gzip
+  // bytes labelled as plain JSON, which every page parses as garbage.
+  await authenticate(page.context(), "partner");
+  await page.goto("/healthz");
+  const answer = await page.evaluate(async (actor) => {
+    const res = await fetch("/api/v1/proxy-probe/large", {
+      headers: { [actor]: encodeURIComponent("partner@e2e.invalid"), "Accept-Encoding": "gzip" },
+    });
+    const text = await res.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    return { status: res.status, items: parsed ? parsed.items.length : -1, encoding: res.headers.get("content-encoding") };
+  }, ACTOR);
+  expect(answer.status).toBe(200);
+  expect(answer.items, "the page parsed the body").toBe(200);
+  expect(answer.encoding, "nothing claims an encoding the body does not have").toBeNull();
 });

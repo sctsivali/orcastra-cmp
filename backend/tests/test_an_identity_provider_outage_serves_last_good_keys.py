@@ -345,12 +345,18 @@ class _Req:
         self.state = SimpleNamespace()
 
 
+async def _no_binding(user, settings) -> None:
+    return None
+
+
 def test_a_signed_in_request_is_verified_from_stale_keys_while_the_idp_is_down(clock, monkeypatch) -> None:
     idp = _IdP()
     client = _warm(clock, idp)
     clock.advance(7200)
     idp.down = httpx.ConnectError("down")
     monkeypatch.setattr(auth_module, "_jwks_client", client)
+    # The identity binding reads the database; this test is about the keys alone.
+    monkeypatch.setattr(auth_module, "enforce_identity_binding", _no_binding)
     credentials = SimpleNamespace(credentials=KEY_A.token(), scheme="Bearer")
     user = asyncio.run(auth_module.get_current_user(_Req(), credentials, _settings()))
     assert user.email == "qa@example.test"

@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from app.core.vault_tls import vault_verify
 from app.core import vault_probe
 from app.core.vault_probe import SealFacts, SealProbe
 
@@ -107,7 +108,7 @@ def submit(settings, *, key: Optional[str], reset: bool, nonce: Optional[str]) -
     try:
         response = requests.put(
             f"{settings.vault_addr.rstrip('/')}/v1/sys/unseal",
-            json=payload, timeout=_TIMEOUT, allow_redirects=False,
+            json=payload, timeout=_TIMEOUT, allow_redirects=False, verify=vault_verify(),
         )
     except requests.RequestException:
         # The share may have reached Vault before the answer was lost (a read timeout, a reset

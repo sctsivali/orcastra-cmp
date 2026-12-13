@@ -111,7 +111,7 @@ async def test_a_vm_whose_agent_is_down_still_reads_as_agent_unavailable(body):
     assert failure.code == "agent_unavailable"
 
 
-def _environment(version: str = "5.21.8"):
+def _environment(version: str = "5.21.11"):
     payload = {"metadata": {"environment": {"server": "lxd", "server_version": version}}}
     return SimpleNamespace(api=SimpleNamespace(get=lambda: SimpleNamespace(json=lambda: payload)))
 

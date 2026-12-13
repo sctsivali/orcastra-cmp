@@ -16,6 +16,9 @@ os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+asyncpg://test:test@127.0.0.1:1/test",
 )
+# The identity binding reads the database on every verified token, which the placeholder above
+# refuses. Its own tests pass settings with it on (tests/test_an_email_stays_bound...).
+os.environ.setdefault("IDENTITY_BINDING_ENABLED", "false")
 
 
 import pytest

@@ -27,9 +27,11 @@ services:
   # PostgreSQL Database
   postgres:
     logging: *default-logging
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
     container_name: ${CONTAINER_PREFIX:-orcastra-dashboard}-postgres
     restart: always
+    security_opt:
+      - no-new-privileges:true
     # important: published on loopback unless POSTGRES_BIND says otherwise. The backend uses the
     # compose network, and Docker-published ports bypass the host firewall. POSTGRES_PORT is
     # deliberately not read: older env files held a bare port there, which published the database
@@ -59,9 +61,14 @@ services:
   # Redis Cache
   redis:
     logging: *default-logging
-    image: redis:8-alpine
+    # important: Redis loads a dump only from its own release or an older one. Earlier composes ran
+    # the floating redis:8-alpine, so a pin below what that tag served would refuse the dump and
+    # never start. Raise this pin; never lower it.
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: ${CONTAINER_PREFIX:-orcastra-dashboard}-redis
     restart: always
+    security_opt:
+      - no-new-privileges:true
     # important: published on loopback unless REDIS_BIND says otherwise, and Redis has no
     # password, so never bind it beyond the host. REDIS_PORT is deliberately not read: older env
     # files held a bare port there, which published Redis on every interface.
@@ -143,6 +150,8 @@ services:
     labels:
       # Opts in to the autoheal sidecar below.
       - "autoheal=true"
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     read_only: false
@@ -155,6 +164,11 @@ services:
     image: svlct/orcastra-dashboard:frontend-${APP_VERSION:-latest}
     container_name: ${CONTAINER_PREFIX:-orcastra-dashboard}-frontend
     restart: always
+    # Runs as an unprivileged user and needs no capability.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${FRONTEND_PORT:-4321}:2025"
     environment:
@@ -208,9 +222,19 @@ services:
   # Fluent Bit sidecar: ships container logs to OpenSearch
   fluent-bit:
     logging: *default-logging
-    image: fluent/fluent-bit:4.2.2-debug
+    image: fluent/fluent-bit:5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
     container_name: ${CONTAINER_PREFIX:-orcastra-dashboard}-fluent-bit
     restart: always
+    # The release image is distroless: no shell, no curl. It runs as root only so it can read the
+    # root-owned container logs (owner bits, no capability needed), so every capability is dropped,
+    # the root filesystem is read-only and the buffers live on the data volume.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
     volumes:
       - ./config/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./config/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
@@ -233,22 +257,14 @@ services:
     depends_on:
       - backend
       - frontend
-    healthcheck:
-      # /api/v1/health fails when HC_Errors_Count or HC_Retry_Failure_Count is exceeded, so
-      # shipping failures show up in Docker's health state.
-      test: ["CMD", "curl", "-sf", "http://127.0.0.1:2020/api/v1/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
 
   # Restarts containers Docker marks unhealthy. `restart: always` only reacts to a process
   # exit, while a uvicorn with every event loop blocked stays alive and serves nothing.
   #
   # Opt-in by label, never AUTOHEAL_CONTAINER_LABEL=all. Not labelled:
   #   postgres/redis - restarting a datastore on a health blip is worse than the blip
-  #   fluent-bit     - unhealthy whenever OpenSearch is down; restarting it would discard
-  #                    its buffers on every cycle
+  #   fluent-bit     - no container healthcheck (distroless image); Host Health reads its
+  #                    counters, and a restart would discard its buffers
   #
   # start_period prevents restart loops: a container reports `starting`, never `unhealthy`,
   # until it has had time to boot.

@@ -377,7 +377,7 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
   "user-group.write": {
     completion: "response",
     queryFamilies: ["userGroups", "groups", "identities"],
-    apiCalls: ["api.userGroups.assign", "api.userGroups.remove"],
+    apiCalls: ["api.userGroups.assign", "api.userGroups.remove", "api.userGroups.resetIdentity"],
   },
   "task.cancel": {
     completion: "terminal-operation",
