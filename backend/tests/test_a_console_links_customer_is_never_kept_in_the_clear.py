@@ -110,3 +110,37 @@ def test_without_an_encryption_key_no_link_is_minted(world: World, monkeypatch: 
     response = mint(client(world))
     assert response.status_code == 503
     assert _raw(console_launch.get_launch_store()) == []
+
+
+def _key_session() -> Any:
+    from app.services.session_models import KeyActor, SessionInfo, SessionProtocol
+
+    return SessionInfo(
+        session_id="op-1", instance_name=CONTAINER, host="c1", project="p1", protocol=SessionProtocol.TERMINAL,
+        user_id="api-key:k1", key_actor=KeyActor(api_key_id="k1", app_name="WHMCS", subject_external_id=EXTERNAL_ID, subject_email=EMAIL),
+    )
+
+
+def test_the_live_session_list_holds_no_customer_in_the_clear(world: World) -> None:
+    # The registry hash every worker publishes its sessions to (orcastra:sessions:active).
+    snapshot = json.dumps(_key_session().to_snapshot("w1"))
+    _clear_of_the_customer([snapshot])
+    assert "k1" in snapshot and "WHMCS" in snapshot
+
+
+def test_another_worker_still_names_the_customer(world: World) -> None:
+    from app.services.session_models import SessionInfo
+
+    rebuilt = SessionInfo.from_snapshot(json.loads(json.dumps(_key_session().to_snapshot("w1"))))
+    assert rebuilt.key_actor is not None
+    assert (rebuilt.key_actor.subject_email, rebuilt.key_actor.subject_external_id) == (EMAIL, EXTERNAL_ID)
+
+
+def test_a_snapshot_another_key_sealed_keeps_the_session_without_its_customer(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.session_models import SessionInfo
+
+    snapshot = json.loads(json.dumps(_key_session().to_snapshot("w1")))
+    monkeypatch.setattr(encryption, "_encryption_instance", encryption.DataEncryption(Fernet.generate_key().decode()))
+    rebuilt = SessionInfo.from_snapshot(snapshot)
+    assert rebuilt.key_actor is not None and rebuilt.key_actor.api_key_id == "k1"
+    assert rebuilt.key_actor.subject_email is None

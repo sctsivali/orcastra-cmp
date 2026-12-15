@@ -57,14 +57,14 @@ class ConsoleSubject:
         )
 
 
-def _seal(subject: ConsoleSubject) -> Optional[str]:
+def seal_subject(subject: ConsoleSubject) -> Optional[str]:
     """The subject encrypted with the deployment's Redis key, or None when it names nobody."""
     if subject.external_id is None and subject.email is None:
         return None
     return get_encryption().encrypt(json.dumps(subject.to_dict(), separators=(",", ":")))
 
 
-def _unseal(sealed: Any) -> ConsoleSubject:
+def unseal_subject(sealed: Any) -> ConsoleSubject:
     """The subject a grant sealed. One this worker cannot open (a worker that resolved a different
     key) reads as nobody: the console still opens, and only the audit's subject is lost."""
     if not sealed:
@@ -103,7 +103,7 @@ class KeyConsoleGrant:
         body = asdict(self)
         body["target"] = asdict(self.target)
         body.pop("subject")
-        body["subject_sealed"] = _seal(self.subject)
+        body["subject_sealed"] = seal_subject(self.subject)
         return json.dumps(body, separators=(",", ":"))
 
     @classmethod
@@ -121,7 +121,7 @@ class KeyConsoleGrant:
             kind=kind,
             target=WsTarget(**{key: target.get(key) for key in ("host", "project", "instance", "console_type")}),
             # A grant written before sealing (in Redis across a deploy) still names its subject.
-            subject=_unseal(body["subject_sealed"]) if "subject_sealed" in body else ConsoleSubject.from_dict(body.get("subject")),
+            subject=unseal_subject(body["subject_sealed"]) if "subject_sealed" in body else ConsoleSubject.from_dict(body.get("subject")),
             session_seconds=int(body["session_seconds"]),
             instance_type=str(body.get("instance_type") or "container"),
             minted_at=float(body["minted_at"]),

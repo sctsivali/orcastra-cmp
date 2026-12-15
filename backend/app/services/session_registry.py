@@ -7,7 +7,8 @@ per field). Readers drop snapshots older than the stale window (``last_seen``), 
 failed delete or a killed worker cannot leave a session "connected"; HEXPIRE is only
 cleanup. As in app/core/cache.py, a Redis answer is authoritative and the per-worker
 dict is a Redis-down fallback. Snapshots are not encrypted (email, instance name, byte
-counts), as session_audit already stores them.
+counts), as session_audit already stores them; a console link's customer is the exception, sealed
+by KeyActor.to_sealed_dict.
 
 important: Redis runs ``allkeys-lru`` (docker-compose*.yml) and evicts any key under
 pressure, TTL or not. One hot hash rewritten every few seconds is never the LRU victim;

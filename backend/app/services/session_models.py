@@ -51,15 +51,34 @@ class KeyActor:
             "subject_email": self.subject_email,
         }
 
+    def to_sealed_dict(self) -> Dict[str, Any]:
+        """to_dict with the customer sealed, for the registry hash every worker publishes to: the
+        session lives there for hours, and the customer is kept in Redis only encrypted."""
+        from app.core.console_launch import ConsoleSubject, seal_subject
+        from app.core.encryption import EncryptionError
+
+        subject = ConsoleSubject(external_id=self.subject_external_id, email=self.subject_email)
+        try:
+            sealed = seal_subject(subject)
+        except EncryptionError:
+            sealed = None  # published without its customer rather than in the clear
+        return {"api_key_id": self.api_key_id, "app_name": self.app_name, "subject_sealed": sealed}
+
     @classmethod
     def from_dict(cls, body: Any) -> Optional["KeyActor"]:
         if not isinstance(body, dict) or not body.get("api_key_id"):
             return None
+        external_id, email = body.get("subject_external_id"), body.get("subject_email")
+        if body.get("subject_sealed"):
+            from app.core.console_launch import unseal_subject
+
+            subject = unseal_subject(body["subject_sealed"])
+            external_id, email = subject.external_id, subject.email
         return cls(
             api_key_id=str(body["api_key_id"]),
             app_name=body.get("app_name"),
-            subject_external_id=body.get("subject_external_id"),
-            subject_email=body.get("subject_email"),
+            subject_external_id=external_id,
+            subject_email=email,
         )
 
 
@@ -225,7 +244,7 @@ class SessionInfo:
             "target_organization_id": self.target_organization_id,
             "target_org_slug": self.target_org_slug,
             "break_glass_grant_id": self.break_glass_grant_id,
-            "key_actor": self.key_actor.to_dict() if self.key_actor else None,
+            "key_actor": self.key_actor.to_sealed_dict() if self.key_actor else None,
             "status": self.status.value,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
