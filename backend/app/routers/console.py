@@ -61,6 +61,10 @@ _CONSOLE_OPERATION_TIMEOUT_SECONDS = 35.0
 # the stop request at its next one), the relay's close, and LXD retiring the operation.
 _STOP_WAIT_SECONDS = 8.0
 _STOP_POLL_SECONDS = 0.5
+# Kill-all ends an instance's console operations a few at a time, and at most this many: the
+# list comes from the cluster, and an honest one holds a handful.
+_KILL_ALL_CONCURRENCY = 4
+_KILL_ALL_MAX_OPERATIONS = 32
 
 
 async def _console_io(call: Callable[[], _ConsoleResult], *, label: str) -> _ConsoleResult:
@@ -176,7 +180,9 @@ def _operation_lookup_says_gone(exc: Exception) -> bool:
     return getattr(response, "status_code", None) == 404 or type(exc).__name__ == "NotFound"
 
 
-async def _end_console_operation(client, host: str, project: str, operation_id: str, *, may_cancel: bool) -> Optional[bool]:
+async def _end_console_operation(
+    client, host: str, project: str, instance_name: str, operation_id: str, *, may_cancel: bool,
+) -> Optional[bool]:
     """End an exec or console operation: True once it is gone, False while it still runs, None
     when the cluster stopped answering before that was known.
 
@@ -186,8 +192,8 @@ async def _end_console_operation(client, host: str, project: str, operation_id: 
     """
     registry = get_session_registry()
     # Before anything ends it: the relay reads the mark when the operation closes.
-    await registry.mark_ended(operation_id, END_TERMINATED)
-    await registry.request_stop(operation_id)
+    await registry.mark_ended(host, operation_id, END_TERMINATED)
+    await registry.request_stop(host, operation_id, project=project, instance=instance_name)
     endpoint = client.api.operations[safe_segment(operation_id)]
     if may_cancel:
         try:
@@ -209,6 +215,11 @@ async def _end_console_operation(client, host: str, project: str, operation_id: 
                 partial(endpoint.get, params={"project": project}, timeout=(5, 30)),
                 label=f"console.operations.verify:{host}",
             )
+        except BlockingPoolFull:
+            # Other console calls hold the pool; the operation's state is read at the next tick.
+            if time.monotonic() < deadline:
+                continue
+            return None
         except Exception as exc:  # noqa: BLE001 - only an explicit 404 says it is gone
             if _operation_lookup_says_gone(exc):
                 return True
@@ -220,8 +231,8 @@ async def _end_console_operation(client, host: str, project: str, operation_id: 
         if remaining.status_code == 404 or (isinstance(status, int) and status >= 200):
             return True
         if time.monotonic() >= deadline:
-            await registry.forget_ended(operation_id)
-            await registry.withdraw_stop(operation_id)
+            await registry.forget_ended(host, operation_id)
+            await registry.withdraw_stop(host, operation_id)
             return False
 
 
@@ -1107,13 +1118,18 @@ async def kill_all_sessions(
             and _operation_targets_instance(op, instance_name=instance_name, project=project)
             and _is_console_operation(op)
         ]
-        # At once: each kill waits for its operation to end.
-        ended = await asyncio.gather(*(
-            _end_console_operation(client, host, project, op["id"], may_cancel=bool(op.get("may_cancel")))
-            for op in operations
-        ))
+        # A few at a time: each kill waits for its operation to end.
+        gate = asyncio.Semaphore(_KILL_ALL_CONCURRENCY)
+
+        async def end(op: dict) -> Optional[bool]:
+            async with gate:
+                return await _end_console_operation(
+                    client, host, project, instance_name, op["id"], may_cancel=bool(op.get("may_cancel")),
+                )
+
+        ended = await asyncio.gather(*(end(op) for op in operations[:_KILL_ALL_MAX_OPERATIONS]))
         killed_count = sum(1 for result in ended if result is True)
-        failed_count = len(ended) - killed_count
+        failed_count = len(operations) - killed_count
         if failed_count:
             return ActionResponse(
                 success=False,
@@ -1191,7 +1207,7 @@ async def kill_active_session(
             raise HTTPException(status_code=404, detail="Console session not found")
 
         ended = await _end_console_operation(
-            client, host, project, operation_id, may_cancel=bool(metadata.get("may_cancel")),
+            client, host, project, instance_name, operation_id, may_cancel=bool(metadata.get("may_cancel")),
         )
         if ended:
             return ActionResponse(success=True, message=f"Session {operation_id[:8]}... terminated")

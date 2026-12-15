@@ -163,53 +163,65 @@ class SessionRegistry:
         except Exception as exc:
             self._trip(exc)
 
-    async def mark_ended(self, session_id: str, reason: str) -> None:
-        """Note that this server is ending ``session_id`` and why, before it is ended."""
+    # The end mark and the stop request are keyed by cluster as well: an operation id is only
+    # unique per cluster, and a registered cluster's own answers name it, so a kill routed through
+    # one cluster must never reach a session on another.
+
+    async def mark_ended(self, host: str, session_id: str, reason: str) -> None:
+        """Note that this server is ending ``session_id`` on ``host`` and why, before it is ended."""
         if not session_id or not self._usable():
             return
         try:
-            await self._client.set(f"{END_MARK_PREFIX}{session_id}", reason, ex=END_MARK_SECONDS)
+            await self._client.set(_scoped(END_MARK_PREFIX, host, session_id), reason, ex=END_MARK_SECONDS)
             self._recovered()
         except Exception as exc:
             self._trip(exc)
 
-    async def request_stop(self, session_id: str) -> None:
-        """Ask whichever worker relays ``session_id`` to close it (read by take_stops)."""
+    async def request_stop(self, host: str, session_id: str, *, project: str, instance: str) -> None:
+        """Ask whichever worker relays ``session_id`` to close it (read by take_stops). The value
+        names the project and instance the kill was authorized for; the worker compares them."""
         if not session_id or not self._usable():
             return
         try:
-            await self._client.set(f"{STOP_PREFIX}{session_id}", "1", ex=STOP_SECONDS)
+            await self._client.set(_scoped(STOP_PREFIX, host, session_id), f"{project}/{instance}", ex=STOP_SECONDS)
             self._recovered()
         except Exception as exc:
             self._trip(exc)
 
-    async def withdraw_stop(self, session_id: str) -> None:
+    async def withdraw_stop(self, host: str, session_id: str) -> None:
         if not session_id or not self._usable():
             return
         try:
-            await self._client.delete(f"{STOP_PREFIX}{session_id}")
+            await self._client.delete(_scoped(STOP_PREFIX, host, session_id))
             self._recovered()
         except Exception as exc:
             self._trip(exc)
 
-    async def take_stops(self, session_ids: List[str]) -> List[str]:
-        """The sessions among ``session_ids`` a stop was requested for, each handed out once."""
-        if not session_ids or not self._usable():
-            return []
+    async def take_stops(self, held: List[Tuple[str, str]]) -> Dict[str, str]:
+        """The sessions among ``held`` ((host, session id) pairs) a stop was requested for, each
+        handed out once, with the "project/instance" the request named."""
+        if not held or not self._usable():
+            return {}
         try:
             pipe = self._client.pipeline(transaction=False)
-            for session_id in session_ids:
-                pipe.delete(f"{STOP_PREFIX}{session_id}")
-            removed = await pipe.execute()
+            for host, session_id in held:
+                pipe.getdel(_scoped(STOP_PREFIX, host, session_id))
+            values = await pipe.execute()
             self._recovered()
         except Exception as exc:
             self._trip(exc)
-            return []
-        return [session_id for session_id, gone in zip(session_ids, removed) if gone]
+            return {}
+        taken: Dict[str, str] = {}
+        for (_, session_id), value in zip(held, values):
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", errors="replace")
+            if value:
+                taken[session_id] = value
+        return taken
 
-    async def forget_ended(self, session_id: str) -> None:
+    async def forget_ended(self, host: str, session_id: str) -> None:
         """Withdraw a mark_ended whose session turned out not to end (the kill was refused)."""
-        await self.take_ended(session_id)
+        await self.take_ended(host, session_id)
 
     async def hold_link_socket(self, digest: str, socket_id: str, *, cap: int, lease_seconds: float) -> bool:
         """Count ``socket_id`` against console session ``digest``; False when that would pass ``cap``.
@@ -247,12 +259,12 @@ class SessionRegistry:
         except Exception as exc:
             self._trip(exc)
 
-    async def take_ended(self, session_id: str) -> Optional[str]:
-        """The reason mark_ended left for ``session_id``, once; None when there is none."""
+    async def take_ended(self, host: str, session_id: str) -> Optional[str]:
+        """The reason mark_ended left for ``session_id`` on ``host``, once; None when there is none."""
         if not session_id or not self._usable():
             return None
         try:
-            value = await self._client.getdel(f"{END_MARK_PREFIX}{session_id}")
+            value = await self._client.getdel(_scoped(END_MARK_PREFIX, host, session_id))
             self._recovered()
         except Exception as exc:
             self._trip(exc)
@@ -291,6 +303,10 @@ class SessionRegistry:
                 continue
             snapshots.append(snap)
         return snapshots, False
+
+
+def _scoped(prefix: str, host: str, session_id: str) -> str:
+    return f"{prefix}{host}:{session_id}"
 
 
 _registry: Optional[SessionRegistry] = None

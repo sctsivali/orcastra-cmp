@@ -68,7 +68,7 @@ _END_BY_CODE = {
 }
 
 
-async def end_reason(websocket: Any, session_id: Optional[str]) -> str:
+async def end_reason(websocket: Any, host: str, session_id: Optional[str]) -> str:
     """Why the session on ``websocket`` ended: the first close this server sent it, else the
     browser left. A close from the instance's side may be an operator's kill, which deleting the
     operation looks like from here, so the kill route's mark is read for those.
@@ -77,7 +77,7 @@ async def end_reason(websocket: Any, session_id: Optional[str]) -> str:
     from app.services.session_registry import get_session_registry
 
     reason = server_close_reason(websocket) or END_CLIENT_CLOSED
-    if session_id and reason in _UPSTREAM_ENDS and await get_session_registry().take_ended(session_id) == END_TERMINATED:
+    if session_id and reason in _UPSTREAM_ENDS and await get_session_registry().take_ended(host, session_id) == END_TERMINATED:
         reason = END_TERMINATED
     return reason
 

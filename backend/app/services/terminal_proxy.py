@@ -291,7 +291,7 @@ class TerminalProxy:
             except Exception:  # noqa: BLE001 - already closed
                 pass
         if self._session is not None:
-            reason = await end_reason(self.browser_ws, self._session.session_id)
+            reason = await end_reason(self.browser_ws, self.host, self._session.session_id)
             get_session_tracker().unregister(self._session.session_id, end_reason=reason)
         logger.info("Terminal session ended: %s", self._label)
 

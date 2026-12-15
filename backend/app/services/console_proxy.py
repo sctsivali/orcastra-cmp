@@ -524,7 +524,7 @@ class ConsoleProxy:
             except Exception as exc:  # noqa: BLE001 - the mark expires on its own
                 logger.debug("SPICE display mark cleanup failed: %s", type(exc).__name__)
         if self._session is not None:
-            reason = await end_reason(self.browser_ws, self._session.session_id)
+            reason = await end_reason(self.browser_ws, self.host, self._session.session_id)
             get_session_tracker().unregister(self._session.session_id, end_reason=reason)
 
 

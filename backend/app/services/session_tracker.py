@@ -417,7 +417,13 @@ class SessionTracker:
         """
         # Every relay still running, including one register() marked stale when the same person
         # opened another: its socket is open until its own cleanup unregisters it.
-        for session_id in await get_session_registry().take_stops(list(self._stops)):
+        held = [(self._sessions[sid].host, sid) for sid in list(self._stops) if sid in self._sessions]
+        for session_id, target in (await get_session_registry().take_stops(held)).items():
+            session = self._sessions.get(session_id)
+            if session is None or target != f"{session.project}/{session.instance_name}":
+                # The kill was authorized for another instance: never close this one on its word.
+                logger.warning("Ignored a stop request for session %s... naming another instance", session_id[:12])
+                continue
             stop = self._stops.pop(session_id, None)
             if stop is not None:
                 logger.info("Closing session %s... on an operator's kill", session_id[:12])

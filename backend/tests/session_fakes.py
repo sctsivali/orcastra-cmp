@@ -40,6 +40,9 @@ class FakePipeline:
     def delete(self, key: str) -> None:
         self._ops.append(("delete", key))
 
+    def getdel(self, key: str) -> None:
+        self._ops.append(("getdel", key))
+
     async def execute(self) -> List[Any]:
         self._redis.raise_if_armed()
         results: List[Any] = []
@@ -50,7 +53,7 @@ class FakePipeline:
                 self._redis.field_ttls[op[1]] = {f: op[2] for f in op[3]}
             elif op[0] == "expire":
                 self._redis.key_ttl[op[1]] = op[2]
-            elif op[0] in ("zremrangebyscore", "zadd", "zcard", "delete"):
+            elif op[0] in ("zremrangebyscore", "zadd", "zcard", "delete", "getdel"):
                 results.append(await getattr(self._redis, op[0])(*op[1:]))
                 continue
             results.append(True)

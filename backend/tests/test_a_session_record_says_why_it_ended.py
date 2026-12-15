@@ -228,16 +228,16 @@ def shared():
 
 async def test_an_end_mark_is_read_once(shared) -> None:
     registry = get_session_registry()
-    await registry.mark_ended("op-1", "terminated")
-    assert await registry.take_ended("op-1") == "terminated"
-    assert await registry.take_ended("op-1") is None
+    await registry.mark_ended("c", "op-1", "terminated")
+    assert await registry.take_ended("c", "op-1") == "terminated"
+    assert await registry.take_ended("c", "op-1") is None
 
 
 async def test_an_end_mark_without_redis_is_nothing(shared) -> None:
     shared.fail_next = 2
     registry = get_session_registry()
-    await registry.mark_ended("op-1", "terminated")
-    assert await registry.take_ended("op-1") is None
+    await registry.mark_ended("c", "op-1", "terminated")
+    assert await registry.take_ended("c", "op-1") is None
 
 
 async def test_a_session_an_operator_ended_is_recorded_as_terminated(lxd, shared) -> None:  # noqa: F811
@@ -245,7 +245,7 @@ async def test_a_session_an_operator_ended_is_recorded_as_terminated(lxd, shared
     browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
     task = asyncio.create_task(proxy(browser).run())
     await wait_until(lambda: "wss://c/data" in lxd["sockets"], "the data socket")
-    await get_session_registry().mark_ended("exec-1", "terminated")
+    await get_session_registry().mark_ended("nuc2", "exec-1", "terminated")
     lxd["sockets"]["wss://c/data"].end()
     await task
     assert _ended(lxd) == "terminated"
@@ -256,7 +256,7 @@ async def test_a_mark_other_than_an_operators_kill_is_not_recorded(lxd, shared) 
     browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
     task = asyncio.create_task(proxy(browser).run())
     await wait_until(lambda: "wss://c/data" in lxd["sockets"], "the data socket")
-    await get_session_registry().mark_ended("exec-1", "x" * 200)
+    await get_session_registry().mark_ended("nuc2", "exec-1", "x" * 200)
     lxd["sockets"]["wss://c/data"].end()
     await task
     assert _ended(lxd) == "upstream_closed"
@@ -267,7 +267,7 @@ async def test_a_mark_does_not_rename_a_browser_that_left(lxd, shared) -> None: 
     browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
     task = asyncio.create_task(proxy(browser).run())
     await wait_until(lambda: "wss://c/data" in lxd["sockets"], "the data socket")
-    await get_session_registry().mark_ended("exec-1", "terminated")
+    await get_session_registry().mark_ended("nuc2", "exec-1", "terminated")
     browser.leave()
     await task
     assert _ended(lxd) == "client_closed"
@@ -285,8 +285,8 @@ def test_the_kill_routes_mark_what_they_end(monkeypatch, shared) -> None:
     assert one.success and every.success
 
     registry = get_session_registry()
-    assert asyncio.run(registry.take_ended("op-a")) == "terminated"
-    assert asyncio.run(registry.take_ended("op-b")) == "terminated"
+    assert asyncio.run(registry.take_ended(HOST, "op-a")) == "terminated"
+    assert asyncio.run(registry.take_ended(HOST, "op-b")) == "terminated"
 
 
 def test_a_kill_that_failed_leaves_no_mark(monkeypatch, shared) -> None:
@@ -309,4 +309,4 @@ def test_a_kill_that_failed_leaves_no_mark(monkeypatch, shared) -> None:
 
     result = asyncio.run(console.kill_all_sessions(INSTANCE, host=HOST, project=PROJECT, _=None, _rbac=None))
     assert not result.success
-    assert asyncio.run(get_session_registry().take_ended("op-a")) is None
+    assert asyncio.run(get_session_registry().take_ended(HOST, "op-a")) is None
