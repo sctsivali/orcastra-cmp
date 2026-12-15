@@ -7,10 +7,11 @@ from fastapi import APIRouter, WebSocket, Query, Depends
 
 from app.services.terminal_proxy import TerminalProxy
 from app.services.activity_logger import get_activity_logger
-from app.core.dependencies import AuthenticatedUser
+from app.core.console_launch import KeyConsolePrincipal
 from app.core.instance_access import verify_instance_access
 from app.core import ws_close
-from app.core.ws_auth import refusal_of, ws_user
+from app.core.ws_auth import SocketCaller, refusal_of, ws_user
+from app.services import key_console_socket
 from app.services.ws_session_guard import instance_session_check, reauthorize_while_open
 from app.core.org_scope import set_org_scope_for_ws
 from app.services.migration_fence import (
@@ -40,7 +41,7 @@ async def terminal_websocket(
     instance_name: str,
     host: str = Query(...),
     project: str = Query("default"),
-    user: Optional[AuthenticatedUser] = Depends(ws_user("terminal")),
+    user: Optional[SocketCaller] = Depends(ws_user("terminal")),
 ):
     """Proxy a browser terminal to an LXD exec session in the instance.
 
@@ -55,6 +56,9 @@ async def terminal_websocket(
     # that server itself.
     if _settings.auth_enabled and user is None:
         await ws_close.refuse(websocket, *refusal_of(websocket))
+        return
+    if isinstance(user, KeyConsolePrincipal):
+        await _key_terminal(websocket, user)
         return
 
     await set_org_scope_for_ws(user, interactive=True)
@@ -162,6 +166,45 @@ async def terminal_websocket(
         reauthorize.cancel()
         if _bg_watch:
             _bg_watch.cancel()
+
+
+async def _key_terminal(websocket: WebSocket, principal: KeyConsolePrincipal) -> None:
+    """A terminal a console link opened: the key's checks, then the same proxy a person gets."""
+    from app.routers.integrations import _audit_key_action
+
+    host, project = str(principal.target.host), str(principal.target.project)
+    instance_name = str(principal.target.instance)
+    label = f"terminal {instance_name}@{host}"
+    admission = await key_console_socket.admit(websocket, principal, label=label)
+    if admission is None:
+        return
+    await websocket.accept()
+    logger.info("Terminal WebSocket connected: %s@%s %s", instance_name, host, principal.label)
+    _audit_key_action(
+        {"id": principal.key_id, "app_name": principal.app_name},
+        action="integration.instance.console_open", target_id=instance_name, cluster_id=host,
+        project=project, details={"kind": "terminal", "transport": "websocket", "subject": principal.subject.to_dict()},
+        external_user_email=principal.subject.email,
+        target_organization_id=admission.target_organization_id,
+        target_organization_slug=admission.target_org_slug,
+    )
+    proxy = TerminalProxy(
+        browser_ws=websocket,
+        instance_name=instance_name,
+        host=host,
+        project=project,
+        user_id="",
+        user_email="",
+        user_role=key_console_socket.USER_ROLE,
+        target_organization_id=admission.target_organization_id,
+        target_org_slug=admission.target_org_slug,
+        key_actor=admission.key_actor,
+    )
+    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
+    try:
+        await proxy.run()
+    finally:
+        reauthorize.cancel()
 
 
 @router.get(

@@ -35,7 +35,7 @@ from app.services.interactive_relay import (
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
-from app.services.session_models import new_session_id
+from app.services.session_models import KeyActor, new_session_id
 from app.services.session_tracker import SessionProtocol, get_session_tracker
 from app.services.terminal_service import get_terminal_service
 
@@ -58,6 +58,7 @@ class TerminalProxy:
         target_organization_id: Optional[int] = None,
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
+        key_actor: Optional[KeyActor] = None,
     ) -> None:
         self.browser_ws = browser_ws
         self.instance_name = instance_name
@@ -69,6 +70,7 @@ class TerminalProxy:
         self.target_organization_id = target_organization_id
         self.target_org_slug = target_org_slug
         self.break_glass_grant_id = break_glass_grant_id
+        self.key_actor = key_actor
 
         self.data_ws: Any = None
         self.control_ws: Any = None
@@ -160,6 +162,7 @@ class TerminalProxy:
                 target_organization_id=self.target_organization_id,
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
+                key_actor=self.key_actor,
             )
         return info
 

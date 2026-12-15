@@ -33,6 +33,10 @@ OPEN_IN_READ_ONLY: dict[tuple[str, str], str] = {
     ("tags.py", "validate_tags"): "read",
     ("user_preferences.py", "proxy_image"): "fetches a logo for preview",
     ("ws_tickets.py", "mint_ws_ticket"): "a socket ticket; the console is not a resource write",
+    ("console_launch.py", "mint_console_link_tickets"): (
+        "a socket ticket for a console link already opened, as mint_ws_ticket; the link's mint and "
+        "redeem are the gated steps"
+    ),
     ("console_actions.py", "record_console_action"): "a keystroke inside an open console, as above",
     ("release_status.py", "check_release_status_now"): "reads the release feed",
     ("security_advisories.py", "check_kernel_cves_now"): "reads the CVE feed",

@@ -13,18 +13,23 @@ socket (refusal_of), so an interactive socket can tell the page why (core/ws_clo
 
 import logging
 import time
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional, Union
 
 from fastapi import Depends, WebSocket, WebSocketException, status
 
 from app.core.auth import AuthenticatedUser, admit_socket, get_ws_user, token_verification_configured
 from app.core import ws_close
 from app.core.config import Settings, get_settings
+from app.core.console_launch import KeyConsolePrincipal, principal_from
 from app.core.rbac import session_has_role
 from app.core.ws_ticket import TICKET_TTL_SECONDS, TicketClaims, socket_target
 from app.core.ws_ticket_store import get_ws_ticket_store
 
 logger = logging.getLogger(__name__)
+
+# Who a socket's ticket names: a person, or an integration key opening a customer's console
+# (core/console_launch.py). The terminal and console endpoints branch on the type.
+SocketCaller = Union[AuthenticatedUser, KeyConsolePrincipal]
 
 # Redis expires a ticket at its TTL; this bounds a signed entry written back after it was spent.
 _TICKET_CLOCK_SKEW_SECONDS = 5.0
@@ -49,7 +54,7 @@ def refusal_of(websocket: WebSocket) -> tuple[int, str]:
     return ws_close.AUTH, "auth_required"
 
 
-async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[AuthenticatedUser]:
+async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[SocketCaller]:
     raw = await get_ws_ticket_store().redeem(ticket)
     if raw is None:
         logger.warning("WebSocket refused: unknown, spent or expired ticket for a %s socket", kind)
@@ -82,15 +87,25 @@ async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[Au
     # The display group is kept on the socket rather than the identity: the console endpoint reads
     # it to join the channels of one SPICE display to one LXD operation.
     websocket.state.ws_ticket_group = claims.group
-    return claims.user()
+    try:
+        principal = principal_from(claims)
+    except ValueError:
+        logger.warning("WebSocket refused: a %s ticket names a key principal it cannot describe", kind)
+        _refuse_as(websocket, ws_close.AUTH, "ticket_invalid")
+        return None
+    return principal if principal is not None else claims.user()
 
 
-def ws_user(kind: str) -> Callable[..., Awaitable[Optional[AuthenticatedUser]]]:
-    """The dependency that identifies the caller of a socket of `kind`."""
+def ws_user(kind: str) -> Callable[..., Awaitable[Optional[SocketCaller]]]:
+    """The dependency that identifies the caller of a socket of `kind`.
+
+    Only a terminal or console ticket can name a KeyConsolePrincipal; every other socket gets a
+    person or nothing.
+    """
 
     async def dependency(
         websocket: WebSocket, settings: Settings = Depends(get_settings)
-    ) -> Optional[AuthenticatedUser]:
+    ) -> Optional[SocketCaller]:
         if not settings.auth_enabled:
             return None
         if not token_verification_configured(settings):
@@ -106,6 +121,14 @@ def ws_user(kind: str) -> Callable[..., Awaitable[Optional[AuthenticatedUser]]]:
         presented_token = "token" in websocket.query_params
         if ticket:
             user = await _redeemed(kind, websocket, ticket)
+            if isinstance(user, KeyConsolePrincipal):
+                # important: the edition's admission and the role check read a person; a key's
+                # socket is checked against the key by the endpoint before it accepts.
+                if presented_token and not settings.ws_query_token_enabled:
+                    logger.warning("WebSocket refused: a %s socket presented a token beside its ticket", kind)
+                    _refuse_as(websocket, ws_close.AUTH, "token_refused")
+                    return None
+                return user
             refusal = await admit_socket(user, websocket) if user is not None else None
             if refusal is not None:
                 logger.warning("WebSocket refused: a %s ticket's holder was not admitted (%s)", kind, refusal)

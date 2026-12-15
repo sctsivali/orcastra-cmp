@@ -136,6 +136,28 @@ def _per_worker_share(limit: int) -> int:
 # drops it from anything a caller sends (frontend/src/lib/api-proxy-auth.ts applyProxyAuth).
 PROXY_SESSION_HEADER = "x-orcastra-proxy-auth"
 
+# A customer's console page (routers/console_launch.py) calls these without a dashboard session.
+CONSOLE_LINK_PATHS = ("/console-launch/redeem", "/console-launch/tickets")
+
+
+def count_console_link_miss(client_ip: str) -> Optional[int]:
+    """Count a console-link token that named nothing. Seconds to wait once the budget is spent.
+
+    A valid link or session is budgeted per key and per session where it is spent
+    (core/console_launch.py), so only the misses need this one: a deployment-wide counter per
+    client address, RATE_LIMIT_REQUESTS per window, failing open like every shared counter.
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return None
+    key = f"console-link-miss:{client_ip}"
+    window = settings.rate_limit_window_seconds
+    if _shared_allow(key, settings.rate_limit_requests, window) is False:
+        return _shared_retry_after(key, window)
+    return None
+
 _FRESH_FLAG = TypeAdapter(bool)
 
 
@@ -394,7 +416,25 @@ class RequestSecurityMiddleware(BaseHTTPMiddleware):
         subject = _rate_limit_subject(request, "")
         return subject if subject.startswith("tok:") else None
 
+    def _unattributed_console_link(self, request: Request) -> bool:
+        """A console-link call the frontend proxied without the customer's address.
+
+        Without FORWARD_CLIENT_IP_HEADERS every such call carries the frontend container's
+        address, so the address bucket would be one bucket for every customer and anyone could
+        spend it with junk tokens. Those calls are budgeted by what they name instead: per key and
+        per session when the token is valid, and count_console_link_miss when it is not.
+        """
+        prefix = getattr(self.settings, "api_prefix", "/api/v1")
+        if request.url.path not in {prefix + path for path in CONSOLE_LINK_PATHS}:
+            return False
+        resolution = resolve_client_ip(
+            request, self.settings.trusted_proxy_cidrs, self.settings.allow_private_forwarded_ips,
+        )
+        return resolution.trusted_proxy and resolution.from_frontend and resolution.source == "direct"
+
     def _rate_limit_keys(self, client_ip: str, request: Request) -> Iterable[tuple[str, int]]:
+        if self._unattributed_console_link(request):
+            return
         session = self._proxied_session(request)
         if session is not None:
             # No subnet bucket: it would be the frontend container's, shared again by everyone.

@@ -1,0 +1,177 @@
+"""The terminal and console sockets, when a console link opened them: the key's checks.
+
+A person's socket is scoped by their email, checked for break-glass by email and re-read from
+Authentik every minute (ws_session_guard). None of that applies to a KeyConsolePrincipal, so the
+endpoints branch here instead. On connect: the console session still exists and names this
+socket's target, the key may still open it (services/key_console_gate.py), the instance is still
+the one the link was minted for, and no migration fences the instance. While open: the same key
+check every minute, and a hard close when the session's lifetime runs out.
+"""
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+from fastapi import HTTPException, WebSocket
+
+from app.core import console_launch, ws_close
+from app.core.console_launch import KeyConsolePrincipal
+from app.core.org_scope import set_org_scope_for_key_socket
+from app.core.ws_ticket_store import TicketStoreUnavailable
+from app.services import key_console_gate, key_console_instance
+from app.services.migration_fence import MigrationFenceConflict, assert_instance_not_migration_fenced
+from app.services.session_models import KeyActor
+from app.services.ws_session_guard import MAX_CONSECUTIVE_ERRORS, REAUTHORIZE_SECONDS
+
+logger = logging.getLogger(__name__)
+
+USER_ROLE = "integration"
+
+
+@dataclass(frozen=True)
+class KeyAdmission:
+    """What a key's socket is opened with, for the proxy and its audit records."""
+
+    key_actor: KeyActor
+    target_organization_id: Optional[int]
+    target_org_slug: Optional[str]
+
+
+def key_actor(principal: KeyConsolePrincipal) -> KeyActor:
+    return KeyActor(
+        api_key_id=principal.key_id,
+        app_name=principal.app_name,
+        subject_external_id=principal.subject.external_id,
+        subject_email=principal.subject.email,
+    )
+
+
+class _Refused(Exception):
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+async def _check(principal: KeyConsolePrincipal) -> console_launch.KeyConsoleGrant:
+    """The session, then the key. Raises _Refused with the close a refusal deserves.
+
+    A key that may no longer open the console ends the session too (console_launch.end_session).
+    """
+    try:
+        grant = await console_launch.read_session_digest(principal.session_digest)
+    except TicketStoreUnavailable:
+        raise _Refused(ws_close.SERVER, "upstream_unavailable") from None
+    if grant is None or grant.expires_at is None or grant.expires_at <= time.time():
+        raise _Refused(ws_close.AUTH, "session_ended")
+    if grant.key_id != principal.key_id or grant.target != principal.target or grant.kind != principal.kind:
+        # Cannot happen for a ticket this server signed; refused rather than trusted.
+        raise _Refused(ws_close.AUTH, "ticket_invalid")
+    try:
+        await key_console_gate.check_key_console(
+            principal.key_id, cluster_id=str(principal.target.host),
+            project=str(principal.target.project), marker=principal.credential_marker,
+        )
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            raise _Refused(ws_close.SERVER, "upstream_unavailable") from None
+        await console_launch.end_session(principal.session_digest)
+        raise _Refused(ws_close.FORBIDDEN, "forbidden") from None
+    return grant
+
+
+async def _same_instance(principal: KeyConsolePrincipal, grant: console_launch.KeyConsoleGrant) -> None:
+    """The instance under this name is still the one the link was minted for."""
+    if not grant.instance_uuid:
+        return
+    target = principal.target
+    try:
+        facts = await key_console_instance.instance_facts(str(target.host), str(target.project), str(target.instance))
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            raise _Refused(ws_close.SERVER, "upstream_unavailable") from None
+        await console_launch.end_session(principal.session_digest)
+        raise _Refused(ws_close.FORBIDDEN, "forbidden") from None
+    if facts.uuid is not None and facts.uuid != grant.instance_uuid:
+        logger.warning("Console link for %s names an instance that was replaced", principal.label)
+        await console_launch.end_session(principal.session_digest)
+        raise _Refused(ws_close.FORBIDDEN, "forbidden")
+
+
+async def admit(websocket: WebSocket, principal: KeyConsolePrincipal, *, label: str) -> Optional[KeyAdmission]:
+    """Run the key's connect checks. On a refusal the socket is closed and None returned.
+
+    ws_auth already held the ticket to this socket's kind and target, so `principal.target` is
+    the instance the socket names.
+    """
+    host, project = str(principal.target.host), str(principal.target.project)
+    try:
+        await _same_instance(principal, await _check(principal))
+    except _Refused as refusal:
+        logger.warning("%s refused for %s: %s", label, principal.label, refusal.reason)
+        await ws_close.refuse(websocket, refusal.code, refusal.reason)
+        return None
+    set_org_scope_for_key_socket(host, project)
+    try:
+        await assert_instance_not_migration_fenced(
+            cluster_id=host, project=project, instance_name=str(principal.target.instance),
+        )
+    except MigrationFenceConflict:
+        await ws_close.refuse(websocket, ws_close.FENCED, "migration_fenced")
+        return None
+    org_id, org_slug = await key_console_gate.cluster_org(host)
+    return KeyAdmission(key_actor=key_actor(principal), target_organization_id=org_id, target_org_slug=org_slug)
+
+
+async def _close(websocket: WebSocket, code: int, reason: str) -> None:
+    try:
+        await websocket.close(code=code, reason=reason)
+    except Exception:  # noqa: BLE001 - the socket may already be gone
+        pass
+
+
+async def reauthorize_while_open(
+    websocket: WebSocket,
+    principal: KeyConsolePrincipal,
+    *,
+    label: str,
+    interval: float = REAUTHORIZE_SECONDS,
+) -> None:
+    """Re-check the key every `interval`, and close the socket when the session's lifetime ends.
+
+    A refusal closes with 4403 access_revoked:access_ended, the end of the session with 4401
+    session_ended. A Vault or Redis outage does not close it; five failed checks in a row close it
+    with 1011, as for a person's socket.
+    """
+    errors = 0
+    while True:
+        remaining = principal.expires_at - time.time()
+        if remaining > 0:
+            await asyncio.sleep(min(interval, remaining))
+        if principal.expires_at <= time.time():
+            logger.info("Closing %s: its console session ended (%s)", label, principal.label)
+            await _close(websocket, ws_close.AUTH, "session_ended")
+            return
+        try:
+            await _check(principal)
+            errors = 0
+        except _Refused as refusal:
+            if refusal.code == ws_close.SERVER:
+                errors += 1
+                logger.warning("Could not re-check %s (%d in a row)", label, errors)
+            elif refusal.code == ws_close.AUTH:
+                await _close(websocket, ws_close.AUTH, "session_ended")
+                return
+            else:
+                logger.warning("Closing %s: %s may no longer open it", label, principal.label)
+                await _close(websocket, ws_close.FORBIDDEN, "access_revoked:access_ended")
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - counted, closed after five in a row
+            errors += 1
+            logger.warning("Could not re-check %s (%d in a row): %s", label, errors, type(exc).__name__)
+        if errors >= MAX_CONSECUTIVE_ERRORS:
+            await _close(websocket, ws_close.SERVER, "reauthorize_failed")
+            return

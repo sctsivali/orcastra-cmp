@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from app.services.session_audit import fire_and_forget_connect, fire_and_forget_disconnect
 from app.services.session_models import (
     BandwidthSample,
+    KeyActor,
     SessionInfo,
     SessionProtocol,
     SessionStatus,
@@ -118,14 +119,17 @@ class SessionTracker:
         target_organization_id: Optional[int] = None,
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
+        key_actor: Optional[KeyActor] = None,
     ) -> SessionInfo:
         """Register a new session and start tracking."""
         # close any existing session of the same kind for the same instance+user+host
-        # (prevents stale sessions from piling up on reconnect)
+        # (prevents stale sessions from piling up on reconnect). A key's sessions carry no email,
+        # so the key and its customer stand in for it; a person's key_actor is None on both sides.
         for sid, s in list(self._sessions.items()):
             if (s.instance_name == instance_name
                     and s.host == host
                     and s.user_email == user_email
+                    and s.key_actor == key_actor
                     and s.protocol == protocol
                     and s.status != SessionStatus.DISCONNECTED):
                 logger.info(
@@ -146,6 +150,7 @@ class SessionTracker:
             target_organization_id=target_organization_id,
             target_org_slug=target_org_slug,
             break_glass_grant_id=break_glass_grant_id,
+            key_actor=key_actor,
         )
         self._sessions[session_id] = session
         logger.info(
@@ -164,6 +169,7 @@ class SessionTracker:
             target_organization_id=target_organization_id,
             target_org_slug=target_org_slug,
             break_glass_grant_id=break_glass_grant_id,
+            key_actor=key_actor,
         )
         # register() stays synchronous for the WebSocket hot path; waking the publisher
         # shares the session at once.
@@ -199,6 +205,7 @@ class SessionTracker:
                 target_organization_id=session.target_organization_id,
                 target_org_slug=session.target_org_slug,
                 break_glass_grant_id=session.break_glass_grant_id,
+                key_actor=session.key_actor,
             )
             # Drop it from the shared view now; otherwise other workers keep listing a
             # closed terminal until its snapshot goes stale.

@@ -36,6 +36,7 @@ CAPABILITIES: Dict[str, str] = {
     "desktop.view": "Capture the screen of an instance's graphical session",
     "desktop.input": "Move the mouse and type into an instance's graphical session",
     "desktop.clipboard": "Read the clipboard of an instance's graphical session",
+    "console.open": "Open a console or terminal on an instance for a customer, through a one-time link",
 }
 
 # Reaching INSIDE a guest, rather than managing it from outside.
@@ -54,6 +55,9 @@ GUEST_ACCESS_CAPABILITIES = frozenset({
     "desktop.view",
     "desktop.input",
     "desktop.clipboard",
+    # A console or terminal link hands an interactive session inside the guest to whoever opens
+    # it: the shell runs as root on a container, and a VM console types into its login prompt.
+    "console.open",
 })
 
 # What each application type gets when the caller does not name capabilities itself. These are
@@ -94,6 +98,7 @@ ELEVATED_REASONS: Dict[str, str] = {
     # their session has unlocked, and the create dialog has to say so.
     "desktop.input": "Acts as the logged-in desktop user",
     "desktop.clipboard": "Reads whatever the user last copied",
+    "console.open": "Opens a console or shell inside the guest",
 }
 
 

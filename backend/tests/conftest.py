@@ -292,6 +292,7 @@ def _isolate_ws_tickets():
     Lifespan never runs here, so the store stays the local one a backend without Redis uses;
     test_ws_ticket_store.py drives the Redis path.
     """
+    from app.core import console_launch
     from app.core.file_ticket import set_file_ticket_store
     from app.core.ws_ticket_store import WsTicketStore, set_ws_ticket_store
     from app.services.ws_identity import forget_identities
@@ -301,10 +302,15 @@ def _isolate_ws_tickets():
     set_file_ticket_store(
         WsTicketStore(mac_key=b"test-only-file-key", ticket_prefix="orcastra:file_ticket", budget=120)
     )
+    console_launch.set_stores(
+        WsTicketStore(mac_key=b"test-only-launch-key", ticket_prefix="orcastra:console_launch"),
+        WsTicketStore(mac_key=b"test-only-session-key", ticket_prefix="orcastra:console_session"),
+    )
     forget_identities()
     yield
     set_ws_ticket_store(None)
     set_file_ticket_store(None)
+    console_launch.set_stores(None, None)
     forget_identities()
 
 

@@ -81,6 +81,7 @@ def test_every_guest_capability_exists_and_is_described() -> None:
         "desktop.view",
         "desktop.input",
         "desktop.clipboard",
+        "console.open",
     }
     for capability in GUEST_ACCESS_CAPABILITIES:
         assert CAPABILITIES.get(capability), f"{capability} has no operator-facing description"

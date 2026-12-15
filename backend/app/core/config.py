@@ -592,6 +592,25 @@ class Settings(BaseSettings):
         alias="PUBLIC_API_BASE_URL",
         description="Absolute base URL integrators reach this deployment on, for example https://api.example.com. Used as the `servers` entry of the public API document and as the `source` of a webhook envelope. A relative servers entry makes a generated client unusable, so this is required when DEBUG is false."
     )
+    public_dashboard_url: str = Field(
+        default="",
+        alias="PUBLIC_DASHBOARD_URL",
+        description="Absolute base URL people open the dashboard on, for example https://app.example.com. The console links an integration key mints (POST /integrations/console-tickets) point here; without it they are refused with 503. The compose files default it to NEXTAUTH_URL."
+    )
+    integration_console_launch_ttl_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=300,
+        alias="INTEGRATION_CONSOLE_LAUNCH_TTL_SECONDS",
+        description="How long a console link from POST /integrations/console-tickets can be opened. It opens once."
+    )
+    integration_console_session_max_minutes: int = Field(
+        default=240,
+        ge=5,
+        le=1440,
+        alias="INTEGRATION_CONSOLE_SESSION_MAX_MINUTES",
+        description="Longest a console or terminal opened from an integration link stays open. A request may ask for less, never more."
+    )
     extension_credential_max_grace_seconds: int = Field(
         default=86400,
         alias="EXTENSION_CREDENTIAL_MAX_GRACE_SECONDS",

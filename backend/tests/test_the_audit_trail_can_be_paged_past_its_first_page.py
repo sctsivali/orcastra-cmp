@@ -19,7 +19,7 @@ class _Row:
     _FIELDS = (
         "id session_id event_type instance_name host project protocol user_id user_email "
         "user_role duration_seconds download_bytes upload_bytes target_organization_id "
-        "target_org_slug break_glass_grant_id"
+        "target_org_slug break_glass_grant_id api_key_id subject_external_id subject_email"
     ).split()
 
     def __init__(self, row_id):

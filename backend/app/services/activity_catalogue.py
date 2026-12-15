@@ -123,6 +123,11 @@ ACTION_CATEGORIES = {
     "integration.instance.desktop_input": EventCategory.ADMIN,
     "integration.instance.desktop_clipboard": EventCategory.ADMIN,
     "integration.proxy.request": EventCategory.ADMIN,
+    # Console links (routers/integrations_console.py, routers/console_launch.py): a key minting a
+    # link for its customer, the customer's browser opening it, and each socket it then opens.
+    "integration.instance.console_ticket": EventCategory.ADMIN,
+    "integration.instance.console_launch": EventCategory.ADMIN,
+    "integration.instance.console_open": EventCategory.ADMIN,
     # A key setting the snapshot-schedule config keys. The write is not refused, so this record
     # is the only control over it.
     "integration.instance.config.policy_key_write": EventCategory.ADMIN,
@@ -350,6 +355,9 @@ HIGH_SEVERITY_ACTIONS = {
     "integration.instance.desktop_view",
     "integration.instance.desktop_input",
     "integration.instance.desktop_clipboard",
+    # Each hands a session inside the guest to whoever holds the link.
+    "integration.instance.console_ticket",
+    "integration.instance.console_open",
     "integration.api_key.create",
     "integration.api_key.capabilities.update",
     "integration.api_key.revoke",

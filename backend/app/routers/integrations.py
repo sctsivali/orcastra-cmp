@@ -1102,17 +1102,20 @@ def generate_api_key_pair() -> tuple[str, str, str]:
     return key_id, key_secret, secret_hash
 
 
+def api_key_secret_hash(secret: str) -> str:
+    """The stored form of a key secret: HMAC-SHA256 keyed so a rainbow table is useless."""
+    return hmac.new(_get_hmac_key(), secret.encode(), hashlib.sha256).hexdigest()
+
+
 def generate_api_key_secret() -> tuple[str, str]:
-    """A new secret (shown only once) and its HMAC-SHA256 hash, keyed so a rainbow table is useless."""
+    """A new secret (shown only once) and its stored hash."""
     key_secret = f"oas_{secrets.token_urlsafe(32)}"  # orcastra api secret
-    secret_hash = hmac.new(_get_hmac_key(), key_secret.encode(), hashlib.sha256).hexdigest()
-    return key_secret, secret_hash
+    return key_secret, api_key_secret_hash(key_secret)
 
 
 def verify_api_key_secret(secret: str, stored_hash: str) -> bool:
     """Verify API key secret against stored hash using HMAC-SHA256."""
-    computed_hash = hmac.new(_get_hmac_key(), secret.encode(), hashlib.sha256).hexdigest()
-    return secrets.compare_digest(computed_hash, stored_hash)
+    return secrets.compare_digest(api_key_secret_hash(secret), stored_hash)
 
 
 API_KEY_STORE_UNAVAILABLE = "api_key_store_unavailable"
@@ -1457,6 +1460,10 @@ def evict_api_key_cache(key_id: str) -> None:
         for digest in [d for d, (_, kid, _m) in _key_cache.items() if kid == key_id]:
             _key_cache.pop(digest, None)
         _last_used_written.pop(key_id, None)
+    # The console-link checks keep their own copy, read by id (services/key_console_gate.py).
+    from app.services import key_console_gate
+
+    key_console_gate.forget(key_id)
     try:
         get_cache_manager().set(
             _REVOKED_NS, key_id, True, ttl=int(API_KEY_CACHE_TTL + VALIDATE_KEY_TIMEOUT) + 5
@@ -2349,17 +2356,7 @@ async def validate_api_key(
 
     # State checks run on every request, cache hit or not, straight from in-memory metadata.
     # They cost nothing and keep expiry exact even while the entry is cached.
-
-    if metadata.get("is_revoked", False):
-        raise HTTPException(status_code=401, detail="API key has been revoked")
-
-    if not metadata.get("is_active", True):
-        raise HTTPException(status_code=401, detail="API key is not active")
-
-    # important: is_expired reads every stored notation (naive, offset-bearing) and counts an
-    # unreadable value as expired, so a malformed expiry is a 401, never a 500 on every request.
-    if is_expired(metadata.get("expires_at")):
-        raise HTTPException(status_code=401, detail="API key has expired")
+    refuse_an_unusable_key(metadata)
 
     # important: after the secret verifies, never before. The key id is public, so counting it in
     # the middleware would let anyone holding a victim's id spend that integration's budget with a
@@ -2390,36 +2387,61 @@ async def validate_api_key(
             },
         )
 
-    # important: an add-on's credential is an ordinary key pair, so every check above passes for
-    # one whose installation is suspended: a suspend moves the installation row and leaves the
-    # Vault key alone. Without this check a suspended add-on stops receiving webhooks but keeps
-    # full REST and MCP access.
-    #
-    # Only install-issued credentials pay for this. The snapshot is cached per worker on the key's
-    # own TTL with a Redis tombstone, so the usual request costs no query, and a suspend reaches
-    # every worker at once rather than on a timer. The session acquires a connection only on a
-    # cache miss.
-    if metadata.get("extension_install_id") is not None:
-        from app.core.database import async_session_maker
-        from app.services.extension_scope import assert_install_is_live
+    await refuse_a_suspended_install(metadata, x_api_key_id)
+    metadata = await key_as_it_may_act_now(metadata)
+    _schedule_last_used_update(x_api_key_id)
 
-        try:
-            async with async_session_maker() as session:
-                await assert_install_is_live(session, x_api_key_id)
-        except HTTPException:
-            # A decision about the credential. ScopeRefused is one of these.
-            raise
-        except Exception as exc:  # noqa: BLE001
-            # important: a database outage on the authentication path answers 503, like the Vault
-            # timeout above and the MCP door, not a bare 500 on every REST endpoint an add-on
-            # credential touches.
-            logger.warning(
-                "Installation check unavailable for key %s: %s", x_api_key_id, exc
-            )
-            raise HTTPException(
-                status_code=503, detail="Authentication backend unavailable"
-            ) from None
+    return metadata
 
+
+def refuse_an_unusable_key(metadata: Dict[str, Any]) -> None:
+    """401 for a key that is revoked, inactive or expired. Every authentication path runs it."""
+    if metadata.get("is_revoked", False):
+        raise HTTPException(status_code=401, detail="API key has been revoked")
+
+    if not metadata.get("is_active", True):
+        raise HTTPException(status_code=401, detail="API key is not active")
+
+    # important: is_expired reads every stored notation (naive, offset-bearing) and counts an
+    # unreadable value as expired, so a malformed expiry is a 401, never a 500 on every request.
+    if is_expired(metadata.get("expires_at")):
+        raise HTTPException(status_code=401, detail="API key has expired")
+
+
+async def refuse_a_suspended_install(metadata: Dict[str, Any], key_id: str) -> None:
+    """Refuse an add-on credential whose installation is suspended or gone.
+
+    important: an add-on's credential is an ordinary key pair, so every state check passes for one
+    whose installation is suspended: a suspend moves the installation row and leaves the Vault key
+    alone. Without this check a suspended add-on stops receiving webhooks but keeps full REST and
+    MCP access.
+
+    Only install-issued credentials pay for this. The snapshot is cached per worker on the key's
+    own TTL with a Redis tombstone, so the usual request costs no query, and a suspend reaches
+    every worker at once rather than on a timer. The session acquires a connection only on a
+    cache miss.
+    """
+    if metadata.get("extension_install_id") is None:
+        return
+    from app.core.database import async_session_maker
+    from app.services.extension_scope import assert_install_is_live
+
+    try:
+        async with async_session_maker() as session:
+            await assert_install_is_live(session, key_id)
+    except HTTPException:
+        # A decision about the credential. ScopeRefused is one of these.
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # important: a database outage on the authentication path answers 503, like the Vault
+        # timeout and the MCP door, not a bare 500 on every REST endpoint an add-on credential
+        # touches.
+        logger.warning("Installation check unavailable for key %s: %s", key_id, exc)
+        raise HTTPException(status_code=503, detail="Authentication backend unavailable") from None
+
+
+async def key_as_it_may_act_now(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """The key's grants narrowed to what it may reach on this request, into a copy."""
     metadata = await _bound_to_registrations(metadata)
     # important: after the cache, into a copy, like the registration binding above. A key a Partner
     # created is held to its creator's projects on a cluster another party holds, so a stored `*`
@@ -2427,10 +2449,7 @@ async def validate_api_key(
     metadata = await narrow_to_party_bound(metadata)
     # important: also after the cache. A key a buyer founder minted reads only, or reaches nothing,
     # on a cluster it holds through a purchase past its paid term (services/key_paid_term.py).
-    metadata = await narrow_to_paid_term(metadata)
-    _schedule_last_used_update(x_api_key_id)
-
-    return metadata
+    return await narrow_to_paid_term(metadata)
 
 
 async def _bound_to_registrations(metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -2484,22 +2503,36 @@ def require_capability(capability: str):
     return _dep
 
 
-def require_explicit_capability(capability: str):
+def require_explicit_capability(
+    capability: str,
+    *,
+    on_refusal: Optional[Callable[[Request, Dict[str, Any], HTTPException], Awaitable[None]]] = None,
+):
     """Like ``require_capability``, but a key issued before capabilities existed does not satisfy it.
 
     important: ``assert_capability`` reads a missing ``capabilities`` field as unrestricted so
     older integrations keep working. That suits a power that existed when the key was issued; for
     a new guest-reaching power it would hand the power to every legacy key without anyone deciding
     it. A capability in ``GUEST_ACCESS_CAPABILITIES`` gets the explicit check from this dependency
-    alone, without a second ``assert_explicit_capability`` call inside the handler.
+    alone, without a second ``assert_explicit_capability`` call inside the handler. ``on_refusal``
+    runs before the 403 leaves, for a handler that records refused attempts.
     """
     async def _dep(api_key: Dict[str, Any] = Depends(validate_api_key)) -> Dict[str, Any]:
         assert_explicit_capability(api_key, capability)
         return api_key
 
-    _dep.__name__ = f"require_explicit_{capability.replace('.', '_')}"
-    _dep.__qualname__ = _dep.__name__
-    return _dep
+    async def _recorded(request: Request, api_key: Dict[str, Any] = Depends(validate_api_key)) -> Dict[str, Any]:
+        try:
+            return await _dep(api_key)
+        except HTTPException as refusal:
+            await on_refusal(request, api_key, refusal)  # type: ignore[misc]
+            raise
+
+    # The public spec reads the capability back from this name (core/public_openapi.py).
+    dependency = _dep if on_refusal is None else _recorded
+    dependency.__name__ = f"require_explicit_{capability.replace('.', '_')}"
+    dependency.__qualname__ = dependency.__name__
+    return dependency
 
 
 # ============================================

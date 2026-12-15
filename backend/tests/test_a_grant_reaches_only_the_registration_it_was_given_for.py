@@ -229,7 +229,10 @@ async def test_every_validated_key_is_bound_after_the_cache(monkeypatch) -> None
     from app.routers import integrations
 
     source = inspect.getsource(integrations.validate_api_key)
-    assert source.index("_cached_key_metadata(digest)") < source.index("await _bound_to_registrations(metadata)")
+    assert source.index("_cached_key_metadata(digest)") < source.index("await key_as_it_may_act_now(metadata)")
+    # The narrowing every key door shares binds to registrations first.
+    narrowing = inspect.getsource(integrations.key_as_it_may_act_now)
+    assert "await _bound_to_registrations(metadata)" in narrowing
 
     async def state(**_k):
         return _state(nuc2=LIVE)

@@ -127,12 +127,25 @@ async def _async(value):
     return value
 
 
+def _calls(relative: str, function: str) -> list:
+    source = (Path(kpb.__file__).resolve().parents[1] / relative).read_text()
+    node = next(n for n in ast.walk(ast.parse(source))
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == function)
+    return [getattr(c.func, "id", None) or getattr(c.func, "attr", None)
+            for c in ast.walk(node) if isinstance(c, ast.Call)]
+
+
 def test_validate_api_key_narrows_every_request() -> None:
-    source = (Path(kpb.__file__).resolve().parents[1] / "routers" / "integrations.py").read_text()
-    validate = next(n for n in ast.walk(ast.parse(source))
-                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "validate_api_key")
-    called = [getattr(c.func, "id", None) for c in ast.walk(validate) if isinstance(c, ast.Call)]
-    assert "narrow_to_party_bound" in called and "_bound_to_registrations" in called
+    # One helper narrows a key for every door that reads it (requests and console links alike).
+    assert "key_as_it_may_act_now" in _calls("routers/integrations.py", "validate_api_key")
+    narrowing = _calls("routers/integrations.py", "key_as_it_may_act_now")
+    assert "narrow_to_party_bound" in narrowing and "_bound_to_registrations" in narrowing
+
+
+def test_a_console_link_is_narrowed_like_a_request() -> None:
+    # Every step of a console link reads the key by id and runs the same checks a request does.
+    gate = _calls("services/key_console_gate.py", "check_key_console")
+    assert {"refuse_an_unusable_key", "refuse_a_suspended_install", "key_as_it_may_act_now"} <= set(gate)
 
 
 # ── what the doors do with a narrowed key ───────────────────────────────────────────────────────

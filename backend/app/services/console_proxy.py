@@ -37,7 +37,7 @@ from app.services.interactive_relay import (
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
-from app.services.session_models import new_session_id
+from app.services.session_models import KeyActor, new_session_id
 from app.services.session_tracker import SessionProtocol, get_session_tracker
 from app.services.spice_session import RENEW_EVERY_SECONDS, get_spice_session_store
 
@@ -67,6 +67,7 @@ class ConsoleProxy:
         target_organization_id: Optional[int] = None,
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
+        key_actor: Optional[KeyActor] = None,
         group: Optional[str] = None,
         share_operation: bool = True,
         watch_power: Optional[PowerWatch] = None,
@@ -82,6 +83,7 @@ class ConsoleProxy:
         self.target_organization_id = target_organization_id
         self.target_org_slug = target_org_slug
         self.break_glass_grant_id = break_glass_grant_id
+        self.key_actor = key_actor
         self.group = group if (share_operation and console_type == "vga") else None
         self._watch_power = watch_power
         self._operation_id: Optional[str] = None
@@ -296,6 +298,7 @@ class ConsoleProxy:
                 target_organization_id=self.target_organization_id,
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
+                key_actor=self.key_actor,
             )
         self._audit("success")
         self._operation_id = str(info.get("operation_id") or "") or None
@@ -323,8 +326,22 @@ class ConsoleProxy:
             "shared_operation": self.role == "owner",
             "break_glass_grant_id": self.break_glass_grant_id,
         }
+        action = "console.session.create"
+        if self.key_actor is not None:
+            # Opened from a console link: the key is the actor, the subject a claim it made.
+            action = "integration.instance.console_open"
+            details.update({
+                "kind": "console",
+                "api_key_id": self.key_actor.api_key_id,
+                "app_name": self.key_actor.app_name,
+                "subject": {
+                    "external_id": self.key_actor.subject_external_id,
+                    "email": self.key_actor.subject_email,
+                },
+                "claimed_user_email": self.key_actor.subject_email,
+            })
         kwargs: Dict[str, Any] = dict(
-            action="console.session.create",
+            action=action,
             target_type="instance",
             target_id=self.instance_name,
             target_host=self.host,

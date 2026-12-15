@@ -118,6 +118,9 @@ services:
       - ORCASTRA_PROXY_CONNECT_TIMEOUT=${ORCASTRA_PROXY_CONNECT_TIMEOUT:-15}
       - ORCASTRA_PROXY_POOL_WORKERS=${ORCASTRA_PROXY_POOL_WORKERS:-8}
       - ORCASTRA_LXD_RETRY_READ=${ORCASTRA_LXD_RETRY_READ:-false}
+      # The dashboard address a console link from an integration key opens on (POST
+      # /integrations/console-tickets). Defaults to the address people sign in on.
+      - PUBLIC_DASHBOARD_URL=${PUBLIC_DASHBOARD_URL:-${NEXTAUTH_URL:-}}
     volumes:
       - ./config:/app/config:rw
       - /var/orcastra/uploads:/app/uploads:rw

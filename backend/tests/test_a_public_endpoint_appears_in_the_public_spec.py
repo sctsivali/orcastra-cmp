@@ -60,6 +60,8 @@ PINNED_OPERATION_IDS = {
     "head_integrations_iso_uploads_by_session_id",
     "patch_integrations_image_uploads_by_session_id",
     "patch_integrations_iso_uploads_by_session_id",
+    # A customer's one-time console or terminal link (console.open)
+    "post_integrations_console_tickets",
     "post_integrations_external_sync_policies",
     "post_integrations_image_uploads",
     "post_integrations_image_uploads_by_session_id_finalize",
@@ -206,6 +208,12 @@ def test_a_capability_gated_operation_says_which_capability(document) -> None:
         o for o in operations.values() if o["operationId"] == "post_integrations_image_uploads"
     )
     assert "storage.upload" in uploads.get("x-orcastra-capabilities", [])
+
+    # The explicit form (a legacy key does not satisfy it) names the same capability.
+    console = next(
+        o for o in operations.values() if o["operationId"] == "post_integrations_console_tickets"
+    )
+    assert console.get("x-orcastra-capabilities") == ["console.open"]
 
 
 def test_the_mcp_endpoint_is_described_rather_than_invented(document) -> None:
