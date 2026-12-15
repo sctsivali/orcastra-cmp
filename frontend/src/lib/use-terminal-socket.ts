@@ -26,6 +26,7 @@ import {
 } from "@/lib/ws-url";
 import { SOCKET_MESSAGES, messageFor } from "@/lib/ws-close";
 import { SocketRecovery, type RecoveryStep } from "@/lib/socket-recovery";
+import { useSocketSource } from "@/lib/socket-source";
 
 export type TerminalKind = "shell" | "serial";
 export type TerminalSessionStatus = "connecting" | "connected" | "reconnecting" | "ended" | "error";
@@ -119,8 +120,12 @@ export function useTerminalSession(options: UseTerminalSessionOptions): Terminal
   const wsRef = useRef<WebSocket | null>(null);
   const statusRef = useRef<TerminalSessionStatus>("connecting");
   const finalRef = useRef(false);
+  // A console-link page supplies its own tickets and recovery (lib/socket-source.ts).
+  const source = useSocketSource();
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const recoveryRef = useRef<SocketRecovery | null>(null);
-  recoveryRef.current ??= new SocketRecovery();
+  recoveryRef.current ??= new SocketRecovery(source?.recovery);
   // A session in this view reached "ready" at least once (so a sign-in that ended is not automatic).
   const liveRef = useRef(false);
   // A live session dropped and is being replaced: the next one is a new shell, and says so.
@@ -228,7 +233,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions): Terminal
       : { kind: "terminal", host, project, instance: instanceName };
     let url: string;
     try {
-      url = await ticketedSocketUrl(request);
+      url = await ticketedSocketUrl(request, sourceRef.current?.mint);
     } catch (error) {
       if (closedByUsRef.current || generation !== generationRef.current) return;
       apply(await recovery.onMintError(error, { liveSocket: liveRef.current }), generation);

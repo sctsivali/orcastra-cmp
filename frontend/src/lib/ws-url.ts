@@ -9,7 +9,7 @@
  * as HTTP calls; the Next proxy does not carry upgrades.
  */
 
-import { mintWsTicket, type WsTicketRequest } from "@/lib/ws-ticket-api";
+import { mintWsTicket, type WsTicketRequest, type WsTicketResponse } from "@/lib/ws-ticket-api";
 import { SOCKET_MESSAGES } from "@/lib/ws-close";
 
 export type { WsTicketRequest } from "@/lib/ws-ticket-api";
@@ -83,9 +83,14 @@ function withTicket(request: WsTicketRequest, ticket: string): string {
   return `${protocol}//${host}${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
 }
 
-/** A socket URL carrying a freshly minted ticket. A failed mint rejects with the APIError. */
-export async function ticketedSocketUrl(request: WsTicketRequest): Promise<string> {
-  const { ticket } = await mintWsTicket(request);
+type Mint = (request: WsTicketRequest) => Promise<WsTicketResponse>;
+
+/**
+ * A socket URL carrying a freshly minted ticket. A failed mint rejects with the APIError.
+ * `mint` is the dashboard's POST /ws-tickets unless a page supplies its own (lib/socket-source.ts).
+ */
+export async function ticketedSocketUrl(request: WsTicketRequest, mint: Mint = mintWsTicket): Promise<string> {
+  const { ticket } = await mint(request);
   return withTicket(request, ticket);
 }
 
@@ -94,9 +99,10 @@ export async function spiceSocketUrls(
   instance: string,
   host: string,
   project: string,
+  mint: Mint = mintWsTicket,
 ): Promise<{ main: string; channels: string[] }> {
   const request: WsTicketRequest = { kind: "console", host, project, instance, console_type: "vga" };
-  const { ticket, tickets } = await mintWsTicket(request);
+  const { ticket, tickets } = await mint(request);
   const all = tickets && tickets.length > 0 ? tickets : [ticket];
   return { main: withTicket(request, all[0]), channels: all.slice(1).map((t) => withTicket(request, t)) };
 }

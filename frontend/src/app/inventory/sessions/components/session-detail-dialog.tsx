@@ -100,7 +100,15 @@ export function SessionDetailDialog({
           </DetailGrid>
         </DetailSection>
 
-        {(record.user_email || record.user_role || record.is_break_glass) && (
+        {record.integration ? (
+          <DetailSection title="Who">
+            <DetailGrid cols={3}>
+              <DetailField label="Customer" value={record.integration.subject_email ?? undefined} />
+              <DetailField label="Customer ID" value={record.integration.subject_external_id ?? undefined} />
+              <DetailField label="Integration Key" value={record.integration.app_name || record.integration.api_key_id} />
+            </DetailGrid>
+          </DetailSection>
+        ) : (record.user_email || record.user_role || record.is_break_glass) && (
           <DetailSection title="Who">
             <DetailGrid cols={3}>
               <DetailField label="User" value={record.user_email} />

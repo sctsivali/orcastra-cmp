@@ -66,7 +66,12 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { NodeLink } from "@/components/ui/node-link";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { actorHeaders } from "@/lib/auth-headers";
-import { GRAPHICS_SESSION_PROTOCOL, sessionProtocolLabel } from "@/lib/session-display";
+import {
+  GRAPHICS_SESSION_PROTOCOL,
+  sessionActor,
+  sessionProtocolLabel,
+  type SessionIntegration,
+} from "@/lib/session-display";
 import {
   sessionConnectionStatusDisplay,
   type SessionConnectionStatus,
@@ -86,6 +91,8 @@ interface SessionData {
   target_org_slug: string | null;
   is_break_glass: boolean;
   user: { id: string; email: string; role: string };
+  /** Set for a console link's session, which has no user. */
+  integration?: SessionIntegration | null;
   bandwidth: {
     download_bytes: number;
     upload_bytes: number;
@@ -105,6 +112,7 @@ interface AuditLogEntry {
   user_id: string;
   user_email: string;
   user_role: string;
+  integration?: SessionIntegration | null;
   duration_seconds: number | null;
   download_bytes: number | null;
   upload_bytes: number | null;
@@ -912,7 +920,7 @@ function ActiveRow({ session, onSelect, scope }: {
               The personal view leaves it out, where it would repeat the signed-in user on every
               line. */}
           {scope === "org" && (
-            <TableSubText>{session.user.email || EMPTY_VALUE}</TableSubText>
+            <TableSubText>{sessionActor(session.user.email, session.integration) || EMPTY_VALUE}</TableSubText>
           )}
         </div>
       </TableCell>
@@ -1004,7 +1012,7 @@ function HistoryRow({ log, onSelect, scope }: {
               whose, and marks a break-glass entry as one. */}
           {scope === "org" && (
             <TableSubText>
-              {log.user_email || EMPTY_VALUE}
+              {sessionActor(log.user_email, log.integration) || EMPTY_VALUE}
               {log.is_break_glass ? " · break-glass" : ""}
             </TableSubText>
           )}

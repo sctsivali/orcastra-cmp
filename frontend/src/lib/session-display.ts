@@ -24,3 +24,27 @@ const SESSION_PROTOCOL_LABELS: Record<string, string> = {
 export function sessionProtocolLabel(protocol: string | null | undefined): string {
   return SESSION_PROTOCOL_LABELS[protocol ?? ""] ?? formatLabel(protocol ?? "unknown");
 }
+
+/** A session an integration key opened from a console link: the key, and the customer it named. */
+export interface SessionIntegration {
+  api_key_id: string;
+  /** Live sessions only; the audit row keeps the key id. */
+  app_name?: string | null;
+  subject_external_id: string | null;
+  subject_email: string | null;
+}
+
+/**
+ * Who a session row names: the person, or for a console link the integration's customer and the
+ * key that opened it. Never a made-up person: a key's session has no user.
+ */
+export function sessionActor(
+  email: string | null | undefined,
+  integration: SessionIntegration | null | undefined,
+): string | null {
+  if (integration) {
+    const customer = integration.subject_email || integration.subject_external_id || "a customer";
+    return `${customer} via ${integration.app_name || integration.api_key_id}`;
+  }
+  return email || null;
+}

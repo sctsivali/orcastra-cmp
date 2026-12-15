@@ -177,6 +177,7 @@ function world() {
     // The identity-provider refresh path, which runs when no edition supplies its own sign-in.
     '@/lib/edition-auth': { editionAuth: null },
     '@/lib/edition': { EDITION_ADMIN_OR_PARTNER_PATHS: [], EDITION_ADMIN_ONLY_PATHS: [] },
+    '@/lib/console-link-path': load('frontend/src/lib/console-link-path.ts'),
   });
   return { jwt: auth.authConfig.callbacks.jwt, authorized: auth.authConfig.callbacks.authorized };
 }

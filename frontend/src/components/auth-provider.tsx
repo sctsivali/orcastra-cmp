@@ -12,6 +12,7 @@
  */
 
 import { SessionProvider, useSession, signIn, __NEXTAUTH } from "next-auth/react";
+import { usePathname } from "next/navigation";
 import { AUTH_PROVIDER_ID } from "@/lib/edition";
 import type { Session } from "next-auth";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -29,6 +30,7 @@ import {
 import { REFRESH_FAILED, REFRESH_TOKEN_REVOKED } from "@/lib/auth-refresh";
 import { noteSessionWorked, reauthenticate } from "@/lib/reauth";
 import { SOCKET_MESSAGES } from "@/lib/ws-close";
+import { isConsoleLinkPath } from "@/lib/console-link-path";
 
 // Polls inside Authentik's default access token lifetime of about 5 minutes.
 const SESSION_REFRESH_INTERVAL_S = 4 * 60;
@@ -42,6 +44,8 @@ const SESSION_REFRESH_INTERVAL_S = 4 * 60;
  */
 function TokenSync({ children, hydrated }: { children: ReactNode; hydrated: boolean }) {
   const { data: session, status, update: updateSession } = useSession();
+  // A customer's console link shows none of the operator's session banners.
+  const consoleLink = isConsoleLinkPath(usePathname() ?? "");
   const alignedRef = useRef(false);
   const [synchronizedAuth, setSynchronizedAuth] = useState<
     { token: string | null; actorScope: string | null } | undefined
@@ -111,7 +115,10 @@ function TokenSync({ children, hydrated }: { children: ReactNode; hydrated: bool
       // the IdP session lives; reauthenticate holds a second automatic try within a minute back.
       // A tab that was working keeps its page and its open sessions until the operator chooses.
       if (session.error === REFRESH_TOKEN_REVOKED) {
-        const onAuthPage = window.location.pathname === "/auth" || window.location.pathname.startsWith("/auth/");
+        const path = window.location.pathname;
+        // A console link is not the dashboard: an ended operator session in this browser stays
+        // ended there instead of taking the customer's console to a sign-in.
+        const onAuthPage = path === "/auth" || path.startsWith("/auth/") || isConsoleLinkPath(path);
         if (!wasAuthenticatedRef.current && !onAuthPage && reauthenticate({ auto: true })) {
           setSessionEnd("leaving");
           return;
@@ -215,7 +222,7 @@ function TokenSync({ children, hydrated }: { children: ReactNode; hydrated: bool
 
   return (
     <>
-      {sessionEnd === "ended" ? (
+      {consoleLink ? null : sessionEnd === "ended" ? (
         <div className="fixed top-0 inset-x-0 z-[100] bg-destructive/90 text-destructive-foreground px-4 py-2.5 text-sm flex items-center justify-center gap-3" role="alert">
           <span>Your session ended. Sign in again to continue.</span>
           <button

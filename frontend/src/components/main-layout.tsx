@@ -26,6 +26,7 @@ import { useAccessGate } from "@/hooks/use-access-gate";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { useTerminalStore } from "@/lib/terminal-store";
 import { useConsoleStore } from "@/lib/console-store";
+import { isConsoleLinkPath } from "@/lib/console-link-path";
 
 // Client only: xterm cannot render on the server.
 const TerminalManager = dynamic(
@@ -47,7 +48,8 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   const { settings } = usePersonalization();
   const pathname = usePathname();
   const { pending: navPending } = useNavigationProgress();
-  const isAuthPage = pathname.startsWith("/auth");
+  // Sign-in pages and a customer's console link render without the shell: nobody is signed in.
+  const isAuthPage = pathname.startsWith("/auth") || isConsoleLinkPath(pathname);
   const isLandingPage = pathname === "/";
   const access = useAccessGate({ enabled: !isAuthPage });
   // important: mount each floating window manager only once its store holds a window. They pull

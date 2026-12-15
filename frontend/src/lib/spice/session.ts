@@ -16,6 +16,7 @@
 import { INSTANCE_RETURN_POLL_MS, INSTANCE_RETURN_WINDOW_MS, STABLE_SESSION_MS, WAITING_FOR_INSTANCE, WS_CLOSE, spiceSocketUrls } from "@/lib/ws-url";
 import { messageFor } from "@/lib/ws-close";
 import { SocketRecovery, type RecoveryStep } from "@/lib/socket-recovery";
+import type { SocketSource } from "@/lib/socket-source";
 import { loadSpice } from "./loader";
 import { KeyboardBridge, downCode, keyForCharacter, upCode, NAMED_KEYS } from "./keyboard";
 import { PointerBridge, type MouseMode } from "./pointer";
@@ -130,7 +131,8 @@ export class SpiceSession {
   private pointer: PointerBridge | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private generation = 0;
-  private readonly recovery = new SocketRecovery();
+  private readonly recovery: SocketRecovery;
+  private readonly source: SocketSource | null;
   /** A frame of this display was on screen at some point, so an ended sign-in waits for the operator. */
   private everConnected = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -156,10 +158,13 @@ export class SpiceSession {
     screenId: string,
     target: { instanceName: string; host: string; project: string },
     events: SpiceSessionEvents = {},
+    source: SocketSource | null = null,
   ) {
     this.screenId = screenId;
     this.target = target;
     this.events = events;
+    this.source = source;
+    this.recovery = new SocketRecovery(source?.recovery);
     window.addEventListener("online", this.onWake);
     document.addEventListener("visibilitychange", this.onVisible);
   }
@@ -180,7 +185,7 @@ export class SpiceSession {
       if (generation !== this.generation) return;
       if (first && !scriptsReady) this.setStatus("connecting");
       // One single-use ticket per channel, minted right before the connect.
-      const urls = await spiceSocketUrls(this.target.instanceName, this.target.host, this.target.project);
+      const urls = await spiceSocketUrls(this.target.instanceName, this.target.host, this.target.project, this.source?.mint);
       if (generation !== this.generation) return;
       this.open(urls, generation);
     } catch (error) {

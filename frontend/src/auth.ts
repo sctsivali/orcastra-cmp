@@ -13,6 +13,7 @@ import { REFRESH_FAILED, REFRESH_TOKEN_REVOKED, createIdpClient } from "@/lib/au
 import { tokenStamp } from "@/lib/token-stamp";
 import { pinnedSessionCookies } from "@/lib/session-cookie";
 import { editionAuth } from "@/lib/edition-auth";
+import { isConsoleLinkPath } from "@/lib/console-link-path";
 import { EDITION_ADMIN_ONLY_PATHS, EDITION_ADMIN_OR_PARTNER_PATHS } from "@/lib/edition";
 
 // The custom fields this app keeps on the session, user and JWT.
@@ -342,6 +343,12 @@ export const authConfig: NextAuthConfig = {
         PUBLIC_ASSET_EXTENSION.test(nextUrl.pathname);
 
       if (isPublicAsset || isApiRoute) {
+        return true;
+      }
+
+      // A customer's console from an integration's link: no dashboard session, whatever cookie the
+      // browser holds. The page asks the API with the link's own token, never the session's.
+      if (isConsoleLinkPath(nextUrl.pathname)) {
         return true;
       }
 

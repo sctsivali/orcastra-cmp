@@ -47,7 +47,11 @@ for (const file of walk(srcDir)) {
 const wsUrl = read('frontend/src/lib/ws-url.ts');
 const wsClose = read('frontend/src/lib/ws-close.ts');
 if (/getAccessToken|token=/.test(wsUrl)) failures.push('frontend/src/lib/ws-url.ts: must not read or send the access token');
-if (!/mintWsTicket\(request\)/.test(wsUrl)) failures.push('frontend/src/lib/ws-url.ts: socket URLs must carry a freshly minted ticket');
+// A page without a dashboard session (a customer's console link) supplies its own minter through
+// lib/socket-source.ts; every other socket mints through the dashboard's POST /ws-tickets.
+if ((wsUrl.match(/mint: Mint = mintWsTicket/g) || []).length !== 2 || (wsUrl.match(/await mint\(request\)/g) || []).length !== 2) {
+  failures.push('frontend/src/lib/ws-url.ts: socket URLs must carry a freshly minted ticket, minted by mintWsTicket unless a page supplies its own');
+}
 // The close codes live in lib/ws-close.ts (one table, compiled alone by check-ws-close-contract);
 // ws-url.ts re-exports WS_CLOSE for the openers that import it from there.
 if (!/SESSION_ENDED: 4401/.test(wsClose) || !/ACCESS_REVOKED: 4403/.test(wsClose)) {

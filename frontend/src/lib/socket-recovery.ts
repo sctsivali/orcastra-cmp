@@ -37,7 +37,14 @@ export interface RecoveryDeps {
   refresh: () => Promise<SessionRefreshVerdict>;
   reauthenticate: (options: { auto: boolean }) => boolean;
   random: () => number;
+  /**
+   * Said instead of "sign in again" where there is no sign-in to offer (a console link). With it
+   * an ended session stops with this sentence and no Sign In button.
+   */
+  sessionEndedMessage?: string;
 }
+
+const DEFAULT_DEPS: RecoveryDeps = { refresh: forceSessionRefresh, reauthenticate, random: Math.random };
 
 const DEFAULT_RETRY_AFTER_S = 30;
 
@@ -45,7 +52,16 @@ export class SocketRecovery {
   private attempts = 0;
   private authTried = false;
 
-  constructor(private readonly deps: RecoveryDeps = { refresh: forceSessionRefresh, reauthenticate, random: Math.random }) {}
+  private readonly deps: RecoveryDeps;
+
+  constructor(deps: Partial<RecoveryDeps> = {}) {
+    this.deps = { ...DEFAULT_DEPS, ...deps };
+  }
+
+  private sessionEnded(): RecoveryStep {
+    const own = this.deps.sessionEndedMessage;
+    return own ? { action: "stop", message: own } : { action: "stop", message: SOCKET_MESSAGES.sessionEnded, signIn: true };
+  }
 
   /** The operator asked to reconnect, or the view mounted: count from the first attempt. */
   restart(): void {
@@ -81,13 +97,13 @@ export class SocketRecovery {
   }
 
   private async refreshThenRetry(liveSocket: boolean): Promise<RecoveryStep> {
-    if (this.authTried) return { action: "stop", message: SOCKET_MESSAGES.sessionEnded, signIn: true };
+    if (this.authTried) return this.sessionEnded();
     if (this.attempts >= MAX_RECONNECT_ATTEMPTS) return { action: "stop", message: SOCKET_MESSAGES.gaveUp, retry: true };
     this.authTried = true;
     const verdict = await this.deps.refresh();
     if (verdict === "revoked") {
       if (this.deps.reauthenticate({ auto: !liveSocket })) return { action: "leaving", message: SOCKET_MESSAGES.signingInAgain };
-      return { action: "stop", message: SOCKET_MESSAGES.sessionEnded, signIn: true };
+      return this.sessionEnded();
     }
     if (verdict === "unavailable") {
       // The next round may ask again; the backoff here and the server's floor (auth.ts) bound it.
