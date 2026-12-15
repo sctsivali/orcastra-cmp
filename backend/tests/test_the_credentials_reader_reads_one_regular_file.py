@@ -39,8 +39,10 @@ class _Raw:
 
 class _Response:
     def __init__(self, status: int = 200, body: Any = None, headers: Optional[Dict[str, str]] = None,
-                 payload: bytes = b"", error: str = "", step: int = 4096, delay: float = 0.0) -> None:
+                 payload: bytes = b"", error: str = "", step: int = 4096, delay: float = 0.0,
+                 header_delay: float = 0.0) -> None:
         self.status_code = status
+        self.header_delay = header_delay
         self._body = body
         self.headers = headers or {}
         self._payload = payload
@@ -86,6 +88,8 @@ class _Files:
         if isinstance(answer, Exception):
             raise answer
         self.cluster.last = answer
+        if answer.header_delay:
+            time.sleep(answer.header_delay)
         return answer
 
 
@@ -283,6 +287,20 @@ async def test_a_file_dripped_slower_than_the_deadline_is_cut_and_the_instance_r
     assert len(cluster.calls) == before
     # Another instance is not held back by it.
     assert (await read("off-1")).state == reader.NOT_RUNNING
+
+
+async def test_the_deadline_counts_from_the_request_not_from_the_headers(
+    cluster: _Cluster, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Live on an Incus VM: the agent sends its headers with the first 32 KiB chunk, so a guest that
+    # waits nearly a socket timeout before answering and then drips the rest kept a worker for
+    # that wait plus the whole deadline (200 after 18 s). The deadline is the request's.
+    monkeypatch.setattr(reader, "_READ_DEADLINE", 0.2)
+    cluster.file = _Response(headers={"X-LXD-type": "file"}, payload=SECRET, step=4, delay=0.02, header_delay=0.15)
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert (refused.value.status_code, refused.value.detail["code"]) == (504, "guest_timeout")
+    assert cluster.last is not None and cluster.last.closed
 
 
 async def test_a_daemon_that_never_sends_headers_rests_the_instance(cluster: _Cluster) -> None:

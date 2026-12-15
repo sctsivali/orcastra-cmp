@@ -41,9 +41,10 @@ MAX_FILE_BYTES = 64 * 1024
 # Per request: 3 s to connect, 10 s between bytes. A FIFO (the daemon blocks opening it) or a
 # stalled agent ends here.
 _SOCKET_TIMEOUT = (3, 10)
-# The whole read, wall clock, checked between chunks: a guest that drips its file a byte at a time
-# is cut here rather than holding a worker for as long as it likes. The last chunk can still take
-# one socket timeout, so a read ends by _READ_DEADLINE + 10 s, inside _CALL_TIMEOUT.
+# The whole file request, wall clock from when it is sent, checked between chunks: a guest that
+# drips its file a byte at a time is cut here rather than holding a worker for as long as it likes.
+# The chunk in flight can still take one socket timeout, so a read ends by _READ_DEADLINE + 10 s,
+# inside _CALL_TIMEOUT.
 _READ_DEADLINE = 15.0
 _CHUNK = 4096
 # Two sequential requests (the instance, then the file) at most.
@@ -127,6 +128,9 @@ def _read_blocking(cluster_id: str, project: str, instance: str, path: str) -> G
     if int(metadata.get("status_code") or 0) != RUNNING:
         return GuestFile(NOT_RUNNING, instance_status=str(metadata.get("status") or "Unknown"))
 
+    # The deadline is the request's: a daemon sends headers only with the first chunk, so counting
+    # from the headers would add up to a socket timeout of waiting to the deadline.
+    deadline = time.monotonic() + _READ_DEADLINE
     try:
         response = api.files.get(params={"path": path}, is_api=False, stream=True, timeout=_SOCKET_TIMEOUT)
     except NotFound:
@@ -167,7 +171,7 @@ def _read_blocking(cluster_id: str, project: str, instance: str, path: str) -> G
         response.close()
         raise FileUnreadable("symlink" if kind == "symlink" else "not_a_file")
     try:
-        body = _read_capped(response, MAX_FILE_BYTES, time.monotonic() + _READ_DEADLINE)
+        body = _read_capped(response, MAX_FILE_BYTES, deadline)
     except (GuestTooSlow, FileUnreadable):
         raise
     except Exception as exc:  # noqa: BLE001 - re-raised unless it is the guest's silence
