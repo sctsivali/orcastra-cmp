@@ -29,9 +29,14 @@ from app.services.interactive_relay import (
     CLOSE_NORMAL,
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
+    END_CLIENT_CLOSED,
+    END_SETUP_FAILED,
+    END_UPSTREAM_CLOSED,
+    END_UPSTREAM_LOST,
     OutputWindow,
-    plain_text,
     close_browser,
+    final_end_reason,
+    plain_text,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
@@ -75,6 +80,8 @@ class TerminalProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
+        # Why the relay ended, when the server did not close the browser's socket itself.
+        self._end_reason: Optional[str] = None
         self._binary = False
         self._window = OutputWindow(enabled=False)
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -88,11 +95,10 @@ class TerminalProxy:
         try:
             width, height = await self._read_init()
             info = await self._open_operation(width, height)
+            # The session id only: a console link's page must not learn the cluster it runs on.
             await self.browser_ws.send_json({
                 "type": "session",
                 "session_id": self._session.session_id if self._session else info.get("operation_id"),
-                "instance": self.instance_name,
-                "host": self.host,
             })
             _, ssl_context, pin = await session_io(
                 socket_material, self.host, label=f"terminal.material:{self.host}", host=self.host,
@@ -178,6 +184,7 @@ class TerminalProxy:
             })
         except Exception:  # noqa: BLE001 - already gone
             pass
+        self._end_reason = reason or END_SETUP_FAILED
         await close_browser(self.browser_ws, code, reason or message)
 
     # ── relay ────────────────────────────────────────────────────────────────────────────────
@@ -197,14 +204,17 @@ class TerminalProxy:
         ended = next(iter(done))
         error = ended.exception() if not ended.cancelled() else None
         if error is None and ended.result() == "browser":
+            self._end_reason = END_CLIENT_CLOSED
             return
         try:
             await self.browser_ws.send_json({"type": "closed"})
         except Exception:  # noqa: BLE001 - already gone
             pass
         if error is None:
+            self._end_reason = END_UPSTREAM_CLOSED
             await close_browser(self.browser_ws, CLOSE_NORMAL, "The shell exited")
         else:
+            self._end_reason = END_UPSTREAM_LOST
             logger.info("Terminal relay for %s ended: %s", self._label, type(error).__name__)
             await close_browser(self.browser_ws, CLOSE_UPSTREAM, "Lost the connection to the shell")
 
@@ -286,7 +296,8 @@ class TerminalProxy:
             except Exception:  # noqa: BLE001 - already closed
                 pass
         if self._session is not None:
-            get_session_tracker().unregister(self._session.session_id)
+            reason = await final_end_reason(self.browser_ws, self._end_reason, self._session.session_id)
+            get_session_tracker().unregister(self._session.session_id, end_reason=reason)
         logger.info("Terminal session ended: %s", self._label)
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,38 @@ def close_reason(text: str) -> str:
     if len(raw) <= _MAX_REASON_BYTES:
         return raw.decode("utf-8")
     return raw[: _MAX_REASON_BYTES - 3].decode("utf-8", errors="ignore").rstrip() + "..."
+
+
+# Why a relayed session ended when the server did not end it (session_audit_logs.end_reason).
+END_CLIENT_CLOSED = "client_closed"
+END_UPSTREAM_CLOSED = "upstream_closed"
+END_UPSTREAM_LOST = "upstream_lost"
+END_SETUP_FAILED = "setup_failed"
+# An operator ended it from the sessions view (routers/console.py kill routes).
+END_TERMINATED = "terminated"
+
+
+def end_reason_of(websocket: Any, relay_reason: Optional[str]) -> str:
+    """Why a session ended, for its disconnect row.
+
+    The token the server closed the browser's socket with comes first: that close reaches the relay
+    as the browser leaving, so the relay alone would record "client_closed" for a revoked key.
+    """
+    from app.core.ws_close import reason_token, server_close_reason
+
+    return server_close_reason(websocket) or reason_token(relay_reason or END_CLIENT_CLOSED)
+
+
+async def final_end_reason(websocket: Any, relay_reason: Optional[str], session_id: Optional[str]) -> str:
+    """end_reason_of, plus an operator's kill: deleting the operation reaches the relay as the
+    shell going away, so the kill route leaves a mark (services/session_registry.py) it reads here.
+    """
+    reason = end_reason_of(websocket, relay_reason)
+    if session_id and reason in (END_UPSTREAM_CLOSED, END_UPSTREAM_LOST):
+        from app.services.session_registry import get_session_registry
+
+        reason = await get_session_registry().take_ended(session_id) or reason
+    return reason
 
 
 async def close_browser(websocket: Any, code: int, reason: str = "") -> None:

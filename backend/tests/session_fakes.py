@@ -76,6 +76,19 @@ class FakeAsyncRedis:
                 removed += 1
         return removed
 
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.raise_if_armed()
+        self.store[key] = value  # type: ignore[assignment]
+        if ex is not None:
+            self.key_ttl[key] = ex
+        return True
+
+    async def getdel(self, key: str) -> str | None:
+        self.raise_if_armed()
+        self.key_ttl.pop(key, None)
+        value = self.store.pop(key, None)
+        return value if isinstance(value, str) else None
+
     async def aclose(self) -> None:
         return None
 

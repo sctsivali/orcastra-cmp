@@ -32,8 +32,13 @@ from app.services.interactive_relay import (
     CLOSE_TAKEN_OVER,
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
+    END_CLIENT_CLOSED,
+    END_SETUP_FAILED,
+    END_UPSTREAM_CLOSED,
+    END_UPSTREAM_LOST,
     OutputWindow,
     close_browser,
+    final_end_reason,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
@@ -93,6 +98,8 @@ class ConsoleProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
+        # Why the relay ended, when the server did not close the browser's socket itself.
+        self._end_reason: Optional[str] = None
         self._window = OutputWindow(enabled=False)
         self._member_bytes = [0, 0]  # down, up not yet flushed (members only)
         self._member_seen = (0, 0)  # what the owner already folded into its session
@@ -116,11 +123,14 @@ class ConsoleProxy:
                 await self._run_own_operation(started)
         except SessionSetupError as exc:
             logger.info("Console %s for %s did not start: %s", self.console_type, self._label, exc)
+            self._end_reason = END_SETUP_FAILED
             await close_browser(self.browser_ws, CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE, str(exc))
         except MigrationFenceConflict:
+            self._end_reason = "migration_fenced"
             await close_browser(self.browser_ws, ws_close.FENCED, "migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
             logger.error("Console proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
+            self._end_reason = END_SETUP_FAILED
             await close_browser(self.browser_ws, CLOSE_UPSTREAM, "The console connection failed")
         finally:
             await self._cleanup()
@@ -390,17 +400,22 @@ class ConsoleProxy:
         error = ended.exception() if not ended.cancelled() else None
         outcome = None if error else ended.result()
         if outcome == "browser":
+            self._end_reason = END_CLIENT_CLOSED
             return
         if isinstance(outcome, str) and outcome.startswith("power:"):
             action = outcome.partition(":")[2]
+            self._end_reason = "powered_down"
             await close_browser(self.browser_ws, CLOSE_POWERED_DOWN, _POWER_DOWN_REASONS.get(action, "The instance shut down"))
             return
         if await self._taken_over():
+            self._end_reason = "taken_over"
             await close_browser(self.browser_ws, CLOSE_TAKEN_OVER, "Another viewer opened this console")
             return
         if error is None:
+            self._end_reason = END_UPSTREAM_CLOSED
             await close_browser(self.browser_ws, CLOSE_NORMAL, "The console session ended")
         else:
+            self._end_reason = END_UPSTREAM_LOST
             logger.info("Console relay for %s ended: %s", self._label, type(error).__name__)
             await close_browser(self.browser_ws, CLOSE_UPSTREAM, "Lost the connection to the console")
 
@@ -514,7 +529,8 @@ class ConsoleProxy:
             except Exception as exc:  # noqa: BLE001 - the mark expires on its own
                 logger.debug("SPICE display mark cleanup failed: %s", type(exc).__name__)
         if self._session is not None:
-            get_session_tracker().unregister(self._session.session_id)
+            reason = await final_end_reason(self.browser_ws, self._end_reason, self._session.session_id)
+            get_session_tracker().unregister(self._session.session_id, end_reason=reason)
 
 
 def _bounded(value: Any, default: int, low: int, high: int) -> int:

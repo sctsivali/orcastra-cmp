@@ -37,6 +37,12 @@ SESSION_REGISTRY_DEGRADED_HEADER = "X-Session-Registry-Degraded"
 # services/lxd/health.py, which is keyed by cluster_id; tripping that for a Redis
 # fault would report healthy clusters as offline.
 _BREAKER_OPEN_SECONDS = 5.0
+
+# Why an operator ended a session, left for the relay that sees it end (any worker). Read once by
+# that relay; a mark nobody reads expires. Evicting one under allkeys-lru only loses the label:
+# the row then says "upstream_closed".
+END_MARK_PREFIX = "orcastra:sessions:ended:"
+END_MARK_SECONDS = 120
 _CONNECT_TIMEOUT = 1.0
 _SOCKET_TIMEOUT = 1.0
 
@@ -148,6 +154,30 @@ class SessionRegistry:
             self._recovered()
         except Exception as exc:
             self._trip(exc)
+
+    async def mark_ended(self, session_id: str, reason: str) -> None:
+        """Note that this server is ending ``session_id`` and why, before it is ended."""
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.set(f"{END_MARK_PREFIX}{session_id}", reason, ex=END_MARK_SECONDS)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def take_ended(self, session_id: str) -> Optional[str]:
+        """The reason mark_ended left for ``session_id``, once; None when there is none."""
+        if not session_id or not self._usable():
+            return None
+        try:
+            value = await self._client.getdel(f"{END_MARK_PREFIX}{session_id}")
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+            return None
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        return value or None
 
     # ---- reads -----------------------------------------------------------
 

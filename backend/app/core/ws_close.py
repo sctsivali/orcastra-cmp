@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,27 @@ _TOKEN = re.compile(r"[^a-z0-9_:.-]")
 def reason_token(reason: str) -> str:
     """``reason`` as a close-frame token: lowercase ASCII, at most 64 bytes."""
     return _TOKEN.sub("_", (reason or "").strip().lower())[:MAX_REASON_BYTES]
+
+
+def note_server_close(websocket: Any, reason: str) -> None:
+    """Remember the token this server is closing ``websocket`` with, for its session's audit row.
+
+    A close the server sends ends the relay the same way the browser leaving does, so the proxy
+    could not otherwise tell "access revoked" from "the customer closed the tab".
+    """
+    state = getattr(websocket, "state", None)
+    if state is None:
+        return
+    try:
+        state.server_close_reason = reason_token(reason)
+    except AttributeError:  # a stand-in socket whose state takes no attributes
+        pass
+
+
+def server_close_reason(websocket: Any) -> Optional[str]:
+    """The token note_server_close recorded on ``websocket``, or None when the server sent none."""
+    noted = getattr(getattr(websocket, "state", None), "server_close_reason", None)
+    return noted if isinstance(noted, str) and noted else None
 
 
 def _still_connecting(websocket: Any) -> bool:

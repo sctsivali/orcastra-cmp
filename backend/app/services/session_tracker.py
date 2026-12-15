@@ -180,8 +180,12 @@ class SessionTracker:
         """Get session by ID."""
         return self._sessions.get(session_id)
 
-    def unregister(self, session_id: str) -> None:
-        """Mark session as disconnected (will be cleaned up after TTL)."""
+    def unregister(self, session_id: str, end_reason: Optional[str] = None) -> None:
+        """Mark session as disconnected (will be cleaned up after TTL).
+
+        `end_reason` is why it ended, for the disconnect row: the token the server closed with, or
+        which side of the relay went away (services/terminal_proxy.py, console_proxy.py).
+        """
         session = self._sessions.get(session_id)
         if session:
             session.mark_disconnected()
@@ -206,6 +210,7 @@ class SessionTracker:
                 target_org_slug=session.target_org_slug,
                 break_glass_grant_id=session.break_glass_grant_id,
                 key_actor=session.key_actor,
+                end_reason=end_reason,
             )
             # Drop it from the shared view now; otherwise other workers keep listing a
             # closed terminal until its snapshot goes stale.

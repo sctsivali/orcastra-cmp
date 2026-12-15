@@ -12,7 +12,7 @@ import { Role } from "@/types/rbac";
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { formatDateTimeSeconds, formatLabel } from "@/lib/utils";
 import { inventoryLinks } from "@/lib/inventory-links";
-import { sessionProtocolLabel } from "@/lib/session-display";
+import { sessionEndLabel, sessionProtocolLabel } from "@/lib/session-display";
 import { NodeLink } from "@/components/ui/node-link";
 import { sessionConnectionStatusDisplay } from "./session-connection-status";
 
@@ -90,6 +90,9 @@ export function SessionDetailDialog({
               }
             />
             <DetailField label="Started" value={formatDateTimeSeconds(started)} />
+            {!isActive && record.event_type === "disconnect" && (
+              <DetailField label="Ended Because" value={sessionEndLabel(record.end_reason) ?? undefined} />
+            )}
           </DetailGrid>
         </DetailSection>
 

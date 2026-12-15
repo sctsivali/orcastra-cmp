@@ -69,6 +69,7 @@ import { actorHeaders } from "@/lib/auth-headers";
 import {
   GRAPHICS_SESSION_PROTOCOL,
   sessionActor,
+  sessionEndLabel,
   sessionProtocolLabel,
   type SessionIntegration,
 } from "@/lib/session-display";
@@ -117,6 +118,8 @@ interface AuditLogEntry {
   download_bytes: number | null;
   upload_bytes: number | null;
   is_break_glass: boolean;
+  /** Why a disconnect row's session ended; null on connect rows and rows from before it was kept. */
+  end_reason?: string | null;
   created_at: string;
 }
 
@@ -556,7 +559,7 @@ const SESSION_HISTORY = defineTable<AuditLogEntry>()({
       field: "event",
       label: "Event",
       sort: (l) => l.event_type,
-      search: (l) => l.event_type,
+      search: (l) => [l.event_type, sessionEndLabel(l.end_reason) ?? ""].join(" "),
       facet: (l) => l.event_type,
       facetSpec: { primary: true, format: formatLabel } },
     { field: "instance", label: "Instance", sort: (l) => l.instance_name, search: (l) => l.instance_name, filter: fromSort("text") },
@@ -993,10 +996,16 @@ function HistoryRow({ log, onSelect, scope }: {
   const { formatBytes } = useByteFormat();
   const isGraphics = log.protocol === GRAPHICS_SESSION_PROTOCOL;
   const protocolLabel = sessionProtocolLabel(log.protocol);
+  const endLabel = sessionEndLabel(log.end_reason);
 
   return (
     <TableRow className="hover:bg-muted/50">
-      <TableCell className="whitespace-nowrap">{formatLabel(log.event_type)}</TableCell>
+      <TableCell>
+        <div className="flex flex-col">
+          <span className="whitespace-nowrap">{formatLabel(log.event_type)}</span>
+          {endLabel && <TableSubText>{endLabel}</TableSubText>}
+        </div>
+      </TableCell>
       <TableCell>
         <div className="flex flex-col">
           <span className="font-medium">

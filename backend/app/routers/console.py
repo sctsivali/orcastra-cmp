@@ -35,7 +35,8 @@ from app.services.console_proxy import ConsoleProxy
 from app.services.instance_power_watch import wait_for_power_down
 from app.services.activity_logger import get_activity_logger
 from app.services.session_tracker import get_session_tracker
-from app.services.session_registry import SESSION_REGISTRY_DEGRADED_HEADER
+from app.services.interactive_relay import END_TERMINATED
+from app.services.session_registry import SESSION_REGISTRY_DEGRADED_HEADER, get_session_registry
 from app.core.database import async_session_maker
 from app.models.db_models import SessionAuditLog
 from app.core.lxd_path import safe_segment
@@ -1054,6 +1055,8 @@ async def kill_all_sessions(
                     op_id = op.get('id', '')
                     if not op_id:
                         continue
+                    # Before the delete: the relay may see the operation end at once.
+                    await get_session_registry().mark_ended(op_id, END_TERMINATED)
                     try:
                         deleted = await _console_io(
                             partial(
@@ -1070,6 +1073,7 @@ async def kill_all_sessions(
                             )
                         else:
                             failed_count += 1
+                            await get_session_registry().take_ended(op_id)
                             logger.warning(
                                 "Console operation %s refused cancellation with HTTP %s",
                                 op_id,
@@ -1077,6 +1081,7 @@ async def kill_all_sessions(
                             )
                     except Exception as e:
                         failed_count += 1
+                        await get_session_registry().take_ended(op_id)
                         logger.warning(f"Failed to kill operation {op_id}: {e}")
 
         if response.status_code != 200:
@@ -1160,6 +1165,9 @@ async def kill_active_session(
         ):
             raise HTTPException(status_code=404, detail="Console session not found")
 
+        # Before the delete: the relay may see the operation end at once. Taken back below when
+        # the operation turns out to still be running.
+        await get_session_registry().mark_ended(operation_id, END_TERMINATED)
         # For websocket operations, use direct API DELETE. operation.cancel() does not work
         # for websocket-class operations.
         try:
@@ -1189,6 +1197,7 @@ async def kill_active_session(
                 label=f"console.operations.verify:{host}",
             )
             if remaining.status_code != 404:
+                await get_session_registry().take_ended(operation_id)
                 return ActionResponse(
                     success=False,
                     error="Failed to terminate session - operation still exists",

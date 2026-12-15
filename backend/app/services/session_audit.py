@@ -111,8 +111,9 @@ async def log_session_disconnect(
     target_org_slug: str | None = None,
     break_glass_grant_id: int | None = None,
     key_actor: KeyActor | None = None,
+    end_reason: str | None = None,
 ) -> None:
-    """Log a session disconnect event with metrics to the audit table."""
+    """Log a session disconnect event with metrics, and why it ended, to the audit table."""
     await _write_audit_with_retry({
         "session_id": session_id,
         "event_type": "disconnect",
@@ -128,6 +129,7 @@ async def log_session_disconnect(
         "target_organization_id": target_organization_id,
         "target_org_slug": target_org_slug,
         "break_glass_grant_id": break_glass_grant_id,
+        "end_reason": end_reason,
     })
     logger.debug(
         "Audit: session %s disconnected (%s, %ds, ↓%d ↑%d bytes)",
