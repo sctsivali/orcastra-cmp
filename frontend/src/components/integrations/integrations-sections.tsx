@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Building2, KeyRound, Monitor } from "lucide-react";
+import { AlertTriangle, Building2, FileKey2, KeyRound, Monitor } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,6 +13,7 @@ import {
 import { IntegrationsSettings } from "@/components/integrations-settings";
 import { SyncedOrganizationsPanel } from "@/components/integrations/synced-organizations-panel";
 import { DesktopControlSettings } from "@/components/desktop-control-settings";
+import { CredentialSourcesPanel } from "@/components/integrations/credential-sources/credential-sources-panel";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useSettingsSection } from "@/hooks/use-settings-section";
 import { api } from "@/lib/api";
@@ -33,12 +34,18 @@ import {
 // Synced Organizations exists only where organizations arrive from a marketplace federation; an
 // edition without one leaves the section, its read and its warning out.
 const SHOWS_SYNCED = editionShows("integrations.synced-organizations");
-const SECTIONS: readonly IntegrationsSection[] = SHOWS_SYNCED
+const EDITION_SECTIONS: readonly IntegrationsSection[] = SHOWS_SYNCED
   ? INTEGRATIONS_SECTIONS
   : INTEGRATIONS_SECTIONS.filter((id) => id !== "organizations");
+// App Credentials is an administrator's allow-list; the server refuses it to anyone else, so the
+// section, its read and its deep link are left out for them rather than shown as a 403.
+const ADMIN_ONLY_SECTIONS: readonly IntegrationsSection[] = ["app-credentials"];
 
 function IntegrationsSectionsContent() {
   const { isAdmin } = usePermissions();
+  const SECTIONS = isAdmin
+    ? EDITION_SECTIONS
+    : EDITION_SECTIONS.filter((id) => !ADMIN_ONLY_SECTIONS.includes(id));
   const { section, select, hrefFor } = useSettingsSection(SECTIONS, "keys");
   const visited = useVisitedSections(section);
   const navRef = useRef<HTMLElement>(null);
@@ -88,6 +95,7 @@ function IntegrationsSectionsContent() {
         : undefined,
     },
     { id: "desktop-control", label: "Desktop Control", icon: Monitor },
+    { id: "app-credentials", label: "App Credentials", icon: FileKey2 },
   ];
   const items = allItems.filter((item) => SECTIONS.includes(item.id));
 
@@ -153,6 +161,18 @@ function IntegrationsSectionsContent() {
               shared with every organization on the cluster. It is not a property of a key. */}
           <DesktopControlSettings />
         </SectionPanel>
+        {isAdmin && (
+          <SectionPanel
+            id="app-credentials"
+            label="App Credentials"
+            active={section === "app-credentials"}
+            visited={visited.has("app-credentials")}
+          >
+            {/* The guest files a key with instance.credentials may read, and which keys from
+                each. Integrations name a source; they never send a path. */}
+            <CredentialSourcesPanel />
+          </SectionPanel>
+        )}
       </div>
     </RevealIntegrationsSectionContext.Provider>
   );
