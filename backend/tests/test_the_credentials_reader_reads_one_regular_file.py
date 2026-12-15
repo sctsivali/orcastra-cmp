@@ -63,6 +63,8 @@ class _Node:
 
     def get(self, **kwargs: Any) -> _Response:
         self.cluster.calls.append(("instance", self.name, kwargs.get("timeout")))
+        if self.cluster.instance_error is not None:
+            raise self.cluster.instance_error
         if self.name not in self.cluster.instances:
             raise NotFound(_Response(404, error="Instance not found"))
         code, status = self.cluster.instances[self.name]
@@ -99,6 +101,7 @@ class _Cluster:
     def __init__(self) -> None:
         self.instances = {"web-1": (103, "Running"), "off-1": (102, "Stopped")}
         self.file: Any = _Response(headers={"X-LXD-type": "file"}, payload=SECRET)
+        self.instance_error: Optional[Exception] = None
         self.pin = "ab" * 32
         self.reachable = True
         self.calls: List[Any] = []
@@ -349,3 +352,34 @@ async def test_a_refused_connection_is_still_the_cluster_not_the_guest(cluster: 
         await read()
     assert refused.value.detail["code"] == "cluster_unreachable"
     assert cooldown.seconds_left("lab-1", "tenant-a", "web-1") == 0
+
+
+async def test_a_daemon_slow_to_describe_the_instance_is_the_cluster_not_the_guest(cluster: _Cluster) -> None:
+    # The instance lookup comes before the guest is asked anything, so its timeout is the
+    # cluster's: no rest for an instance the guest never had a chance to answer for.
+    import requests
+    from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+    timeout = ReadTimeoutError(None, "/1.0/instances/web-1", "Read timed out. (read timeout=10)")
+    cluster.instance_error = requests.exceptions.ConnectionError(MaxRetryError(None, "/1.0/instances/web-1", timeout))
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert (refused.value.status_code, refused.value.detail["code"]) == (503, "cluster_unreachable")
+    assert cooldown.seconds_left("lab-1", "tenant-a", "web-1") == 0
+
+
+async def test_a_device_error_from_the_daemon_itself_is_not_read_as_a_special_file(cluster: _Cluster) -> None:
+    # The agent's socket refusal is a 500; the same words in any other answer (a host storage
+    # device gone missing) are the cluster's fault, not the source's path.
+    cluster.file = LXDAPIException(_Response(502, error="open /dev/zvol/default/x: no such device or address"))
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert refused.value.detail["code"] == "guest_read_failed"
+
+
+async def test_a_special_file_refusal_is_logged_by_status(cluster: _Cluster, caplog: pytest.LogCaptureFixture) -> None:
+    cluster.file = LXDAPIException(_Response(403, error="Forbidden"))
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(reader.FileUnreadable):
+            await read()
+    assert "status 403" in caplog.text and "/opt" not in caplog.text

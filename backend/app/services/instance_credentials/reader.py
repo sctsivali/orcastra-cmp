@@ -139,17 +139,25 @@ def _read_blocking(cluster_id: str, project: str, instance: str, path: str) -> G
             return GuestFile(AGENT_UNAVAILABLE)
         # A FIFO, socket or device, refused before it is opened, so asking again cannot change it:
         # the source's path to fix.
-        if _special_file_refusal(getattr(exc.response, "status_code", None), message):
+        status = getattr(exc.response, "status_code", None)
+        if _special_file_refusal(status, message):
+            logger.info("Instance credentials source on %s/%s is a special file: status %s", cluster_id, instance, status)
             raise FileUnreadable("not_a_file") from None
         # Reported by status only: LXD's message may quote the path and the guest's error text.
         logger.warning(
             "Instance credentials read refused by %s for %s: status %s",
-            cluster_id, instance, getattr(exc.response, "status_code", None),
+            cluster_id, instance, status,
         )
         raise refusal(
             "guest_read_failed", 502,
             "The cluster could not read the credentials file. Check the source's path, or try again.",
         ) from None
+    except Exception as exc:  # noqa: BLE001 - re-raised unless it is the guest's silence
+        # Only here and in the body read is a timeout the guest's: the instance lookup above
+        # answered, so the cluster is up and the guest is the one not sending.
+        if _read_timed_out(exc):
+            raise GuestTooSlow() from None
+        raise
 
     headers = response.headers or {}
     # A missing type is refused, not assumed: the rule is "a regular file only", and a daemon that
@@ -158,7 +166,15 @@ def _read_blocking(cluster_id: str, project: str, instance: str, path: str) -> G
     if kind != "file":
         response.close()
         raise FileUnreadable("symlink" if kind == "symlink" else "not_a_file")
-    return GuestFile(PRESENT, _read_capped(response, MAX_FILE_BYTES, time.monotonic() + _READ_DEADLINE))
+    try:
+        body = _read_capped(response, MAX_FILE_BYTES, time.monotonic() + _READ_DEADLINE)
+    except (GuestTooSlow, FileUnreadable):
+        raise
+    except Exception as exc:  # noqa: BLE001 - re-raised unless it is the guest's silence
+        if _read_timed_out(exc):
+            raise GuestTooSlow() from None
+        raise
+    return GuestFile(PRESENT, body)
 
 
 def _read_capped(response, limit: int, deadline: float) -> bytes:
@@ -223,8 +239,6 @@ async def read_guest_file(cluster_id: str, project: str, instance: str, path: st
             "Instance credentials read failed on %s/%s: %s (status %s)",
             cluster_id, instance, type(exc).__name__, status,
         )
-        if _read_timed_out(exc):
-            raise _timed_out(key) from None
         raise _unreachable(cluster_id) from None
 
 
@@ -241,15 +255,16 @@ def _special_file_refusal(status: Optional[int], message: str) -> bool:
         return True
     if status == 403 and message.strip() == "forbidden":
         return True
-    return "no such device or address" in message
+    return status == 500 and "no such device or address" in message
 
 
 def _read_timed_out(exc: BaseException) -> bool:
     """Whether the cluster accepted the request but the guest never answered it.
 
-    requests reports a read timeout as ReadTimeout, or, when urllib3 wrapped it in MaxRetryError,
-    as a ConnectionError: both mean the instance was found a moment earlier and the guest is the
-    one not answering. A refused or reset connection is the cluster's, not the guest's.
+    Asked only of the guest file request and its body. requests reports a read timeout as
+    ReadTimeout, or, when urllib3 wrapped it in MaxRetryError, as a ConnectionError carrying it
+    in its args: either way the instance was found a moment earlier and the guest is the one not
+    answering. A refused or reset connection is the cluster's, not the guest's.
     """
     seen: set = set()
     pending = [exc]
@@ -260,6 +275,7 @@ def _read_timed_out(exc: BaseException) -> bool:
         seen.add(id(current))
         if "timeout" in type(current).__name__.lower():
             return True
-        pending.extend([getattr(current, "reason", None), current.__cause__, current.__context__])
-        pending.extend(arg for arg in getattr(current, "args", ()) if isinstance(arg, BaseException))
+        # urllib3 keeps the cause in `reason`; FileUnreadable's `reason` is a word, not an error.
+        linked = [getattr(current, "reason", None), current.__cause__, *getattr(current, "args", ())]
+        pending.extend(link for link in linked if isinstance(link, BaseException))
     return False
