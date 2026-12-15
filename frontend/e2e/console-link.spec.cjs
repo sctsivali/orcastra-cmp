@@ -118,7 +118,8 @@ test("a malformed fragment is not sent anywhere", async ({ page }) => {
   const state = await openLink(page, { hash: "#<script>alert(1)</script>" });
   await expect(page.getByText(/opens from a console link/)).toBeVisible();
   expect(state.redeems).toHaveLength(0);
-  expect(new URL(page.url()).hash).toBe("");
+  // The router write that clears it can land just after the sentence renders.
+  await expect.poll(() => new URL(page.url()).hash).toBe("");
 });
 
 test("no answer to the redeem offers Try Again, which uses the same link", async ({ page }) => {
