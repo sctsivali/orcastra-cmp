@@ -44,6 +44,9 @@ _BREAKER_OPEN_SECONDS = 5.0
 # the row then says "upstream_closed".
 END_MARK_PREFIX = "orcastra:sessions:ended:"
 END_MARK_SECONDS = 120
+# The sockets a console session holds open, as leases (a sorted set: socket id -> lease end) so a
+# worker that dies leaves its sockets to expire rather than to count forever.
+LINK_SOCKETS_PREFIX = "orcastra:sessions:link_sockets:"
 _CONNECT_TIMEOUT = 1.0
 _SOCKET_TIMEOUT = 1.0
 
@@ -169,6 +172,42 @@ class SessionRegistry:
     async def forget_ended(self, session_id: str) -> None:
         """Withdraw a mark_ended whose session turned out not to end (the kill was refused)."""
         await self.take_ended(session_id)
+
+    async def hold_link_socket(self, digest: str, socket_id: str, *, cap: int, lease_seconds: float) -> bool:
+        """Count ``socket_id`` against console session ``digest``; False when that would pass ``cap``.
+
+        Added, then counted, then withdrawn when over: two sockets racing for the last place may
+        both be refused, never both admitted. While the store cannot answer every socket is
+        admitted: the cap is load control, and the link's own checks still run.
+        """
+        if not digest or not self._usable():
+            return True
+        key = f"{LINK_SOCKETS_PREFIX}{digest}"
+        now = time.time()
+        try:
+            pipe = self._client.pipeline(transaction=True)
+            pipe.zremrangebyscore(key, "-inf", now)
+            pipe.zadd(key, {socket_id: now + lease_seconds})
+            pipe.expire(key, int(lease_seconds) + 1)
+            pipe.zcard(key)
+            held = (await pipe.execute())[-1]
+            if int(held) > cap:
+                await self._client.zrem(key, socket_id)
+                return False
+            self._recovered()
+            return True
+        except Exception as exc:
+            self._trip(exc)
+            return True
+
+    async def release_link_socket(self, digest: str, socket_id: str) -> None:
+        if not digest or not self._usable():
+            return
+        try:
+            await self._client.zrem(f"{LINK_SOCKETS_PREFIX}{digest}", socket_id)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
 
     async def take_ended(self, session_id: str) -> Optional[str]:
         """The reason mark_ended left for ``session_id``, once; None when there is none."""

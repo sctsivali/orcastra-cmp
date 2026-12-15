@@ -29,13 +29,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/console-launch", tags=["Console links"])
 
 
-async def _relay(websocket: WebSocket, principal: KeyConsolePrincipal, label: str, proxy: Any) -> None:
+async def _relay(
+    websocket: WebSocket, principal: KeyConsolePrincipal, admission: key_console_socket.KeyAdmission, label: str, proxy: Any,
+) -> None:
     """Run the proxy while the key is re-checked every minute; either ending ends the other."""
-    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
+    reauthorize = asyncio.create_task(
+        key_console_socket.reauthorize_while_open(websocket, principal, label=label, socket_id=admission.socket_id),
+    )
     try:
         await proxy.run()
     finally:
         reauthorize.cancel()
+        await key_console_socket.release(principal, admission)
 
 
 @router.websocket("/ws/terminal")
@@ -79,7 +84,7 @@ async def console_link_terminal(
         target_org_slug=admission.target_org_slug,
         key_actor=admission.key_actor,
     )
-    await _relay(websocket, principal, label, proxy)
+    await _relay(websocket, principal, admission, label, proxy)
 
 
 @router.websocket("/ws/console")
@@ -121,5 +126,5 @@ async def console_link_console(
         share_operation=get_settings().console_shared_spice_operation,
         watch_power=wait_for_power_down,
     )
-    await _relay(websocket, principal, label, proxy)
+    await _relay(websocket, principal, admission, label, proxy)
     logger.info("Console WebSocket closed: %s@%s", instance_name, host)

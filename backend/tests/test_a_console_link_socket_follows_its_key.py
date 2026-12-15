@@ -242,3 +242,63 @@ def test_the_session_record_names_the_key_and_its_customer_and_no_person(world: 
         "subject_external_id": "whmcs-client-42", "subject_email": "customer@example.test",
     }
     assert _actor_columns("u-1", "op@example.test", None) == {"user_id": "u-1", "user_email": "op@example.test"}
+
+
+# ── how many sockets one link holds, and what re-checking them costs ───────────────────────────────
+
+@pytest.fixture()
+def registry() -> Any:
+    from tests.session_fakes import install_fake_registry, reset_session_singletons
+
+    reset_session_singletons()
+    yield install_fake_registry()
+    reset_session_singletons()
+
+
+def test_a_link_holds_one_display_and_its_replacement_at_most(world: World, registry: Any) -> None:
+    # One tab per link: a display is four channels, and a reconnect may overlap the display it
+    # replaces. Past that a link is being used to open sockets, not to show a console.
+    principal = _principal(world)
+    held = []
+    for _ in range(key_console_socket.MAX_SOCKETS_PER_LINK):
+        admission = asyncio.run(key_console_socket.admit(Socket({}, CONTAINER), principal, label="terminal"))
+        assert admission is not None
+        held.append(admission)
+    refused = Socket({}, CONTAINER)
+    assert asyncio.run(key_console_socket.admit(refused, principal, label="terminal")) is None
+    assert refused.closed == [(ws_close.POLICY, "too_many_sockets")]
+
+    asyncio.run(key_console_socket.release(principal, held[0]))
+    assert asyncio.run(key_console_socket.admit(Socket({}, CONTAINER), principal, label="terminal")) is not None
+
+
+def test_a_socket_a_lost_worker_held_stops_counting(world: World, registry: Any, monkeypatch) -> None:
+    principal = _principal(world)
+    monkeypatch.setattr(key_console_socket, "SOCKET_LEASE_SECONDS", 0.01)
+    for _ in range(key_console_socket.MAX_SOCKETS_PER_LINK):
+        assert asyncio.run(key_console_socket.admit(Socket({}, CONTAINER), principal, label="terminal")) is not None
+    time.sleep(0.02)
+    assert asyncio.run(key_console_socket.admit(Socket({}, CONTAINER), principal, label="terminal")) is not None
+
+
+def test_the_sockets_of_one_link_share_one_instance_read(world: World, monkeypatch) -> None:
+    principal = _principal(world, instance=VM, kind="console")
+    reads = []
+    facts = key_console_socket.key_console_instance.instance_facts
+
+    async def counted(*args: Any) -> Any:
+        reads.append(args)
+        await asyncio.sleep(0.01)
+        return await facts(*args)
+
+    monkeypatch.setattr(key_console_socket.key_console_instance, "instance_facts", counted)
+
+    async def one_display() -> None:
+        ending = replace(principal, expires_at=time.time() + 0.3)
+        await asyncio.gather(*(
+            key_console_socket.reauthorize_while_open(Socket({}, VM, accepted=True), ending, label="vga", interval=0.2)
+            for _ in range(4)
+        ))
+
+    asyncio.run(asyncio.wait_for(one_display(), 5))
+    assert len(reads) == 1

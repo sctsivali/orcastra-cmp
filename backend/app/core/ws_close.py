@@ -13,7 +13,8 @@ scripts/checks/check-ws-close-contract.mjs keeps the two equal).
 - 4403 FORBIDDEN: forbidden at connect, access_revoked:<detail> while open. Final.
 - 4428 BREAK_GLASS: break_glass_required at connect, break_glass_expired while open. Final.
 - 4423 FENCED is final until the move finishes; after 1011 SERVER a reconnect may work; 1008
-  POLICY is a request no page sends.
+  POLICY is a request no page sends (unknown_console_type), or a console link already open in
+  another window (too_many_sockets).
 
 Break-glass is 4428 because the relay ends a display another viewer took over with 4409. The
 relay's own endings (services/interactive_relay.py) keep their sentences as reasons; the page
@@ -48,7 +49,7 @@ REASONS: dict[int, tuple[str, ...]] = {
     BREAK_GLASS: ("break_glass_required", "break_glass_expired"),
     FENCED: ("migration_fenced",),
     SERVER: ("reauthorize_failed", "upstream_unavailable", "session_failed"),
-    POLICY: ("unknown_console_type",),
+    POLICY: ("unknown_console_type", "too_many_sockets"),
 }
 
 MAX_REASON_BYTES = 64

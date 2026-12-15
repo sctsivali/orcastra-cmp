@@ -39,7 +39,7 @@ export const WS_CLOSE_REASONS: Readonly<Record<number, readonly string[]>> = {
   4428: ["break_glass_required", "break_glass_expired"],
   4423: ["migration_fenced"],
   1011: ["reauthorize_failed", "upstream_unavailable", "session_failed"],
-  1008: ["unknown_console_type"],
+  1008: ["unknown_console_type", "too_many_sockets"],
 };
 
 export type CloseKind =
@@ -74,6 +74,7 @@ export const SOCKET_MESSAGES = {
   breakGlassExpired: "Your break-glass access ended, so the session was closed.",
   fenced: "Migration Center is moving this instance. Try again when the move finishes.",
   unknownConsoleType: "This console type is not supported.",
+  tooManySockets: "This console is already open in another window. Close it there, then reload this page.",
   reauthorizeFailed: "Your access to this instance could not be checked.",
   gaveUp: "Could not reconnect. Select Reconnect to try again.",
   idpUnavailable: "The sign-in service did not answer. Retrying.",
@@ -128,6 +129,7 @@ export function messageFor(kind: CloseKind, detail = ""): string {
     case "forbidden":
       if (detail.startsWith("access_revoked")) return SOCKET_MESSAGES.accessRevoked;
       if (detail === "unknown_console_type") return SOCKET_MESSAGES.unknownConsoleType;
+      if (detail === "too_many_sockets") return SOCKET_MESSAGES.tooManySockets;
       return sentence || SOCKET_MESSAGES.forbidden;
     case "break_glass":
       return detail === "break_glass_expired" ? SOCKET_MESSAGES.breakGlassExpired : SOCKET_MESSAGES.breakGlassRequired;
