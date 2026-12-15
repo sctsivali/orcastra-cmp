@@ -1148,6 +1148,12 @@ Ensure your client certificates are properly configured.
     from app.routers.console_launch import router as console_launch_router
     app.include_router(integrations_console_router, prefix=settings.api_prefix)
     app.include_router(console_launch_router, prefix=settings.api_prefix)
+    # App credentials: a key reads allow-listed files (integrations_instance_credentials); an
+    # Administrator keeps the allow-list (credential_sources).
+    from app.routers.integrations_instance_credentials import router as instance_credentials_router
+    from app.routers.credential_sources import router as credential_sources_router
+    app.include_router(instance_credentials_router, prefix=settings.api_prefix)
+    app.include_router(credential_sources_router, prefix=settings.api_prefix)
 
     if settings.extensions_enabled:
         # important: the external router is included first. Both routers sit on the /extensions

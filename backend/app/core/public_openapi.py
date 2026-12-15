@@ -137,11 +137,14 @@ def _api_key_routers() -> List[Tuple[str, Any]]:
     is flat with its prefix applied on every supported version. Same list as the capability
     ratchet uses.
     """
-    from app.routers import extensions_external, image_uploads, integrations, integrations_console, iso_uploads
+    from app.routers import (
+        extensions_external, image_uploads, integrations, integrations_console, integrations_instance_credentials, iso_uploads,
+    )
 
     routers: List[Tuple[str, Any]] = [
         ("integrations.py", integrations.external_router),
         ("integrations_console.py", integrations_console.router),
+        ("integrations_instance_credentials.py", integrations_instance_credentials.router),
         ("image_uploads.py", image_uploads.router),
         ("iso_uploads.py", iso_uploads.router),
     ]

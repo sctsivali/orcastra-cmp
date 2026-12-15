@@ -49,6 +49,8 @@ PINNED_OPERATION_IDS = {
     "get_integrations_clusters_failover",
     "get_integrations_external_policies",
     "get_integrations_image_uploads_by_session_id",
+    # The credential sources such a key may read (instance.credentials)
+    "get_integrations_instance_credentials_sources",
     "get_integrations_instances",
     "get_integrations_instances_by_name",
     "get_integrations_iso_uploads_by_session_id",
@@ -63,6 +65,8 @@ PINNED_OPERATION_IDS = {
     # A customer's one-time console or terminal link (console.open)
     "post_integrations_console_tickets",
     "post_integrations_external_sync_policies",
+    # An app's generated credentials from an allow-listed guest file (instance.credentials)
+    "post_integrations_instance_credentials",
     "post_integrations_image_uploads",
     "post_integrations_image_uploads_by_session_id_finalize",
     "post_integrations_iso_uploads",
@@ -214,6 +218,10 @@ def test_a_capability_gated_operation_says_which_capability(document) -> None:
         o for o in operations.values() if o["operationId"] == "post_integrations_console_tickets"
     )
     assert console.get("x-orcastra-capabilities") == ["console.open"]
+
+    for operation_id in ("post_integrations_instance_credentials", "get_integrations_instance_credentials_sources"):
+        credentials = next(o for o in operations.values() if o["operationId"] == operation_id)
+        assert credentials.get("x-orcastra-capabilities") == ["instance.credentials"]
 
 
 def test_the_mcp_endpoint_is_described_rather_than_invented(document) -> None:

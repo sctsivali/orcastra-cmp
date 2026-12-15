@@ -126,6 +126,7 @@ ACTION_CATEGORIES = {
     # Console links (routers/integrations_console.py, routers/console_launch.py): a key minting a
     # link for its customer, the customer's browser opening it, and each socket it then opens.
     "integration.instance.console_ticket": EventCategory.ADMIN,
+    "integration.instance.credentials_read": EventCategory.ADMIN,
     "integration.instance.console_launch": EventCategory.ADMIN,
     "integration.instance.console_open": EventCategory.ADMIN,
     # A key setting the snapshot-schedule config keys. The write is not refused, so this record
@@ -284,6 +285,10 @@ ACTION_CATEGORIES = {
     "organization.branding.provider.set": EventCategory.SETTINGS,
     "deployment.branding.update": EventCategory.SETTINGS,
     "deployment.branding.reset": EventCategory.SETTINGS,
+    "deployment.credential_source.create": EventCategory.SETTINGS,
+    "deployment.credential_source.update": EventCategory.SETTINGS,
+    "deployment.credential_source.delete": EventCategory.SETTINGS,
+    "deployment.credential_source.test": EventCategory.SETTINGS,
     # An Administrator reading the public release manifest now (routers/release_status.py)
     "system.release_check.run": EventCategory.ADMIN,
     # An Administrator reading Ubuntu's kernel CVE records now (routers/security_advisories.py)
@@ -358,6 +363,8 @@ HIGH_SEVERITY_ACTIONS = {
     # Each hands a session inside the guest to whoever holds the link.
     "integration.instance.console_ticket",
     "integration.instance.console_open",
+    # Hands an app's secrets to the key holder.
+    "integration.instance.credentials_read",
     "integration.api_key.create",
     "integration.api_key.capabilities.update",
     "integration.api_key.revoke",
@@ -389,6 +396,10 @@ HIGH_SEVERITY_ACTIONS = {
     # The sign-in page and every account without branding of its own show it.
     "deployment.branding.update",
     "deployment.branding.reset",
+    # Decides which guest files and keys integration keys may read secrets from.
+    "deployment.credential_source.create",
+    "deployment.credential_source.update",
+    "deployment.credential_source.delete",
     # Both end a buyer's access to a project they paid for.
     "tenant.access.revoke",
     "tenant.access.expire",

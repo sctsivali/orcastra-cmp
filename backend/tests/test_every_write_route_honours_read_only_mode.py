@@ -19,6 +19,8 @@ OPEN_IN_READ_ONLY: dict[tuple[str, str], str] = {
     ("guest_credentials.py", "overview"): "reads the guest's accounts",
     ("guest_credentials.py", "ssh_server"): "reads sshd state",
     ("guest_credentials.py", "list_keys"): "reads authorized keys",
+    ("integrations_instance_credentials.py", "read_instance_credentials"): "reads an allow-listed guest file",
+    ("credential_sources.py", "test_credential_source"): "reads an allow-listed guest file, reports key names",
     ("instance_file_transfer.py", "create_download"): "a download ticket, a read",
     ("instance_files.py", "list_directory"): "read",
     ("instance_files.py", "stat_path"): "read",

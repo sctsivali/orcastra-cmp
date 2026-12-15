@@ -41,12 +41,12 @@ MAX_ENUM_OPTIONS = 64
 # Every capability may be requested; the operator decides on the consent screen and the
 # request-time gates enforce it.
 #
-# important: the six in GUEST_ACCESS_CAPABILITIES carry an extra install-time condition in
-# `services/extension_scope.py`. `desktop.*` has three more request-time checks (every
+# important: every capability in GUEST_ACCESS_CAPABILITIES carries an extra install-time
+# condition in `services/extension_scope.py`. `desktop.*` has three more request-time checks (every
 # organization on the cluster consenting, a live break-glass grant, a per-instance budget that
-# fails closed), but `instance.exec`, `instance.files` and `console.open` have only the
-# explicit-capability check and the grant, so without that condition an install checkbox alone
-# would give an add-on root in a guest.
+# fails closed), but `instance.exec`, `instance.files`, `console.open` and `instance.credentials`
+# have only the explicit-capability check and the grant, so without that condition an install
+# checkbox alone would give an add-on root in a guest, or its app secrets.
 EXTENSION_CAPABILITIES: FrozenSet[str] = frozenset(CAPABILITIES)
 
 # Events an add-on may subscribe to.

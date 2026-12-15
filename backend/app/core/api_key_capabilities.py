@@ -37,6 +37,7 @@ CAPABILITIES: Dict[str, str] = {
     "desktop.input": "Move the mouse and type into an instance's graphical session",
     "desktop.clipboard": "Read the clipboard of an instance's graphical session",
     "console.open": "Open a console or terminal on an instance for a customer, through a one-time link",
+    "instance.credentials": "Read an app's generated credentials from an instance, from sources an administrator allow-listed",
 }
 
 # Reaching INSIDE a guest, rather than managing it from outside.
@@ -58,6 +59,10 @@ GUEST_ACCESS_CAPABILITIES = frozenset({
     # A console or terminal link hands an interactive session inside the guest to whoever opens
     # it: the shell runs as root on a container, and a VM console types into its login prompt.
     "console.open",
+    # Narrower than `instance.files`: only the files and keys an administrator allow-listed
+    # (services/instance_credentials), never a path the caller names. Still a secret read from
+    # inside the guest, so it is never inherited and never seeded.
+    "instance.credentials",
 })
 
 # What each application type gets when the caller does not name capabilities itself. These are
@@ -99,6 +104,7 @@ ELEVATED_REASONS: Dict[str, str] = {
     "desktop.input": "Acts as the logged-in desktop user",
     "desktop.clipboard": "Reads whatever the user last copied",
     "console.open": "Opens a console or shell inside the guest",
+    "instance.credentials": "Reads app secrets from inside the guest",
 }
 
 

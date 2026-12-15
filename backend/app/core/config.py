@@ -611,6 +611,20 @@ class Settings(BaseSettings):
         alias="INTEGRATION_CONSOLE_SESSION_MAX_MINUTES",
         description="Longest a console or terminal opened from an integration link stays open. A request may ask for less, never more."
     )
+    integration_credentials_reads_per_key_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=600,
+        alias="INTEGRATION_CREDENTIALS_READS_PER_KEY_PER_MINUTE",
+        description="Reads of app credentials (POST /integrations/instance-credentials) one integration key may make per minute, across all instances."
+    )
+    integration_credentials_reads_per_instance_per_minute: int = Field(
+        default=12,
+        ge=1,
+        le=120,
+        alias="INTEGRATION_CREDENTIALS_READS_PER_INSTANCE_PER_MINUTE",
+        description="Reads of app credentials one integration key may make per minute for one instance. Enough to poll every five seconds."
+    )
     extension_credential_max_grace_seconds: int = Field(
         default=86400,
         alias="EXTENSION_CREDENTIAL_MAX_GRACE_SECONDS",
