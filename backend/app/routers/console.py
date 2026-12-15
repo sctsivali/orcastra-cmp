@@ -598,6 +598,7 @@ async def query_session_audit_logs(
                 "integration": (
                     {
                         "api_key_id": log.api_key_id,
+                        "app_name": log.api_key_name,
                         "subject_external_id": log.subject_external_id,
                         "subject_email": log.subject_email,
                     }

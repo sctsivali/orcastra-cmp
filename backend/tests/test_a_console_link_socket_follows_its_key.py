@@ -227,7 +227,7 @@ def test_the_session_record_names_the_key_and_its_customer_and_no_person(world: 
     principal = _principal(world)
     columns = _actor_columns("ignored", "ignored@example.test", key_console_socket.key_actor(principal))
     assert columns == {
-        "user_id": None, "user_email": None, "api_key_id": "oak_console",
+        "user_id": None, "user_email": None, "api_key_id": "oak_console", "api_key_name": "qa-whmcs",
         "subject_external_id": "whmcs-client-42", "subject_email": "customer@example.test",
     }
     assert _actor_columns("u-1", "op@example.test", None) == {"user_id": "u-1", "user_email": "op@example.test"}

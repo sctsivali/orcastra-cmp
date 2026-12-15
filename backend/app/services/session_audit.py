@@ -57,6 +57,8 @@ def _actor_columns(user_id: str, user_email: str, key_actor: Optional[KeyActor])
         "user_id": None,
         "user_email": None,
         "api_key_id": key_actor.api_key_id,
+        # The name it had then, so the record reads the same after a rename or a delete.
+        "api_key_name": (key_actor.app_name or "")[:100] or None,
         "subject_external_id": key_actor.subject_external_id,
         "subject_email": key_actor.subject_email,
     }

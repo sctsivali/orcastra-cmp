@@ -106,6 +106,9 @@ export function SessionDetailDialog({
               <DetailField label="Customer" value={record.integration.subject_email ?? undefined} />
               <DetailField label="Customer ID" value={record.integration.subject_external_id ?? undefined} />
               <DetailField label="Integration Key" value={record.integration.app_name || record.integration.api_key_id} />
+              {record.integration.app_name && (
+                <DetailField label="Key ID" value={record.integration.api_key_id} mono copyable />
+              )}
             </DetailGrid>
           </DetailSection>
         ) : (record.user_email || record.user_role || record.is_break_glass) && (

@@ -644,6 +644,7 @@ class SessionAuditLog(Base):
     # the actor, and the subject is who the integration said the link was for, unverified. Empty
     # for a person's session.
     api_key_id = Column(String(255), nullable=True, index=True)
+    api_key_name = Column(String(100), nullable=True)
     subject_external_id = Column(String(200), nullable=True)
     subject_email = Column(String(320), nullable=True)
 
