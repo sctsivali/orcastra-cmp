@@ -52,9 +52,11 @@ def key_actor(principal: KeyConsolePrincipal, subject: ConsoleSubject) -> KeyAct
 
 
 class _Refused(Exception):
-    def __init__(self, code: int, reason: str) -> None:
+    """`reason` closes a socket that asks to open; an open one closes with access_revoked:`revoked`."""
+
+    def __init__(self, code: int, reason: str, *, revoked: str = "access_ended") -> None:
         super().__init__(reason)
-        self.code, self.reason = code, reason
+        self.code, self.reason, self.revoked = code, reason, revoked
 
 
 async def _check(principal: KeyConsolePrincipal) -> console_launch.KeyConsoleGrant:
@@ -95,11 +97,11 @@ async def _same_instance(principal: KeyConsolePrincipal, grant: console_launch.K
         if exc.status_code >= 500:
             raise _Refused(ws_close.SERVER, "upstream_unavailable") from None
         await console_launch.end_session(principal.session_digest)
-        raise _Refused(ws_close.FORBIDDEN, "forbidden") from None
+        raise _Refused(ws_close.FORBIDDEN, "forbidden", revoked="instance_replaced") from None
     if facts.uuid is not None and facts.uuid != grant.instance_uuid:
         logger.warning("Console link for %s names an instance that was replaced", principal.label)
         await console_launch.end_session(principal.session_digest)
-        raise _Refused(ws_close.FORBIDDEN, "forbidden")
+        raise _Refused(ws_close.FORBIDDEN, "forbidden", revoked="instance_replaced")
 
 
 async def admit(websocket: WebSocket, principal: KeyConsolePrincipal, *, label: str) -> Optional[KeyAdmission]:
@@ -146,11 +148,13 @@ async def reauthorize_while_open(
     label: str,
     interval: float = REAUTHORIZE_SECONDS,
 ) -> None:
-    """Re-check the key every `interval`, and close the socket when the session's lifetime ends.
+    """Re-check the key and the instance every `interval`, and close the socket when the session's
+    lifetime ends.
 
-    A refusal closes with 4403 access_revoked:access_ended, the end of the session with 4401
-    session_ended. A Vault or Redis outage does not close it; five failed checks in a row close it
-    with 1011, as for a person's socket.
+    A refusal closes with 4403 access_revoked:access_ended, an instance deleted or replaced under
+    the same name with 4403 access_revoked:instance_replaced, the end of the session with 4401
+    session_ended. A Vault, Redis or cluster outage does not close it; five failed checks in a row
+    close it with 1011, as for a person's socket.
     """
     errors = 0
     while True:
@@ -162,7 +166,7 @@ async def reauthorize_while_open(
             await _close(websocket, ws_close.AUTH, "session_ended")
             return
         try:
-            await _check(principal)
+            await _same_instance(principal, await _check(principal))
             errors = 0
         except _Refused as refusal:
             if refusal.code == ws_close.SERVER:
@@ -172,8 +176,8 @@ async def reauthorize_while_open(
                 await _close(websocket, ws_close.AUTH, "session_ended")
                 return
             else:
-                logger.warning("Closing %s: %s may no longer open it", label, principal.label)
-                await _close(websocket, ws_close.FORBIDDEN, "access_revoked:access_ended")
+                logger.warning("Closing %s: %s may no longer open it (%s)", label, principal.label, refusal.revoked)
+                await _close(websocket, ws_close.FORBIDDEN, f"access_revoked:{refusal.revoked}")
                 return
         except asyncio.CancelledError:
             raise

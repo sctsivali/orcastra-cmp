@@ -35,7 +35,7 @@ export const WS_CLOSE = {
 /** Every reason token the backend closes with, by code (the relay's own endings carry sentences). */
 export const WS_CLOSE_REASONS: Readonly<Record<number, readonly string[]>> = {
   4401: ["auth_required", "ticket_invalid", "session_ended", "token_refused"],
-  4403: ["forbidden", "access_revoked:account_ended", "access_revoked:role_changed", "access_revoked:access_ended"],
+  4403: ["forbidden", "access_revoked:account_ended", "access_revoked:role_changed", "access_revoked:access_ended", "access_revoked:instance_replaced"],
   4428: ["break_glass_required", "break_glass_expired"],
   4423: ["migration_fenced"],
   1011: ["reauthorize_failed", "upstream_unavailable", "session_failed"],

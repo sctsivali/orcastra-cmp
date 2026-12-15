@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
+from fastapi import HTTPException
 from starlette.websockets import WebSocketState
 
 from app.core import console_launch, org_scope, ws_close
@@ -194,6 +195,39 @@ def test_an_open_socket_outlasts_a_short_outage_and_closes_after_five(world: Wor
     world.change(vault_down=True)
     socket = Socket({}, CONTAINER, accepted=True)
     _watch(principal, socket)
+    assert socket.closed == [(ws_close.SERVER, "reauthorize_failed")]
+
+
+def test_an_open_socket_closes_when_its_instance_is_replaced(world: World) -> None:
+    # Deleted and recreated under the same name: a stranger's machine now, not the customer's.
+    principal = _principal(world)
+    world.uuids[(PROJECT, CONTAINER)] = "uuid-someone-else"
+    socket = Socket({}, CONTAINER, accepted=True)
+    _watch(principal, socket)
+    assert socket.closed == [(ws_close.FORBIDDEN, "access_revoked:instance_replaced")]
+    assert ws_close.server_close_reason(socket) == "access_revoked:instance_replaced"
+
+
+def test_an_open_socket_closes_when_its_instance_is_gone(world: World) -> None:
+    principal = _principal(world)
+    world.instances.pop((PROJECT, CONTAINER))
+    socket = Socket({}, CONTAINER, accepted=True)
+    _watch(principal, socket)
+    assert socket.closed == [(ws_close.FORBIDDEN, "access_revoked:instance_replaced")]
+
+
+def test_a_cluster_that_cannot_say_which_instance_does_not_close_at_once(world: World, monkeypatch) -> None:
+    principal = _principal(world)
+    calls = []
+
+    async def unreachable(*_: Any) -> Any:
+        calls.append(1)
+        raise HTTPException(status_code=503, detail="cluster unreachable")
+
+    monkeypatch.setattr(key_console_socket.key_console_instance, "instance_facts", unreachable)
+    socket = Socket({}, CONTAINER, accepted=True)
+    _watch(principal, socket)
+    assert len(calls) == key_console_socket.MAX_CONSECUTIVE_ERRORS
     assert socket.closed == [(ws_close.SERVER, "reauthorize_failed")]
 
 

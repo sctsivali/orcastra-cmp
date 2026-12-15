@@ -43,6 +43,7 @@ REASONS: dict[int, tuple[str, ...]] = {
         "access_revoked:account_ended",
         "access_revoked:role_changed",
         "access_revoked:access_ended",
+        "access_revoked:instance_replaced",
     ),
     BREAK_GLASS: ("break_glass_required", "break_glass_expired"),
     FENCED: ("migration_fenced",),
