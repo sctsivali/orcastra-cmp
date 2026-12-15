@@ -11,7 +11,7 @@ a person gets, and re-checks the key every minute while open.
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, WebSocket
 
@@ -27,6 +27,15 @@ from app.services.terminal_proxy import TerminalProxy
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/console-launch", tags=["Console links"])
+
+
+async def _relay(websocket: WebSocket, principal: KeyConsolePrincipal, label: str, proxy: Any) -> None:
+    """Run the proxy while the key is re-checked every minute; either ending ends the other."""
+    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
+    try:
+        await proxy.run()
+    finally:
+        reauthorize.cancel()
 
 
 @router.websocket("/ws/terminal")
@@ -70,11 +79,7 @@ async def console_link_terminal(
         target_org_slug=admission.target_org_slug,
         key_actor=admission.key_actor,
     )
-    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
-    try:
-        await proxy.run()
-    finally:
-        reauthorize.cancel()
+    await _relay(websocket, principal, label, proxy)
 
 
 @router.websocket("/ws/console")
@@ -116,9 +121,5 @@ async def console_link_console(
         share_operation=get_settings().console_shared_spice_operation,
         watch_power=wait_for_power_down,
     )
-    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
-    try:
-        await proxy.run()
-    finally:
-        reauthorize.cancel()
+    await _relay(websocket, principal, label, proxy)
     logger.info("Console WebSocket closed: %s@%s", instance_name, host)

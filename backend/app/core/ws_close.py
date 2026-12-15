@@ -64,10 +64,11 @@ def note_server_close(websocket: Any, reason: str) -> None:
     """Remember the token this server is closing ``websocket`` with, for its session's audit row.
 
     A close the server sends ends the relay the same way the browser leaving does, so the proxy
-    could not otherwise tell "access revoked" from "the customer closed the tab".
+    could not otherwise tell "access revoked" from "the customer closed the tab". The first close
+    is the one that ended it; a later attempt on a closed socket does not rename it.
     """
     state = getattr(websocket, "state", None)
-    if state is None:
+    if state is None or getattr(state, "server_close_reason", None):
         return
     try:
         state.server_close_reason = reason_token(reason)

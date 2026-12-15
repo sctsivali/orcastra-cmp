@@ -233,7 +233,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions): Terminal
       : { kind: "terminal", host, project, instance: instanceName };
     let url: string;
     try {
-      url = await ticketedSocketUrl(request, sourceRef.current?.mint, sourceRef.current?.url);
+      url = await ticketedSocketUrl(request, sourceRef.current);
     } catch (error) {
       if (closedByUsRef.current || generation !== generationRef.current) return;
       apply(await recovery.onMintError(error, { liveSocket: liveRef.current }), generation);

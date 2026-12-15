@@ -29,13 +29,9 @@ from app.services.interactive_relay import (
     CLOSE_NORMAL,
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
-    END_CLIENT_CLOSED,
-    END_SETUP_FAILED,
-    END_UPSTREAM_CLOSED,
-    END_UPSTREAM_LOST,
     OutputWindow,
     close_browser,
-    final_end_reason,
+    end_reason,
     plain_text,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
@@ -80,8 +76,6 @@ class TerminalProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
-        # Why the relay ended, when the server did not close the browser's socket itself.
-        self._end_reason: Optional[str] = None
         self._binary = False
         self._window = OutputWindow(enabled=False)
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -184,7 +178,6 @@ class TerminalProxy:
             })
         except Exception:  # noqa: BLE001 - already gone
             pass
-        self._end_reason = reason or END_SETUP_FAILED
         await close_browser(self.browser_ws, code, reason or message)
 
     # ── relay ────────────────────────────────────────────────────────────────────────────────
@@ -204,17 +197,14 @@ class TerminalProxy:
         ended = next(iter(done))
         error = ended.exception() if not ended.cancelled() else None
         if error is None and ended.result() == "browser":
-            self._end_reason = END_CLIENT_CLOSED
             return
         try:
             await self.browser_ws.send_json({"type": "closed"})
         except Exception:  # noqa: BLE001 - already gone
             pass
         if error is None:
-            self._end_reason = END_UPSTREAM_CLOSED
             await close_browser(self.browser_ws, CLOSE_NORMAL, "The shell exited")
         else:
-            self._end_reason = END_UPSTREAM_LOST
             logger.info("Terminal relay for %s ended: %s", self._label, type(error).__name__)
             await close_browser(self.browser_ws, CLOSE_UPSTREAM, "Lost the connection to the shell")
 
@@ -296,7 +286,7 @@ class TerminalProxy:
             except Exception:  # noqa: BLE001 - already closed
                 pass
         if self._session is not None:
-            reason = await final_end_reason(self.browser_ws, self._end_reason, self._session.session_id)
+            reason = await end_reason(self.browser_ws, self._session.session_id)
             get_session_tracker().unregister(self._session.session_id, end_reason=reason)
         logger.info("Terminal session ended: %s", self._label)
 

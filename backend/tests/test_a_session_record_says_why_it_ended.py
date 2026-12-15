@@ -101,11 +101,29 @@ def test_the_tracker_hands_the_reason_to_the_disconnect_row(monkeypatch) -> None
 
 def test_a_server_close_is_noted_on_the_socket_as_a_token() -> None:
     socket = SimpleNamespace(state=SimpleNamespace())
-    ws_close.note_server_close(socket, "access_revoked:access_ended")
-    assert ws_close.server_close_reason(socket) == "access_revoked:access_ended"
     ws_close.note_server_close(socket, "Session ended")
     assert ws_close.server_close_reason(socket) == "session_ended"
     assert ws_close.server_close_reason(SimpleNamespace()) is None
+
+
+def test_the_first_close_is_the_one_that_ended_it() -> None:
+    socket = SimpleNamespace(state=SimpleNamespace())
+    ws_close.note_server_close(socket, "access_revoked:access_ended")
+    ws_close.note_server_close(socket, "upstream_closed")
+    assert ws_close.server_close_reason(socket) == "access_revoked:access_ended"
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [(1000, "upstream_closed"), (1011, "upstream_lost"), (4404, "setup_failed"), (1012, "powered_down"),
+     (4409, "taken_over"), (ws_close.FENCED, "migration_fenced")],
+)
+def test_a_relay_close_is_named_by_its_code(code: int, reason: str) -> None:
+    from app.services.interactive_relay import close_browser
+
+    browser = FakeBrowser()
+    asyncio.run(close_browser(browser, code, "migration_fenced" if code == ws_close.FENCED else "A sentence for the page"))
+    assert ws_close.server_close_reason(browser) == reason
 
 
 def test_a_persons_revoked_socket_notes_why(monkeypatch) -> None:

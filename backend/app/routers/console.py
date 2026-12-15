@@ -1073,7 +1073,7 @@ async def kill_all_sessions(
                             )
                         else:
                             failed_count += 1
-                            await get_session_registry().take_ended(op_id)
+                            await get_session_registry().forget_ended(op_id)
                             logger.warning(
                                 "Console operation %s refused cancellation with HTTP %s",
                                 op_id,
@@ -1081,7 +1081,7 @@ async def kill_all_sessions(
                             )
                     except Exception as e:
                         failed_count += 1
-                        await get_session_registry().take_ended(op_id)
+                        await get_session_registry().forget_ended(op_id)
                         logger.warning(f"Failed to kill operation {op_id}: {e}")
 
         if response.status_code != 200:
@@ -1197,7 +1197,7 @@ async def kill_active_session(
                 label=f"console.operations.verify:{host}",
             )
             if remaining.status_code != 404:
-                await get_session_registry().take_ended(operation_id)
+                await get_session_registry().forget_ended(operation_id)
                 return ActionResponse(
                     success=False,
                     error="Failed to terminate session - operation still exists",

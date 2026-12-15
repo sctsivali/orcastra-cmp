@@ -165,6 +165,10 @@ class SessionRegistry:
         except Exception as exc:
             self._trip(exc)
 
+    async def forget_ended(self, session_id: str) -> None:
+        """Withdraw a mark_ended whose session turned out not to end (the kill was refused)."""
+        await self.take_ended(session_id)
+
     async def take_ended(self, session_id: str) -> Optional[str]:
         """The reason mark_ended left for ``session_id``, once; None when there is none."""
         if not session_id or not self._usable():

@@ -321,7 +321,7 @@ def _socket(**query: str) -> SimpleNamespace:
 def test_a_socket_admits_a_groupless_member_by_ticket(monkeypatch, member) -> None:
     user = _user(BUYER)
 
-    async def redeemed(_kind, _websocket, _ticket):
+    async def redeemed(_kind, _websocket, _ticket, **_target):
         return user
 
     monkeypatch.setattr(ws_auth, "_redeemed", redeemed)
@@ -339,7 +339,7 @@ def test_a_socket_admits_a_groupless_member_by_token(monkeypatch, member) -> Non
 
 
 def test_a_socket_still_refuses_a_groupless_non_member(monkeypatch, member) -> None:
-    async def redeemed(_kind, _websocket, _ticket):
+    async def redeemed(_kind, _websocket, _ticket, **_target):
         return _user("stranger@example.test")
 
     monkeypatch.setattr(ws_auth, "_redeemed", redeemed)
