@@ -97,6 +97,8 @@ _STRUCTURED_5XX: Dict[int, Dict[str, str]] = {
         "cluster_refused": "The cluster refused this service's certificate.",
         # routers/my_keys.py: the record stays so the key can be revoked again.
         "key_not_revoked": "The cluster did not confirm the key was removed, so it was kept.",
+        # services/instance_credentials/reader.py: an integration stops retrying on this one.
+        "guest_read_failed": "The guest could not send this file.",
         # services/guest_credentials/errors.py: the credentials panel names the step that failed.
         "guest_command_failed": "The guest could not complete this change.",
         "user_create_failed": "The guest could not create this account.",
@@ -133,6 +135,11 @@ _STRUCTURED_5XX: Dict[int, Dict[str, str]] = {
         "unseal_busy": "Another unseal request is still being processed. Try again in a moment.",
         "agent_unavailable": "The guest agent is not reachable inside this virtual machine.",
         "cluster_unreachable": "The cluster did not answer.",
+        # services/instance_credentials: retried after Retry-After (5 s busy, up to 120 s resting,
+        # 60 s budget store); without the code a client cannot tell them from a dead cluster.
+        "guest_cooling_down": "This instance did not answer in time a moment ago. Try again later.",
+        "busy": "Too many reads are running. Try again shortly.",
+        "budget_unavailable": "Reads are paused for a moment. Try again shortly.",
         "cluster_not_pinned": "This cluster's certificate could not be confirmed, so nothing was sent.",
         "unsupported_server": "This cluster does not offer file access.",
         "feature_disabled": "File access is turned off on this deployment.",
