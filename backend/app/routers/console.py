@@ -605,6 +605,8 @@ async def query_session_audit_logs(
                     else None
                 ),
                 "duration_seconds": log.duration_seconds,
+                # Why a disconnect row's session ended (core/ws_close.py tokens); None on a connect.
+                "end_reason": log.end_reason,
                 "download_bytes": log.download_bytes,
                 "upload_bytes": log.upload_bytes,
                 "target_organization_id": log.target_organization_id,
@@ -1211,6 +1213,8 @@ async def kill_active_session(
                 )
             # A timeout or broken connection proves nothing about the operation's state. Do not
             # tell the operator it was terminated when the verification itself never answered.
+            # The end mark stays: the delete was sent, so a session ending in the next two minutes
+            # most likely ended by it, and a mark nobody reads expires.
             logger.warning(
                 "Could not verify console operation %s after cancellation: %s",
                 operation_id,

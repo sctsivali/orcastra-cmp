@@ -439,7 +439,7 @@ class _Tracker:
     def mark_connected(self, _session_id: str) -> None:
         self.events.append("tracker:connected")
 
-    def unregister(self, _session_id: str) -> None:
+    def unregister(self, _session_id: str, end_reason: str | None = None) -> None:
         self.events.append("tracker:unregister")
 
 

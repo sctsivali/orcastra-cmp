@@ -19,7 +19,7 @@ class _Row:
     _FIELDS = (
         "id session_id event_type instance_name host project protocol user_id user_email "
         "user_role duration_seconds download_bytes upload_bytes target_organization_id "
-        "target_org_slug break_glass_grant_id api_key_id api_key_name subject_external_id subject_email"
+        "target_org_slug break_glass_grant_id api_key_id api_key_name subject_external_id subject_email end_reason"
     ).split()
 
     def __init__(self, row_id):
@@ -137,3 +137,13 @@ def test_the_response_is_a_page_envelope_and_not_a_bare_array(monkeypatch):
 
     assert isinstance(page, dict)
     assert set(page) == {"logs", "total", "limit", "offset", "has_more"}
+
+
+def test_a_disconnect_row_says_why_the_session_ended(monkeypatch):
+    db = _FakeDB(total=2)
+    db.all_rows[1].event_type = "disconnect"
+    db.all_rows[1].end_reason = "access_revoked:access_ended"
+
+    page = _call(db, monkeypatch, limit=10, offset=0)
+
+    assert [row["end_reason"] for row in page["logs"]] == [None, "access_revoked:access_ended"]

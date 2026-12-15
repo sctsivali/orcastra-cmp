@@ -75,8 +75,8 @@ async def end_reason(websocket: Any, session_id: Optional[str]) -> str:
     from app.services.session_registry import get_session_registry
 
     reason = server_close_reason(websocket) or END_CLIENT_CLOSED
-    if session_id and reason in _UPSTREAM_ENDS:
-        reason = await get_session_registry().take_ended(session_id) or reason
+    if session_id and reason in _UPSTREAM_ENDS and await get_session_registry().take_ended(session_id) == END_TERMINATED:
+        reason = END_TERMINATED
     return reason
 
 

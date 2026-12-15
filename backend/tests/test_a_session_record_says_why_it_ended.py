@@ -251,6 +251,17 @@ async def test_a_session_an_operator_ended_is_recorded_as_terminated(lxd, shared
     assert _ended(lxd) == "terminated"
 
 
+async def test_a_mark_other_than_an_operators_kill_is_not_recorded(lxd, shared) -> None:  # noqa: F811
+    browser = FakeBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
+    task = asyncio.create_task(proxy(browser).run())
+    await wait_until(lambda: "wss://c/data" in lxd["sockets"], "the data socket")
+    await get_session_registry().mark_ended("exec-1", "x" * 200)
+    lxd["sockets"]["wss://c/data"].end()
+    await task
+    assert _ended(lxd) == "upstream_closed"
+
+
 async def test_a_mark_does_not_rename_a_browser_that_left(lxd, shared) -> None:  # noqa: F811
     browser = FakeBrowser()
     browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
