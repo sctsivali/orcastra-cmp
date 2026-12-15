@@ -56,6 +56,8 @@ def close_reason(text: str) -> str:
 # is named by its code; an access close (core/ws_close.py) already carries a token and keeps it.
 END_CLIENT_CLOSED = "client_closed"
 END_TERMINATED = "terminated"  # an operator's kill (routers/console.py), read from session_registry
+# What the browser is told when an operator's kill closes its session.
+OPERATOR_ENDED = "An operator ended this session."
 _UPSTREAM_ENDS = ("upstream_closed", "upstream_lost")
 _END_BY_CODE = {
     CLOSE_NORMAL: "upstream_closed",
@@ -89,6 +91,22 @@ async def close_browser(websocket: Any, code: int, reason: str = "") -> None:
         await websocket.close(code=code, reason=close_reason(reason))
     except Exception:  # noqa: BLE001 - already closed or never accepted
         pass
+
+
+async def stop_relay(websocket: Any, *upstream: Any) -> None:
+    """An operator's kill: tell the browser who ended the session, then close the operation's
+    sockets, which ends the operation on the cluster. The relay's own cleanup follows."""
+    from app.core.ws_close import note_server_close
+
+    note_server_close(websocket, END_TERMINATED)
+    await close_browser(websocket, CLOSE_NORMAL, OPERATOR_ENDED)
+    for socket in upstream:
+        if socket is None:
+            continue
+        try:
+            await socket.close()
+        except Exception:  # noqa: BLE001 - already closed
+            pass
 
 
 class OutputWindow:

@@ -82,7 +82,9 @@ class FakeLxdSocket:
         self.received.append(data)
 
     async def close(self) -> None:
+        # A closed socket ends its iteration, as the websockets library's does.
         self.closed.set()
+        self.frames.put_nowait(None)
 
     def __aiter__(self) -> "FakeLxdSocket":
         return self

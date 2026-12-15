@@ -47,6 +47,10 @@ END_MARK_SECONDS = 120
 # The sockets a console session holds open, as leases (a sorted set: socket id -> lease end) so a
 # worker that dies leaves its sockets to expire rather than to count forever.
 LINK_SOCKETS_PREFIX = "orcastra:sessions:link_sockets:"
+# An operator's request that the worker relaying a session close it (routers/console.py kill
+# routes). Long enough for a few publisher beats; a request nobody holds expires.
+STOP_PREFIX = "orcastra:sessions:stop:"
+STOP_SECONDS = 30
 _CONNECT_TIMEOUT = 1.0
 _SOCKET_TIMEOUT = 1.0
 
@@ -168,6 +172,40 @@ class SessionRegistry:
             self._recovered()
         except Exception as exc:
             self._trip(exc)
+
+    async def request_stop(self, session_id: str) -> None:
+        """Ask whichever worker relays ``session_id`` to close it (read by take_stops)."""
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.set(f"{STOP_PREFIX}{session_id}", "1", ex=STOP_SECONDS)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def withdraw_stop(self, session_id: str) -> None:
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.delete(f"{STOP_PREFIX}{session_id}")
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def take_stops(self, session_ids: List[str]) -> List[str]:
+        """The sessions among ``session_ids`` a stop was requested for, each handed out once."""
+        if not session_ids or not self._usable():
+            return []
+        try:
+            pipe = self._client.pipeline(transaction=False)
+            for session_id in session_ids:
+                pipe.delete(f"{STOP_PREFIX}{session_id}")
+            removed = await pipe.execute()
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+            return []
+        return [session_id for session_id, gone in zip(session_ids, removed) if gone]
 
     async def forget_ended(self, session_id: str) -> None:
         """Withdraw a mark_ended whose session turned out not to end (the kill was refused)."""

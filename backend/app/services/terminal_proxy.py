@@ -33,6 +33,7 @@ from app.services.interactive_relay import (
     close_browser,
     end_reason,
     plain_text,
+    stop_relay,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
@@ -163,8 +164,12 @@ class TerminalProxy:
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
                 key_actor=self.key_actor,
+                stop=self._stop,
             )
         return info
+
+    async def _stop(self) -> None:
+        await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     async def _refuse(self, message: str, code: int, *, reason: str = "") -> None:
         """Say why in an error frame, then close with `code` and `reason` (the message when unset).

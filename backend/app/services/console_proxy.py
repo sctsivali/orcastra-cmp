@@ -35,6 +35,7 @@ from app.services.interactive_relay import (
     OutputWindow,
     close_browser,
     end_reason,
+    stop_relay,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
@@ -304,6 +305,7 @@ class ConsoleProxy:
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
                 key_actor=self.key_actor,
+                stop=self._stop,
             )
         self._audit("success")
         self._operation_id = str(info.get("operation_id") or "") or None
@@ -323,6 +325,9 @@ class ConsoleProxy:
         if self._session:
             tracker.mark_connected(self._session.session_id)
         return info
+
+    async def _stop(self) -> None:
+        await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     def _audit(self, result: str, error: Optional[str] = None) -> None:
         details: Dict[str, Any] = {

@@ -292,13 +292,20 @@ def test_the_kill_routes_mark_what_they_end(monkeypatch, shared) -> None:
 def test_a_kill_that_failed_leaves_no_mark(monkeypatch, shared) -> None:
     from app.routers import console
     from tests.test_console_session_project_boundaries import (
-        PROJECT, INSTANCE, HOST, _install_service, _operation, _UncertainOperationEndpoint,
+        PROJECT, INSTANCE, HOST, _install_service, _operation, _OperationEndpoint, _Response,
     )
+
+    class StillRunning(_OperationEndpoint):
+        def delete(self, **kwargs):
+            self.delete_calls.append(kwargs)
+            return _Response(403, {})
 
     rows = [_operation("op-a")]
     operations = _install_service(monkeypatch, rows)
-    operations.endpoints["op-a"] = _UncertainOperationEndpoint(rows[0])
+    operations.endpoints["op-a"] = StillRunning(rows[0])
     monkeypatch.setattr(console, "verify_project_access", lambda host, project: PROJECT)
+    monkeypatch.setattr(console, "_STOP_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(console, "_STOP_WAIT_SECONDS", 0.05)
 
     result = asyncio.run(console.kill_all_sessions(INSTANCE, host=HOST, project=PROJECT, _=None, _rbac=None))
     assert not result.success

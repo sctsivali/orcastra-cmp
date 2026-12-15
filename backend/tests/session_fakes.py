@@ -37,6 +37,9 @@ class FakePipeline:
     def zcard(self, key: str) -> None:
         self._ops.append(("zcard", key))
 
+    def delete(self, key: str) -> None:
+        self._ops.append(("delete", key))
+
     async def execute(self) -> List[Any]:
         self._redis.raise_if_armed()
         results: List[Any] = []
@@ -47,7 +50,7 @@ class FakePipeline:
                 self._redis.field_ttls[op[1]] = {f: op[2] for f in op[3]}
             elif op[0] == "expire":
                 self._redis.key_ttl[op[1]] = op[2]
-            elif op[0] in ("zremrangebyscore", "zadd", "zcard"):
+            elif op[0] in ("zremrangebyscore", "zadd", "zcard", "delete"):
                 results.append(await getattr(self._redis, op[0])(*op[1:]))
                 continue
             results.append(True)
@@ -103,6 +106,14 @@ class FakeAsyncRedis:
         self.key_ttl.pop(key, None)
         value = self.store.pop(key, None)
         return value if isinstance(value, str) else None
+
+    async def delete(self, *keys: str) -> int:
+        self.raise_if_armed()
+        gone = 0
+        for key in keys:
+            self.key_ttl.pop(key, None)
+            gone += self.store.pop(key, None) is not None
+        return gone
 
     # Sorted sets, for the console-link socket leases: member -> score.
     async def zadd(self, key: str, mapping: Dict[str, float]) -> int:

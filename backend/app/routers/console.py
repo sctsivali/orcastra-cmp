@@ -6,6 +6,7 @@ to the browser.
 
 import asyncio
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Callable, Dict, List, Optional, TypeVar
@@ -56,6 +57,10 @@ _console_operation_executor = ThreadPoolExecutor(
 )
 _CONSOLE_OPERATION_MAX_IN_FLIGHT = 8
 _CONSOLE_OPERATION_TIMEOUT_SECONDS = 35.0
+# How long a kill waits for the operation to end: a few registry beats (the relaying worker reads
+# the stop request at its next one), the relay's close, and LXD retiring the operation.
+_STOP_WAIT_SECONDS = 8.0
+_STOP_POLL_SECONDS = 0.5
 
 
 async def _console_io(call: Callable[[], _ConsoleResult], *, label: str) -> _ConsoleResult:
@@ -169,6 +174,55 @@ def _operation_lookup_says_gone(exc: Exception) -> bool:
     """Return true only when LXD explicitly reports that an operation is absent."""
     response = getattr(exc, "response", None)
     return getattr(response, "status_code", None) == 404 or type(exc).__name__ == "NotFound"
+
+
+async def _end_console_operation(client, host: str, project: str, operation_id: str, *, may_cancel: bool) -> Optional[bool]:
+    """End an exec or console operation: True once it is gone, False while it still runs, None
+    when the cluster stopped answering before that was known.
+
+    LXD marks these operations may_cancel=false and refuses a DELETE, so the worker relaying the
+    operation closes it on the stop request it reads at its next registry beat. An operation no
+    dashboard socket relays ends only where the cluster lets it be cancelled.
+    """
+    registry = get_session_registry()
+    # Before anything ends it: the relay reads the mark when the operation closes.
+    await registry.mark_ended(operation_id, END_TERMINATED)
+    await registry.request_stop(operation_id)
+    endpoint = client.api.operations[safe_segment(operation_id)]
+    if may_cancel:
+        try:
+            cancelled = await _console_io(
+                partial(endpoint.delete, params={"project": project}, timeout=(5, 30)),
+                label=f"console.operations.cancel:{host}",
+            )
+            if cancelled.status_code in (200, 202):
+                logger.info("Cancelled console operation %s on %s", operation_id, host)
+                return True
+        except Exception as exc:  # noqa: BLE001 - the operation's state is read below
+            logger.debug("Cancelling console operation %s failed: %s", operation_id, type(exc).__name__)
+
+    deadline = time.monotonic() + _STOP_WAIT_SECONDS
+    while True:
+        await asyncio.sleep(_STOP_POLL_SECONDS)
+        try:
+            remaining = await _console_io(
+                partial(endpoint.get, params={"project": project}, timeout=(5, 30)),
+                label=f"console.operations.verify:{host}",
+            )
+        except Exception as exc:  # noqa: BLE001 - only an explicit 404 says it is gone
+            if _operation_lookup_says_gone(exc):
+                return True
+            # The stop request and the end mark stay: they expire if nothing reads them.
+            logger.warning("Could not verify console operation %s after the kill: %s", operation_id, type(exc).__name__)
+            return None
+        status = (_operation_metadata(remaining) or {}).get("status_code")
+        # 404, or LXD still listing it as finished (Success, Failure, Cancelled are 200 and up).
+        if remaining.status_code == 404 or (isinstance(status, int) and status >= 200):
+            return True
+        if time.monotonic() >= deadline:
+            await registry.forget_ended(operation_id)
+            await registry.withdraw_stop(operation_id)
+            return False
 
 
 def _session_audit_org_conditions() -> List[object]:
@@ -1022,8 +1076,7 @@ async def kill_all_sessions(
     from app.services.lxd_service import get_lxd_service
     
     lxd_service = get_lxd_service()
-    killed_count = 0
-    
+
     try:
         client = await _console_io(
             partial(lxd_service.connection_manager.get_client, host),
@@ -1043,54 +1096,24 @@ async def kill_all_sessions(
             ),
             label=f"console.operations.list:{host}",
         )
-        failed_count = 0
-        if response.status_code == 200:
-            operations_data = response.json().get('metadata', {})
-            running_ops = operations_data.get('running', [])
-            
-            for op in running_ops:
-                if _operation_targets_instance(
-                    op,
-                    instance_name=instance_name,
-                    project=project,
-                ) and _is_console_operation(op):
-                    op_id = op.get('id', '')
-                    if not op_id:
-                        continue
-                    # Before the delete: the relay may see the operation end at once.
-                    await get_session_registry().mark_ended(op_id, END_TERMINATED)
-                    try:
-                        deleted = await _console_io(
-                            partial(
-                                client.api.operations[safe_segment(op_id)].delete,
-                                params={"project": project},
-                                timeout=(5, 30),
-                            ),
-                            label=f"console.operations.cancel:{host}",
-                        )
-                        if deleted.status_code in (200, 202):
-                            killed_count += 1
-                            logger.info(
-                                f"Killed console operation {op_id} for {instance_name}@{host}"
-                            )
-                        else:
-                            failed_count += 1
-                            await get_session_registry().forget_ended(op_id)
-                            logger.warning(
-                                "Console operation %s refused cancellation with HTTP %s",
-                                op_id,
-                                deleted.status_code,
-                            )
-                    except Exception as e:
-                        failed_count += 1
-                        await get_session_registry().forget_ended(op_id)
-                        logger.warning(f"Failed to kill operation {op_id}: {e}")
-
         if response.status_code != 200:
             return ActionResponse(
                 success=False,
                 error=f"Could not list console sessions (HTTP {response.status_code})",
             )
+        operations = [
+            op for op in (response.json().get("metadata") or {}).get("running") or []
+            if op.get("id")
+            and _operation_targets_instance(op, instance_name=instance_name, project=project)
+            and _is_console_operation(op)
+        ]
+        # At once: each kill waits for its operation to end.
+        ended = await asyncio.gather(*(
+            _end_console_operation(client, host, project, op["id"], may_cancel=bool(op.get("may_cancel")))
+            for op in operations
+        ))
+        killed_count = sum(1 for result in ended if result is True)
+        failed_count = len(ended) - killed_count
         if failed_count:
             return ActionResponse(
                 success=False,
@@ -1113,7 +1136,7 @@ async def kill_all_sessions(
     "/{instance_name}/active-sessions/{operation_id}",
     response_model=ActionResponse,
     summary="Kill active console session",
-    description="Cancel an active console operation.",
+    description="End an active console or terminal session of an instance.",
     dependencies=[Depends(org_scope_dependency)],
 )
 async def kill_active_session(
@@ -1124,7 +1147,7 @@ async def kill_active_session(
     _: None = Depends(check_read_only_mode),
     _rbac: AuthenticatedUser = Depends(require_partner()),
 ):
-    """Kill an active console session by cancelling the operation."""
+    """End one console or terminal session (see _end_console_operation)."""
     project = verify_project_access(host, project)
     from app.services.lxd_service import get_lxd_service
     
@@ -1167,64 +1190,15 @@ async def kill_active_session(
         ):
             raise HTTPException(status_code=404, detail="Console session not found")
 
-        # Before the delete: the relay may see the operation end at once. Taken back below when
-        # the operation turns out to still be running.
-        await get_session_registry().mark_ended(operation_id, END_TERMINATED)
-        # For websocket operations, use direct API DELETE. operation.cancel() does not work
-        # for websocket-class operations.
-        try:
-            response = await _console_io(
-                partial(
-                    endpoint.delete,
-                    params={"project": project},
-                    timeout=(5, 30),
-                ),
-                label=f"console.operations.cancel:{host}",
-            )
-            if response.status_code in (200, 202):
-                logger.info(f"Deleted console operation {operation_id} for {instance_name}@{host}")
-                return ActionResponse(success=True, message=f"Session {operation_id[:8]}... terminated")
-        except Exception as del_err:
-            logger.debug(f"DELETE request returned: {del_err}")
-        
-        # Cancellation can fail and still end the operation; check whether it is gone.
-        await asyncio.sleep(0.3)  # Small delay for operation cleanup
-        try:
-            remaining = await _console_io(
-                partial(
-                    endpoint.get,
-                    params={"project": project},
-                    timeout=(5, 30),
-                ),
-                label=f"console.operations.verify:{host}",
-            )
-            if remaining.status_code != 404:
-                await get_session_registry().forget_ended(operation_id)
-                return ActionResponse(
-                    success=False,
-                    error="Failed to terminate session - operation still exists",
-                )
+        ended = await _end_console_operation(
+            client, host, project, operation_id, may_cancel=bool(metadata.get("may_cancel")),
+        )
+        if ended:
             return ActionResponse(success=True, message=f"Session {operation_id[:8]}... terminated")
-        except Exception as verify_err:
-            if _operation_lookup_says_gone(verify_err):
-                return ActionResponse(
-                    success=True,
-                    message=f"Session {operation_id[:8]}... terminated",
-                )
-            # A timeout or broken connection proves nothing about the operation's state. Do not
-            # tell the operator it was terminated when the verification itself never answered.
-            # The end mark stays: the delete was sent, so a session ending in the next two minutes
-            # most likely ended by it, and a mark nobody reads expires.
-            logger.warning(
-                "Could not verify console operation %s after cancellation: %s",
-                operation_id,
-                verify_err,
-            )
-            return ActionResponse(
-                success=False,
-                error="Could not verify whether the session was terminated",
-            )
-        
+        if ended is None:
+            return ActionResponse(success=False, error="Could not verify whether the session was terminated")
+        return ActionResponse(success=False, error="Failed to terminate session - operation still exists")
+
     except HTTPException:
         raise
     except Exception as e:

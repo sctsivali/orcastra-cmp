@@ -16,7 +16,7 @@ this worker holds, because their sockets are pinned here, so a lease would hide 
 import time
 import asyncio
 import logging
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from app.services.session_audit import fire_and_forget_connect, fire_and_forget_disconnect
 from app.services.session_models import (
@@ -102,6 +102,8 @@ class SessionTracker:
 
     def __init__(self) -> None:
         self._sessions: Dict[str, SessionInfo] = {}
+        # How each live session's relay closes it when an operator's kill asks (honour_stop_requests).
+        self._stops: Dict[str, Callable[[], Awaitable[None]]] = {}
         self._cleanup_task: Optional[asyncio.Task] = None
         self._publisher_task: Optional[asyncio.Task] = None
         self._publish_event: Optional[asyncio.Event] = None
@@ -120,8 +122,9 @@ class SessionTracker:
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
         key_actor: Optional[KeyActor] = None,
+        stop: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> SessionInfo:
-        """Register a new session and start tracking."""
+        """Register a new session and start tracking. ``stop`` closes it on an operator's kill."""
         # close any existing session of the same kind for the same instance+user+host
         # (prevents stale sessions from piling up on reconnect). A key's sessions carry no email,
         # so the key and its customer stand in for it; a person's key_actor is None on both sides.
@@ -153,6 +156,8 @@ class SessionTracker:
             key_actor=key_actor,
         )
         self._sessions[session_id] = session
+        if stop is not None:
+            self._stops[session_id] = stop
         logger.info(
             f"Session tracked: {session_id[:12]}... "
             f"({protocol.value}) {instance_name}@{host} user={user_id}"
@@ -186,6 +191,7 @@ class SessionTracker:
         `end_reason` is why it ended, for the disconnect row: the token the server closed with, or
         which side of the relay went away (services/terminal_proxy.py, console_proxy.py).
         """
+        self._stops.pop(session_id, None)
         session = self._sessions.get(session_id)
         if session:
             session.mark_disconnected()
@@ -388,19 +394,34 @@ class SessionTracker:
                     pass
                 self._publish_event.clear()
 
+                # An idle worker costs nothing: no round trip at all.
                 live = self.live_sessions()
-                if not live:
-                    # an idle worker costs nothing: no round trip at all
-                    continue
-                now = time.time()
-                await registry.publish(
-                    [s.to_snapshot(registry.worker_id, now) for s in live],
-                    ttl_seconds=ttl,
-                )
+                if live:
+                    now = time.time()
+                    await registry.publish(
+                        [s.to_snapshot(registry.worker_id, now) for s in live],
+                        ttl_seconds=ttl,
+                    )
+                if self._stops:
+                    await self.honour_stop_requests()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.warning(f"Session publish error: {e}")
+
+    async def honour_stop_requests(self) -> None:
+        """Close this worker's sessions an operator's kill asked to end (routers/console.py).
+
+        LXD will not cancel an exec or console operation, so the worker relaying it closes it;
+        a request for a session another worker holds is left for that worker.
+        """
+        # Every relay still running, including one register() marked stale when the same person
+        # opened another: its socket is open until its own cleanup unregisters it.
+        for session_id in await get_session_registry().take_stops(list(self._stops)):
+            stop = self._stops.pop(session_id, None)
+            if stop is not None:
+                logger.info("Closing session %s... on an operator's kill", session_id[:12])
+                _spawn(stop())
 
     def stop_publisher(self) -> None:
         """Stop the publisher background task."""
