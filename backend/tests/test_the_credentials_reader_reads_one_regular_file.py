@@ -299,3 +299,53 @@ def test_reads_run_on_their_own_pool_not_the_shared_exec_pool() -> None:
 
     assert reader._executor is not exec_executor
     assert reader._executor._thread_name_prefix == "instance_credentials"
+
+
+# ── what Incus answers, as seen live on Incus 7.7 ────────────────────────────────────────────────
+
+async def test_a_special_file_incus_refuses_in_a_container_is_not_a_file(cluster: _Cluster) -> None:
+    # Incus answers a container's FIFO or socket with a bare 403 "Forbidden", where LXD sends 400.
+    cluster.file = LXDAPIException(_Response(403, error="Forbidden"))
+    with pytest.raises(reader.FileUnreadable) as refused:
+        await read()
+    assert refused.value.reason == "not_a_file"
+
+
+async def test_a_socket_an_incus_vm_agent_cannot_open_is_not_a_file(cluster: _Cluster) -> None:
+    cluster.file = LXDAPIException(_Response(
+        500, error='sftp: "open /opt/app/creds.sock: no such device or address" (SSH_FX_FAILURE)',
+    ))
+    with pytest.raises(reader.FileUnreadable) as refused:
+        await read()
+    assert refused.value.reason == "not_a_file"
+
+
+async def test_a_403_that_is_not_the_bare_refusal_is_not_read_as_a_special_file(cluster: _Cluster) -> None:
+    cluster.file = LXDAPIException(_Response(403, error="not authorized"))
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert refused.value.detail["code"] == "guest_read_failed"
+
+
+async def test_a_file_the_guest_never_opens_rests_the_instance_as_a_slow_guest(cluster: _Cluster) -> None:
+    # A FIFO in an Incus VM: the agent blocks opening it and the socket read times out. requests
+    # reports that as a ConnectionError wrapping urllib3's ReadTimeoutError, not as a Timeout.
+    import requests
+    from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+    timeout = ReadTimeoutError(None, "/1.0/instances/web-1/files", "Read timed out. (read timeout=10)")
+    cluster.file = requests.exceptions.ConnectionError(MaxRetryError(None, "/1.0/instances/web-1/files", timeout))
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert (refused.value.status_code, refused.value.detail["code"]) == (504, "guest_timeout")
+    assert cooldown.seconds_left("lab-1", "tenant-a", "web-1") > 0
+
+
+async def test_a_refused_connection_is_still_the_cluster_not_the_guest(cluster: _Cluster) -> None:
+    import requests
+
+    cluster.file = requests.exceptions.ConnectionError("Connection refused")
+    with pytest.raises(HTTPException) as refused:
+        await read()
+    assert refused.value.detail["code"] == "cluster_unreachable"
+    assert cooldown.seconds_left("lab-1", "tenant-a", "web-1") == 0
