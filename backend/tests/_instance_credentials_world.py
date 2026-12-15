@@ -23,7 +23,7 @@ from app.models.credential_source_models import CredentialSource
 from app.routers import credential_sources as settings_router
 from app.routers import integrations, integrations_instance_credentials as key_router
 from app.services import integration_cluster_checks, key_console_gate, key_default_view_only
-from app.services.instance_credentials import budget, reader, sources
+from app.services.instance_credentials import budget, cooldown, reader, sources
 from tests._sqlite_session import sqlite_session
 
 CLUSTER = "lab-1"
@@ -133,7 +133,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(budget, "_shared_allow", shared_allow)
     monkeypatch.setattr(reader, "_read_blocking", read_blocking)
     # A timeout in one test must not leave an instance resting in the next.
-    reader._cooldowns.clear()
+    monkeypatch.setattr(cooldown, "_shared_store", lambda: None)
+    cooldown.forget_local()
     monkeypatch.setattr(sources, "get_activity_logger", lambda: _SettingsAudit())
     monkeypatch.setattr(settings_router, "get_activity_logger", lambda: _SettingsAudit())
     w.presented, w.read_only_dependency, w.db_dependency = presented, read_only, db_dependency  # type: ignore[attr-defined]

@@ -15,7 +15,7 @@ from pylxd.exceptions import LXDAPIException, NotFound
 
 from app.services import lxd_service as lxd_service_module
 from app.services import lxd_ws
-from app.services.instance_credentials import reader
+from app.services.instance_credentials import cooldown, reader
 
 SECRET = b"ADMIN_PASSWORD=never-in-a-log\n"
 
@@ -108,10 +108,11 @@ class _Cluster:
 
 
 @pytest.fixture(autouse=True)
-def _no_cooldowns() -> Any:
-    reader._cooldowns.clear()
+def _no_cooldowns(monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(cooldown, "_shared_store", lambda: None)
+    cooldown.forget_local()
     yield
-    reader._cooldowns.clear()
+    cooldown.forget_local()
 
 
 @pytest.fixture
@@ -198,7 +199,7 @@ async def test_a_special_file_the_daemon_will_not_transfer_is_not_a_file(cluster
     with pytest.raises(reader.FileUnreadable) as refused:
         await read()
     assert refused.value.reason == "not_a_file"
-    assert reader._cooling_down(("lab-1", "tenant-a", "web-1")) == 0  # a fixable source, not a slow guest
+    assert cooldown.seconds_left("lab-1", "tenant-a", "web-1") == 0  # a fixable source, not a slow guest
 
 
 async def test_a_file_larger_than_a_credentials_file_is_refused_without_reading_it_all(cluster: _Cluster) -> None:
@@ -266,7 +267,7 @@ async def test_a_file_dripped_slower_than_the_deadline_is_cut_and_the_instance_r
     with pytest.raises(HTTPException) as refused:
         await read()
     assert (refused.value.status_code, refused.value.detail["code"]) == (504, "guest_timeout")
-    assert refused.value.headers == {"Retry-After": str(reader.COOLDOWN_SECONDS)}
+    assert refused.value.headers == {"Retry-After": str(cooldown.COOLDOWN_SECONDS)}
     assert cluster.last is not None and cluster.last.closed
     assert cluster.last.raw.reads < len(SECRET)
 
@@ -275,7 +276,7 @@ async def test_a_file_dripped_slower_than_the_deadline_is_cut_and_the_instance_r
     with pytest.raises(HTTPException) as resting:
         await read()
     assert (resting.value.status_code, resting.value.detail["code"]) == (503, "guest_cooling_down")
-    assert 0 < int(resting.value.headers["Retry-After"]) <= reader.COOLDOWN_SECONDS
+    assert 0 < int(resting.value.headers["Retry-After"]) <= cooldown.COOLDOWN_SECONDS
     assert len(cluster.calls) == before
     # Another instance is not held back by it.
     assert (await read("off-1")).state == reader.NOT_RUNNING
@@ -298,9 +299,3 @@ def test_reads_run_on_their_own_pool_not_the_shared_exec_pool() -> None:
 
     assert reader._executor is not exec_executor
     assert reader._executor._thread_name_prefix == "instance_credentials"
-
-
-def test_the_cooldown_table_stays_bounded() -> None:
-    for n in range(reader._COOLDOWN_CAP + 50):
-        reader._start_cooldown(("lab-1", "p", f"i-{n}"))
-    assert len(reader._cooldowns) <= reader._COOLDOWN_CAP

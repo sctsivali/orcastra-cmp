@@ -9,7 +9,8 @@ never on the host.
 important: its own thread pool, never `exec_executor`. A guest decides how fast its file arrives,
 and a guest owner can make that slow on purpose; on a shared pool that would stall every
 integration's exec and file calls. Here the blast radius is other credential reads, each read has
-a wall-clock deadline, and an instance that timed out is left alone for a while.
+a wall-clock deadline, and an instance that timed out is left alone for a while, on every worker
+(cooldown.py).
 
 important: the bytes are secrets. They are never logged, never put in an exception message, and
 travel only over a session held to the cluster's enrolled certificate: a cluster without a pin is
@@ -20,17 +21,18 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 from fastapi import HTTPException
 from pylxd.exceptions import LXDAPIException, NotFound
 
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.lxd_path import safe_segment
+from app.services.instance_credentials import cooldown
+from app.services.lxd.guest_file_headers import entry_type
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +62,6 @@ _MAX_IN_FLIGHT = _env_int("ORCASTRA_INSTANCE_CREDENTIALS_MAX_IN_FLIGHT", 8)
 # One cluster may hold at most this many reads at once, so a slow one cannot fill the pool.
 _PER_CLUSTER = _env_int("ORCASTRA_INSTANCE_CREDENTIALS_MAX_PER_CLUSTER", 2)
 _executor = ThreadPoolExecutor(max_workers=_POOL_WORKERS, thread_name_prefix="instance_credentials")
-
-# After a read of an instance timed out, further reads of it are refused for this long. A FIFO at
-# the path leaves the daemon blocked opening it each time, so polling it must not reach the guest.
-COOLDOWN_SECONDS = 120
-_COOLDOWN_CAP = 1024
-_cooldowns: Dict[Tuple[str, str, str], float] = {}
-_cooldown_lock = threading.Lock()
 
 RUNNING = 103
 
@@ -159,7 +154,7 @@ def _read_blocking(cluster_id: str, project: str, instance: str, path: str) -> G
     headers = response.headers or {}
     # A missing type is refused, not assumed: the rule is "a regular file only", and a daemon that
     # does not say what it found has not said it is one.
-    kind = headers.get("X-LXD-type") or headers.get("X-Incus-type")
+    kind = entry_type(headers)
     if kind != "file":
         response.close()
         raise FileUnreadable("symlink" if kind == "symlink" else "not_a_file")
@@ -189,34 +184,10 @@ def _read_capped(response, limit: int, deadline: float) -> bytes:
         response.close()
 
 
-def _cooling_down(key: Tuple[str, str, str]) -> int:
-    """Seconds left on this instance's cooldown, or 0."""
-    with _cooldown_lock:
-        until = _cooldowns.get(key)
-        if until is None:
-            return 0
-        left = until - time.monotonic()
-        if left <= 0:
-            _cooldowns.pop(key, None)
-            return 0
-        return int(left) + 1
-
-
-def _start_cooldown(key: Tuple[str, str, str]) -> None:
-    with _cooldown_lock:
-        if len(_cooldowns) >= _COOLDOWN_CAP:
-            now = time.monotonic()
-            for stale in [k for k, until in _cooldowns.items() if until <= now]:
-                _cooldowns.pop(stale, None)
-            if len(_cooldowns) >= _COOLDOWN_CAP:
-                _cooldowns.pop(next(iter(_cooldowns)))
-        _cooldowns[key] = time.monotonic() + COOLDOWN_SECONDS
-
-
 def _timed_out(key: Tuple[str, str, str]) -> HTTPException:
-    _start_cooldown(key)
+    cooldown.start(*key)
     return refusal(
-        "guest_timeout", 504, "The guest did not send the file in time. Try again later.", COOLDOWN_SECONDS,
+        "guest_timeout", 504, "The guest did not send the file in time. Try again later.", cooldown.COOLDOWN_SECONDS,
     )
 
 
@@ -227,7 +198,7 @@ async def read_guest_file(cluster_id: str, project: str, instance: str, path: st
     HTTPException (404 instance, 503 cluster or cooldown, 504 slow guest) for the rest.
     """
     key = (cluster_id, project, instance)
-    left = _cooling_down(key)
+    left = cooldown.seconds_left(*key)
     if left:
         raise refusal(
             "guest_cooling_down", 503,
