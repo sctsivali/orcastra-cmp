@@ -263,7 +263,7 @@ def test_a_session_mints_tickets_for_its_one_instance(world: World) -> None:
     assert claims.target == WsTarget(host=CLUSTER, project=PROJECT, instance=CONTAINER)
     assert claims.email is None and claims.groups == () and claims.roles == ()
     assert claims.principal["key_id"] == "oak_console" and claims.principal["type"] == "integration_key"
-    assert claims.principal["subject"] == {"external_id": "whmcs-client-42", "email": "customer@example.test"}
+    assert "subject" not in claims.principal, "the customer stays in the sealed session, not in a ticket"
     assert abs(claims.session_exp - session["expires_at"]) < 1
 
 

@@ -53,8 +53,8 @@ async def console_link_terminal(
     _audit_key_action(
         {"id": principal.key_id, "app_name": principal.app_name},
         action="integration.instance.console_open", target_id=instance_name, cluster_id=host,
-        project=project, details={"kind": "terminal", "transport": "websocket", "subject": principal.subject.to_dict()},
-        external_user_email=principal.subject.email,
+        project=project, details={"kind": "terminal", "transport": "websocket", "subject": admission.subject.to_dict()},
+        external_user_email=admission.subject.email,
         target_organization_id=admission.target_organization_id,
         target_organization_slug=admission.target_org_slug,
     )

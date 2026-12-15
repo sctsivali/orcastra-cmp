@@ -14,17 +14,22 @@ The flow, for a billing integration sending its customer into their own instance
 
 important: each token lives in its own WsTicketStore with its own prefix and MAC context, so a
 launch token, a session token and a socket ticket can never be spent as one another, and Redis
-holds only their digests. Every step re-checks the key (services/key_console_gate.py), so a key
+holds only their digests. The customer the integration names is sealed with the deployment's Redis
+encryption key in the launch token and the session, and socket tickets do not carry it at all. Every step re-checks the key (services/key_console_gate.py), so a key
 revoked, rotated or stripped of `console.open` stops the next step and closes what is open.
 """
 
 import json
+import logging
 import time
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Dict, Optional, Tuple
 
+from app.core.encryption import EncryptionError, get_encryption
 from app.core.ws_ticket import TicketClaims, WsTarget, ticket_digest
-from app.core.ws_ticket_store import WsTicketStore
+from app.core.ws_ticket_store import TicketStoreUnavailable, WsTicketStore
+
+logger = logging.getLogger(__name__)
 
 KINDS = ("console", "terminal")
 PRINCIPAL_TYPE = "integration_key"
@@ -52,6 +57,25 @@ class ConsoleSubject:
         )
 
 
+def _seal(subject: ConsoleSubject) -> Optional[str]:
+    """The subject encrypted with the deployment's Redis key, or None when it names nobody."""
+    if subject.external_id is None and subject.email is None:
+        return None
+    return get_encryption().encrypt(json.dumps(subject.to_dict(), separators=(",", ":")))
+
+
+def _unseal(sealed: Any) -> ConsoleSubject:
+    """The subject a grant sealed. One this worker cannot open (a worker that resolved a different
+    key) reads as nobody: the console still opens, and only the audit's subject is lost."""
+    if not sealed:
+        return ConsoleSubject()
+    try:
+        return ConsoleSubject.from_dict(json.loads(get_encryption().decrypt(str(sealed))))
+    except (EncryptionError, ValueError, TypeError):
+        logger.warning("A console session's customer could not be unsealed; it is recorded without one")
+        return ConsoleSubject()
+
+
 @dataclass(frozen=True)
 class KeyConsoleGrant:
     """What a launch token, and then a console session, lets a browser open.
@@ -75,9 +99,11 @@ class KeyConsoleGrant:
     instance_uuid: Optional[str] = None
 
     def to_json(self) -> str:
+        """The grant as its store keeps it. Raises EncryptionError when the subject cannot be sealed."""
         body = asdict(self)
         body["target"] = asdict(self.target)
-        body["subject"] = self.subject.to_dict()
+        body.pop("subject")
+        body["subject_sealed"] = _seal(self.subject)
         return json.dumps(body, separators=(",", ":"))
 
     @classmethod
@@ -94,7 +120,8 @@ class KeyConsoleGrant:
             credential_marker=str(body["credential_marker"]),
             kind=kind,
             target=WsTarget(**{key: target.get(key) for key in ("host", "project", "instance", "console_type")}),
-            subject=ConsoleSubject.from_dict(body.get("subject")),
+            # A grant written before sealing (in Redis across a deploy) still names its subject.
+            subject=_unseal(body["subject_sealed"]) if "subject_sealed" in body else ConsoleSubject.from_dict(body.get("subject")),
             session_seconds=int(body["session_seconds"]),
             instance_type=str(body.get("instance_type") or "container"),
             minted_at=float(body["minted_at"]),
@@ -116,7 +143,6 @@ class KeyConsolePrincipal:
     app_name: Optional[str]
     credential_marker: str
     session_digest: str
-    subject: ConsoleSubject
     expires_at: float
     target: WsTarget
     kind: str
@@ -169,9 +195,19 @@ def _budget_key(key_id: str) -> str:
     return f"key:{key_id}"
 
 
+def _stored(grant: KeyConsoleGrant) -> str:
+    """The grant as a store keeps it. No key to seal the subject with is an unavailable store:
+    a customer's name is never kept in the clear instead."""
+    try:
+        return grant.to_json()
+    except EncryptionError:
+        logger.error("A console link was refused: no encryption key to seal its customer with")
+        raise TicketStoreUnavailable("no encryption key") from None
+
+
 async def mint_launch(grant: KeyConsoleGrant) -> str:
     """A launch token for `grant`. Raises the store's budget and unavailability errors."""
-    return await get_launch_store().mint(_budget_key(grant.key_id), grant.to_json(), ttl_seconds=_launch_ttl())
+    return await get_launch_store().mint(_budget_key(grant.key_id), _stored(grant), ttl_seconds=_launch_ttl())
 
 
 async def redeem_launch(token: str) -> Optional[KeyConsoleGrant]:
@@ -192,7 +228,7 @@ async def open_session(grant: KeyConsoleGrant) -> Tuple[str, KeyConsoleGrant]:
     """A session token for a redeemed launch, and the grant as the session holds it."""
     session = replace(grant, expires_at=time.time() + grant.session_seconds)
     token = await get_session_store().mint(
-        _budget_key(grant.key_id), session.to_json(), ttl_seconds=grant.session_seconds,
+        _budget_key(grant.key_id), _stored(session), ttl_seconds=grant.session_seconds,
     )
     return token, session
 
@@ -247,8 +283,8 @@ def ticket_claims(grant: KeyConsoleGrant, session_digest: str) -> TicketClaims:
             "key_id": grant.key_id,
             "app_name": grant.app_name,
             "credential_marker": grant.credential_marker,
+            # No subject: the socket reads it from the session (services/key_console_socket.py).
             "session": session_digest,
-            "subject": grant.subject.to_dict(),
         },
     )
 
@@ -274,7 +310,6 @@ def principal_from(claims: TicketClaims) -> Optional[KeyConsolePrincipal]:
         app_name=str(app_name) if app_name else None,
         credential_marker=marker,
         session_digest=session,
-        subject=ConsoleSubject.from_dict(block.get("subject")),
         expires_at=float(claims.session_exp),
         target=claims.target,
         kind=claims.kind,

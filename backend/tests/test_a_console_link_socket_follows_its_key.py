@@ -201,7 +201,8 @@ def test_an_open_socket_outlasts_a_short_outage_and_closes_after_five(world: Wor
 
 def test_the_session_record_names_the_key_and_its_customer_and_no_person(world: World) -> None:
     principal = _principal(world)
-    columns = _actor_columns("ignored", "ignored@example.test", key_console_socket.key_actor(principal))
+    subject = console_launch.ConsoleSubject(external_id="whmcs-client-42", email="customer@example.test")
+    columns = _actor_columns("ignored", "ignored@example.test", key_console_socket.key_actor(principal, subject))
     assert columns == {
         "user_id": None, "user_email": None, "api_key_id": "oak_console", "api_key_name": "qa-whmcs",
         "subject_external_id": "whmcs-client-42", "subject_email": "customer@example.test",

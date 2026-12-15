@@ -17,7 +17,7 @@ from typing import Optional
 from fastapi import HTTPException, WebSocket
 
 from app.core import console_launch, ws_close
-from app.core.console_launch import KeyConsolePrincipal
+from app.core.console_launch import ConsoleSubject, KeyConsolePrincipal
 from app.core.org_scope import set_org_scope_for_key_socket
 from app.core.ws_ticket_store import TicketStoreUnavailable
 from app.services import key_console_gate, key_console_instance
@@ -35,16 +35,19 @@ class KeyAdmission:
     """What a key's socket is opened with, for the proxy and its audit records."""
 
     key_actor: KeyActor
+    subject: ConsoleSubject
     target_organization_id: Optional[int]
     target_org_slug: Optional[str]
 
 
-def key_actor(principal: KeyConsolePrincipal) -> KeyActor:
+def key_actor(principal: KeyConsolePrincipal, subject: ConsoleSubject) -> KeyActor:
+    """The actor of a key's session: the key, and the customer its session names (sealed in Redis,
+    never carried by the socket ticket)."""
     return KeyActor(
         api_key_id=principal.key_id,
         app_name=principal.app_name,
-        subject_external_id=principal.subject.external_id,
-        subject_email=principal.subject.email,
+        subject_external_id=subject.external_id,
+        subject_email=subject.email,
     )
 
 
@@ -107,7 +110,8 @@ async def admit(websocket: WebSocket, principal: KeyConsolePrincipal, *, label: 
     """
     host, project = str(principal.target.host), str(principal.target.project)
     try:
-        await _same_instance(principal, await _check(principal))
+        grant = await _check(principal)
+        await _same_instance(principal, grant)
     except _Refused as refusal:
         logger.warning("%s refused for %s: %s", label, principal.label, refusal.reason)
         await ws_close.refuse(websocket, refusal.code, refusal.reason)
@@ -121,7 +125,10 @@ async def admit(websocket: WebSocket, principal: KeyConsolePrincipal, *, label: 
         await ws_close.refuse(websocket, ws_close.FENCED, "migration_fenced")
         return None
     org_id, org_slug = await key_console_gate.cluster_org(host)
-    return KeyAdmission(key_actor=key_actor(principal), target_organization_id=org_id, target_org_slug=org_slug)
+    return KeyAdmission(
+        key_actor=key_actor(principal, grant.subject), subject=grant.subject,
+        target_organization_id=org_id, target_org_slug=org_slug,
+    )
 
 
 async def _close(websocket: WebSocket, code: int, reason: str) -> None:

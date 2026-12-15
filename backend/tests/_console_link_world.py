@@ -12,9 +12,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.core import encryption
 from app.core.config import get_settings
 from app.core.dependencies import check_read_only_mode
 from app.routers import console_launch as launch_router
@@ -146,6 +148,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(integrations_console, "assert_instance_not_migration_fenced", fence)
     monkeypatch.setattr(launch_router, "assert_instance_not_migration_fenced", fence)
     monkeypatch.setattr(get_settings(), "public_dashboard_url", DASHBOARD)
+    # The deployment's Redis encryption key, which seals the customer a link names.
+    monkeypatch.setattr(encryption, "_encryption_instance", encryption.DataEncryption(Fernet.generate_key().decode()))
     w.presented, w.read_only_dependency, w.fence = presented, read_only, fence  # type: ignore[attr-defined]
     key_console_gate._cache.clear()
     yield w
