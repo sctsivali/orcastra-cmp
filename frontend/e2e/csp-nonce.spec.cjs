@@ -24,10 +24,13 @@ for (const path of ["/inventory/iso-images", "/settings/integrations"]) {
       expect(enforced, `${path}: one enforced script-src with a nonce`).toHaveLength(1);
       const reportOnly = (await response.headersArray()).find((h) => h.name.toLowerCase() === "content-security-policy-report-only")?.value;
       expect(scriptNonce(reportOnly), "the report-only policy trusts the same nonce").toBe(enforced[0]);
-      const carried = await page.evaluate(() => Array.from(document.scripts, (s) => ({ nonce: s.nonce, inline: !s.src })));
-      expect(carried.length).toBeGreaterThan(0);
-      for (const script of carried) expect(script.nonce, "every server-rendered script carries the nonce").toBe(enforced[0]);
-      expect(carried.some((s) => s.inline), "the layout's inline scripts are among them").toBe(true);
+      // The response HTML, not the live DOM: a chunk the client re-requests after a failed load
+      // (Chromium aborts requests when the host's network changes) is injected without a nonce,
+      // which 'strict-dynamic' allows, and is not a server-rendered script.
+      const tags = (await response.text()).match(/<script\b[^>]*>/gi) ?? [];
+      expect(tags.length).toBeGreaterThan(0);
+      for (const tag of tags) expect(/\snonce="([^"]*)"/.exec(tag)?.[1], `every server-rendered script carries the nonce: ${tag.slice(0, 120)}`).toBe(enforced[0]);
+      expect(tags.some((tag) => !/\ssrc=/.test(tag)), "the layout's inline scripts are among them").toBe(true);
       await expect(page.locator("main")).toBeVisible();
       nonces.push(enforced[0]);
     }
