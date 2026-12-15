@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 from .guest_exec import _identity
+from .guest_file_headers import entry_type, ownership, write_headers
 from .proxy import FILE_CHUNK_BYTES, FILE_READ_LIMIT, FILE_WRITE_LIMIT
 
 logger = logging.getLogger(__name__)
@@ -174,9 +175,15 @@ def get_file(inst: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     headers = response.headers or {}
-    entry_type = headers.get("X-LXD-type", "file")
+    kind = entry_type(headers)
+    if kind is None:
+        # Fail closed: whatever the body is, the daemon did not say it is a file or a listing.
+        response.close()
+        raise HTTPException(
+            status_code=502, detail="The cluster did not say what kind of entry this path is, so it was not read"
+        )
 
-    if entry_type == "directory":
+    if kind == "directory":
         payload, truncated = _read_bounded(response)
         try:
             listing = json.loads(payload.decode("utf-8"))
@@ -199,15 +206,13 @@ def get_file(inst: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     # log index. The exec path applies the same rule to command output.
     return {
         "path": path,
-        "type": "symlink" if entry_type == "symlink" else "file",
+        "type": "symlink" if kind == "symlink" else "file",
         "content_base64": base64.b64encode(payload).decode("ascii"),
         "text": text,
         "size_bytes": len(payload),
         "truncated": truncated,
         "read_limit_bytes": FILE_READ_LIMIT,
-        "uid": headers.get("X-LXD-uid"),
-        "gid": headers.get("X-LXD-gid"),
-        "mode": headers.get("X-LXD-mode"),
+        **ownership(headers),
     }
 
 
@@ -219,13 +224,9 @@ def put_file(inst: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     uid = _identity(params, "uid")
     gid = _identity(params, "gid")
 
-    headers: Dict[str, str] = {}
-    if mode is not None:
-        headers["X-LXD-mode"] = mode
-    if uid is not None:
-        headers["X-LXD-uid"] = str(uid)
-    if gid is not None:
-        headers["X-LXD-gid"] = str(gid)
+    headers = write_headers(
+        mode=mode, uid=str(uid) if uid is not None else None, gid=str(gid) if gid is not None else None,
+    )
 
     inst.api.files.post(params={"path": path}, data=payload, headers=headers)
 
