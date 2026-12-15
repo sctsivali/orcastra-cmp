@@ -14,8 +14,6 @@ function sessionBody(overrides = {}) {
     expires_at: Date.now() / 1000 + 4 * 3600,
     kind: "terminal",
     console_type: null,
-    cluster_id: "cluster-a",
-    project: "tenant-a",
     instance: "web-1",
     instance_type: "container",
     ...overrides,
@@ -47,7 +45,7 @@ async function openLink(page, { hash = `#${TOKEN}`, redeem, tickets, onSocket } 
     state.other.push(url);
     await route.fulfill({ status: 404, json: { detail: "not in this spec" } });
   });
-  await page.routeWebSocket(/\/api\/v1\/terminal\/ws\//, (socket) => {
+  await page.routeWebSocket(/\/api\/v1\/console-launch\/ws\//, (socket) => {
     state.sockets.push(new URL(socket.url()));
     socket.onMessage(() => onSocket?.(socket, state.sockets.length));
   });
@@ -74,9 +72,10 @@ test("a console link opens the instance's terminal without a sign-in", async ({ 
   await expect.poll(() => new URL(page.url()).hash).toBe("");
   expect(await page.evaluate(() => window.location.href)).not.toContain(TOKEN);
   expect(state.ticketMints).toEqual([{ session: SESSION }]);
-  expect(state.sockets[0].pathname).toBe("/api/v1/terminal/ws/web-1");
+  // The socket URL carries the ticket alone: the page never holds the cluster or project.
+  expect(state.sockets[0].pathname).toBe("/api/v1/console-launch/ws/terminal");
+  expect([...state.sockets[0].searchParams.keys()]).toEqual(["ticket"]);
   expect(state.sockets[0].searchParams.get("ticket")).toBe("e2e-link-ticket-1");
-  expect(state.sockets[0].searchParams.get("project")).toBe("tenant-a");
   expect(state.other).toEqual([]);
   await expect(page.getByRole("button", { name: /sign in/i })).toHaveCount(0);
 });

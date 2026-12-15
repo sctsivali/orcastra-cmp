@@ -1,9 +1,10 @@
 # ruff: noqa: F811 - `world` is the shared fixture, imported by name and taken as a parameter
 """A socket opened from a console link answers to the key, not to a person, for as long as it is open.
 
-The ticket from POST /console-launch/tickets names a key principal. It opens only the socket of
-its kind and instance, never passes for a person, is scoped to its one cluster and project, and
-is closed when the key loses access or the session's time is up.
+The ticket from POST /console-launch/tickets names a key principal. It opens only the console-link
+socket of its kind (routers/console_link_sockets.py), for the instance signed into it, never passes
+for a person, is scoped to its one cluster and project, and is closed when the key loses access or
+the session's time is up.
 """
 
 import asyncio
@@ -18,7 +19,7 @@ from starlette.websockets import WebSocketState
 from app.core import console_launch, org_scope, ws_close
 from app.core.auth import AuthenticatedUser
 from app.core.console_launch import KeyConsolePrincipal
-from app.core.ws_auth import ws_user
+from app.core.ws_auth import ws_console_link
 from app.core.ws_ticket import TicketClaims
 from app.core.ws_ticket_store import get_ws_ticket_store
 from app.services import key_console_socket
@@ -30,13 +31,8 @@ from tests._console_link_world import (
 )
 
 
-def _settings(tokens: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(auth_enabled=True, authentik_issuer="https://idp.invalid/", ws_query_token_enabled=tokens,
-                           auth_jwt_leeway_seconds=0)
-
-
 class Socket:
-    """A socket as ws_user and the key helpers read it, recording how it was closed."""
+    """A socket as ws_console_link and the key helpers read it, recording how it was closed."""
 
     def __init__(self, query: Dict[str, str], instance: str, accepted: bool = False) -> None:
         self.query_params = query
@@ -53,12 +49,9 @@ class Socket:
         self.closed.append((code, reason))
 
 
-def _terminal(ticket: str, instance: str = CONTAINER, **query: str) -> Socket:
-    return Socket({"ticket": ticket, "host": CLUSTER, "project": PROJECT, **query}, instance)
-
-
-def _console(ticket: str, instance: str = VM, console_type: str = "vga") -> Socket:
-    return Socket({"ticket": ticket, "host": CLUSTER, "project": PROJECT, "console_type": console_type}, instance)
+def _link_socket(ticket: str, **query: str) -> Socket:
+    """A console-link socket: the URL carries the ticket and nothing else."""
+    return Socket({"ticket": ticket, **query}, "")
 
 
 def _tickets(world: World, **extra: Any) -> List[str]:
@@ -68,14 +61,13 @@ def _tickets(world: World, **extra: Any) -> List[str]:
     return data["tickets"] or [data["ticket"]]
 
 
-def _open(kind: str, socket: Socket, tokens: bool = False):
-    return asyncio.run(ws_user(kind)(socket, _settings(tokens)))
+def _open(kind: str, socket: Socket):
+    return asyncio.run(ws_console_link(kind)(socket))
 
 
 def _principal(world: World, **extra: Any) -> KeyConsolePrincipal:
     [ticket] = _tickets(world, **extra)[:1]
-    socket = _terminal(ticket) if extra.get("kind", "terminal") == "terminal" else _console(ticket, extra["instance"])
-    principal = _open(extra.get("kind", "terminal"), socket)
+    principal = _open(extra.get("kind", "terminal"), _link_socket(ticket))
     assert isinstance(principal, KeyConsolePrincipal)
     return principal
 
@@ -84,40 +76,24 @@ def _principal(world: World, **extra: Any) -> KeyConsolePrincipal:
 
 def test_a_key_ticket_opens_its_socket_as_the_key_never_a_person(world: World) -> None:
     [ticket] = _tickets(world)
-    caller = _open("terminal", _terminal(ticket))
+    caller = _open("terminal", _link_socket(ticket))
 
     assert isinstance(caller, KeyConsolePrincipal) and not isinstance(caller, AuthenticatedUser)
     assert caller.key_id == "oak_console" and caller.kind == "terminal"
-    assert caller.subject.external_id == "whmcs-client-42"
-    assert _open("terminal", _terminal(ticket)) is None, "a spent ticket opens nothing"
+    assert (caller.target.host, caller.target.project, caller.target.instance) == (CLUSTER, PROJECT, CONTAINER)
+    assert _open("terminal", _link_socket(ticket)) is None, "a spent ticket opens nothing"
 
 
-@pytest.mark.parametrize(
-    "kind, socket",
-    [
-        ("terminal", lambda t: _terminal(t, instance="web-2")),
-        ("terminal", lambda t: Socket({"ticket": t, "host": CLUSTER, "project": "tenant-b"}, CONTAINER)),
-        ("terminal", lambda t: Socket({"ticket": t, "host": "lab-2", "project": PROJECT}, CONTAINER)),
-        ("console", lambda t: _console(t, instance=CONTAINER, console_type="console")),
-    ],
-    ids=["other-instance", "other-project", "other-cluster", "other-kind"],
-)
-def test_a_key_ticket_opens_no_other_socket(world: World, kind, socket) -> None:
-    [ticket] = _tickets(world)
-    refused = socket(ticket)
-    assert _open(kind, refused) is None
-    assert refused.state.ws_refusal == (ws_close.AUTH, "ticket_invalid")
-
-
-def test_a_display_ticket_opens_only_its_display(world: World) -> None:
+def test_a_display_ticket_opens_the_console_socket_with_its_display_type(world: World) -> None:
     tickets = _tickets(world, instance=VM, kind="console")
-    assert _open("console", _console(tickets[0], console_type="console")) is None, "vga ticket on the serial console"
-    assert isinstance(_open("console", _console(tickets[1])), KeyConsolePrincipal)
+    assert _open("terminal", _link_socket(tickets[0])) is None, "a display ticket on the shell socket"
+    caller = _open("console", _link_socket(tickets[1]))
+    assert isinstance(caller, KeyConsolePrincipal) and caller.target.console_type == "vga"
 
 
 def test_a_key_ticket_with_a_token_beside_it_is_refused(world: World) -> None:
     [ticket] = _tickets(world)
-    socket = _terminal(ticket, token="anything")
+    socket = _link_socket(ticket, token="anything")
     assert _open("terminal", socket) is None and socket.state.ws_refusal == (ws_close.AUTH, "token_refused")
 
 
@@ -127,7 +103,7 @@ def test_a_signed_ticket_naming_a_key_it_cannot_describe_opens_nothing(world: Wo
     broken = TicketClaims.from_json(claims.to_json())
     broken.principal.pop("session")
     forged = asyncio.run(get_ws_ticket_store().mint("x", broken.to_json()))
-    socket = _terminal(forged)
+    socket = _link_socket(forged)
     assert _open("terminal", socket) is None and socket.state.ws_refusal == (ws_close.AUTH, "ticket_invalid")
 
 

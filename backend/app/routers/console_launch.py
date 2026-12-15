@@ -2,7 +2,7 @@
 
 POST /console-launch/redeem spends the one-time token from the link and opens a console session;
 POST /console-launch/tickets turns that session into socket tickets for its one instance and kind,
-as often as the page connects. The flow is in core/console_launch.py.
+as often as the page connects. The sockets are in routers/console_link_sockets.py. The flow is in core/console_launch.py.
 
 important: the only credentials here are the two random tokens, sent in a JSON body (never a
 cookie, so there is no cross-site request to forge, and never a URL). Every answer is no-store.
@@ -56,12 +56,16 @@ class SessionRequest(BaseModel):
 
 
 class ConsoleLaunchSession(BaseModel):
+    """What the customer's page needs to open its console, and no more.
+
+    important: no cluster id or project. Those name the operator's estate, and the page has no use
+    for them: its sockets (routers/console_link_sockets.py) take the target from the ticket.
+    """
+
     session: str = Field(..., description="Keep it for this tab only; it asks for socket tickets")
     expires_at: float = Field(..., description="Unix time the session and everything opened from it end")
     kind: Literal["console", "terminal"]
     console_type: Optional[Literal["vga", "console"]] = None
-    cluster_id: str
-    project: str
     instance: str
     instance_type: str
 
@@ -163,8 +167,6 @@ async def redeem_console_link(
         expires_at=float(session.expires_at or 0),
         kind=session.kind,
         console_type=session.target.console_type,
-        cluster_id=str(session.target.host),
-        project=str(session.target.project),
         instance=str(session.target.instance),
         instance_type=session.instance_type,
     )

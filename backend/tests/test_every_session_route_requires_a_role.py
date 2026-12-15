@@ -3,7 +3,8 @@
 rbac.refuse_unmapped lives in require_roles, require_permissions and require_authenticated. A route
 that reads get_current_user without any of them would answer a caller with no role. Selection is by
 dependant tree, so a new route is covered the moment it is added. Sockets identify their caller
-through ws_user, which refuses the same caller.
+through ws_user, which refuses the same caller; the two console-link sockets identify a key through
+ws_console_link instead, and only those two.
 """
 
 import os
@@ -27,6 +28,8 @@ GUARDS = {
 }
 # The caller's own access verdict: the notice has to be able to ask it with no role.
 UNGUARDED = {("GET", "/api/v1/me/access")}
+# A customer's console from an integration key's link: no person and no role, the key is checked.
+KEY_SOCKETS = {"/api/v1/console-launch/ws/terminal", "/api/v1/console-launch/ws/console"}
 
 
 def _calls(dependant: Any) -> Set[str]:
@@ -70,4 +73,6 @@ def test_every_socket_identifies_through_ws_user(app) -> None:
     sockets = dict(_sockets(app))
     assert len(sockets) >= 5, "the socket walk found too few routes to mean anything"
     for path, route in sockets.items():
-        assert "ws_user.<locals>.dependency" in _calls(route.dependant), path
+        identity = "ws_console_link.<locals>.dependency" if path in KEY_SOCKETS else "ws_user.<locals>.dependency"
+        assert identity in _calls(route.dependant), path
+    assert KEY_SOCKETS <= set(sockets), "the console-link sockets moved without this list"

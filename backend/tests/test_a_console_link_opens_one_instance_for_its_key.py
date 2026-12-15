@@ -192,7 +192,7 @@ def test_a_link_opens_one_session_once(world: World) -> None:
 
     assert first.status_code == 201 and first.headers["cache-control"] == "no-store"
     session = first.json()
-    assert (session["instance"], session["kind"], session["project"]) == (CONTAINER, "terminal", PROJECT)
+    assert (session["instance"], session["kind"]) == (CONTAINER, "terminal")
     assert 240 * 60 - 5 < session["expires_at"] - time.time() <= 240 * 60
     assert again.status_code == 401 and _code(again) == "link_invalid"
     assert [r["result"] for r in world.actions(LAUNCH)] == ["success"]

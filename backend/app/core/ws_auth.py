@@ -2,7 +2,9 @@
 
 important: a ticket is checked against the socket it opens. It must be of this socket's kind,
 for this socket's Cluster, project, instance and console type, and minted under a session that
-has not ended; anything else is refused, and the ticket is spent either way. A socket that
+has not ended; anything else is refused, and the ticket is spent either way. A ticket a console
+link minted (core/console_launch.py) opens only the key-only sockets of ws_console_link, whose
+URL names no target: the target is the one the server signed into the ticket. A socket that
 presents both a ticket and a token while tokens are refused is refused too, so a URL that still
 carries a token never opens a socket.
 
@@ -27,9 +29,8 @@ from app.core.ws_ticket_store import get_ws_ticket_store
 
 logger = logging.getLogger(__name__)
 
-# Who a socket's ticket names: a person, or an integration key opening a customer's console
-# (core/console_launch.py). The terminal and console endpoints branch on the type.
-SocketCaller = Union[AuthenticatedUser, KeyConsolePrincipal]
+# Who a redeemed ticket names: a person, or an integration key opening a customer's console.
+_TicketHolder = Union[AuthenticatedUser, KeyConsolePrincipal]
 
 # Redis expires a ticket at its TTL; this bounds a signed entry written back after it was spent.
 _TICKET_CLOCK_SKEW_SECONDS = 5.0
@@ -54,7 +55,9 @@ def refusal_of(websocket: WebSocket) -> tuple[int, str]:
     return ws_close.AUTH, "auth_required"
 
 
-async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[SocketCaller]:
+async def _redeemed(
+    kind: str, websocket: WebSocket, ticket: str, *, target_in_url: bool = True,
+) -> Optional[_TicketHolder]:
     raw = await get_ws_ticket_store().redeem(ticket)
     if raw is None:
         logger.warning("WebSocket refused: unknown, spent or expired ticket for a %s socket", kind)
@@ -74,7 +77,7 @@ async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[So
         logger.warning("WebSocket refused: a %s ticket presented to a %s socket", claims.kind, kind)
         _refuse_as(websocket, ws_close.AUTH, "ticket_invalid")
         return None
-    if claims.target != socket_target(kind, websocket.path_params, websocket.query_params):
+    if target_in_url and claims.target != socket_target(kind, websocket.path_params, websocket.query_params):
         logger.warning("WebSocket refused: a %s ticket presented for another target", kind)
         _refuse_as(websocket, ws_close.AUTH, "ticket_invalid")
         return None
@@ -96,16 +99,12 @@ async def _redeemed(kind: str, websocket: WebSocket, ticket: str) -> Optional[So
     return principal if principal is not None else claims.user()
 
 
-def ws_user(kind: str) -> Callable[..., Awaitable[Optional[SocketCaller]]]:
-    """The dependency that identifies the caller of a socket of `kind`.
-
-    Only a terminal or console ticket can name a KeyConsolePrincipal; every other socket gets a
-    person or nothing.
-    """
+def ws_user(kind: str) -> Callable[..., Awaitable[Optional[AuthenticatedUser]]]:
+    """The dependency that identifies the person behind a socket of `kind`, or None to refuse."""
 
     async def dependency(
         websocket: WebSocket, settings: Settings = Depends(get_settings)
-    ) -> Optional[SocketCaller]:
+    ) -> Optional[AuthenticatedUser]:
         if not settings.auth_enabled:
             return None
         if not token_verification_configured(settings):
@@ -122,13 +121,11 @@ def ws_user(kind: str) -> Callable[..., Awaitable[Optional[SocketCaller]]]:
         if ticket:
             user = await _redeemed(kind, websocket, ticket)
             if isinstance(user, KeyConsolePrincipal):
-                # important: the edition's admission and the role check read a person; a key's
-                # socket is checked against the key by the endpoint before it accepts.
-                if presented_token and not settings.ws_query_token_enabled:
-                    logger.warning("WebSocket refused: a %s socket presented a token beside its ticket", kind)
-                    _refuse_as(websocket, ws_close.AUTH, "token_refused")
-                    return None
-                return user
+                # important: a key's ticket never passes for a person. It opens only the
+                # console-link sockets (ws_console_link), which check the key instead.
+                logger.warning("WebSocket refused: a console link ticket presented to a person's %s socket", kind)
+                _refuse_as(websocket, ws_close.AUTH, "ticket_invalid")
+                return None
             refusal = await admit_socket(user, websocket) if user is not None else None
             if refusal is not None:
                 logger.warning("WebSocket refused: a %s ticket's holder was not admitted (%s)", kind, refusal)
@@ -153,6 +150,38 @@ def ws_user(kind: str) -> Callable[..., Awaitable[Optional[SocketCaller]]]:
         return None
 
     dependency.__name__ = f"ws_user_{kind}"
+    return dependency
+
+
+def ws_console_link(kind: str) -> Callable[..., Awaitable[Optional[KeyConsolePrincipal]]]:
+    """The dependency for a console-link socket of `kind`: the key principal its ticket names.
+
+    The URL carries the ticket and nothing else, so the customer's browser never holds the cluster
+    or project its instance lives on; the target is the one signed into the ticket. Independent of
+    `auth_enabled`: a console link is a key's grant, not a person's sign-in. None refuses, with the
+    reason recorded for refusal_of.
+    """
+
+    async def dependency(websocket: WebSocket) -> Optional[KeyConsolePrincipal]:
+        ticket = websocket.query_params.get("ticket")
+        if not ticket:
+            logger.warning("WebSocket refused: a console link %s socket presented no ticket", kind)
+            _refuse_as(websocket, ws_close.AUTH, "auth_required")
+            return None
+        if "token" in websocket.query_params:
+            logger.warning("WebSocket refused: a console link %s socket presented a token beside its ticket", kind)
+            _refuse_as(websocket, ws_close.AUTH, "token_refused")
+            return None
+        holder = await _redeemed(kind, websocket, ticket, target_in_url=False)
+        if holder is None:
+            return None
+        if not isinstance(holder, KeyConsolePrincipal):
+            logger.warning("WebSocket refused: a person's ticket presented to a console link %s socket", kind)
+            _refuse_as(websocket, ws_close.AUTH, "ticket_invalid")
+            return None
+        return holder
+
+    dependency.__name__ = f"ws_console_link_{kind}"
     return dependency
 
 

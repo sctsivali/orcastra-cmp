@@ -27,8 +27,6 @@ export interface ConsoleLinkSession {
   expires_at: number;
   kind: "console" | "terminal";
   console_type: "vga" | "console" | null;
-  cluster_id: string;
-  project: string;
   instance: string;
   instance_type: string;
 }
@@ -124,8 +122,6 @@ function isSession(value: unknown): value is ConsoleLinkSession {
     typeof v.session === "string" &&
     typeof v.expires_at === "number" &&
     (v.kind === "console" || v.kind === "terminal") &&
-    typeof v.cluster_id === "string" &&
-    typeof v.project === "string" &&
     typeof v.instance === "string"
   );
 }

@@ -33,6 +33,7 @@ import { OverflowText } from "@/components/ui/overflow-text";
 import { toast } from "@/hooks/use-toast";
 import { LINK_MESSAGES, consoleLinkMinter, endedFor, type ConsoleLinkSession } from "@/lib/console-link";
 import { SocketSourceContext, type SocketSource } from "@/lib/socket-source";
+import { consoleLinkSocketUrl } from "@/lib/ws-url";
 import type { KeyCombo } from "@/lib/spice/keys";
 import { cn, formatClockTime } from "@/lib/utils";
 
@@ -86,6 +87,8 @@ export function ConsoleLinkView({
     const mint = consoleLinkMinter(session.session);
     let over = false;
     return {
+      // The console-link sockets: the URL carries the ticket alone (lib/ws-url.ts).
+      url: consoleLinkSocketUrl,
       // A ticket refused for good (the server ended the session, or the key lost it) ends the
       // page: asking again cannot work, so no Reconnect is left on screen to suggest it might.
       mint: async (request) => {
@@ -186,8 +189,9 @@ export function ConsoleLinkView({
               ref={graphicsRef}
               consoleId="console-link"
               instanceName={session.instance}
-              host={session.cluster_id}
-              project={session.project}
+              // Unused here: the ticket names the target, so the page never holds it.
+              host=""
+              project=""
               onStatus={(next) => setStatus(badgeStatus(next))}
             />
           ) : (
@@ -195,8 +199,8 @@ export function ConsoleLinkView({
               ref={terminalRef}
               kind={session.kind === "terminal" ? "shell" : "serial"}
               instanceName={session.instance}
-              host={session.cluster_id}
-              project={session.project}
+              host=""
+              project=""
               onStatus={(next) => setStatus(badgeStatus(next))}
               onReady={() => terminalRef.current?.focus()}
             />

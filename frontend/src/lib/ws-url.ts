@@ -83,15 +83,32 @@ function withTicket(request: WsTicketRequest, ticket: string): string {
   return `${protocol}//${host}${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
 }
 
+/**
+ * A console-link socket's URL (lib/socket-source.ts): the ticket and nothing else. The backend takes
+ * the instance, cluster and project from the ticket it signed, so a customer's page never holds
+ * where its instance lives.
+ */
+export function consoleLinkSocketUrl(request: WsTicketRequest, ticket: string): string {
+  const { protocol, host } = getWsBase();
+  const socket = request.kind === "terminal" ? "terminal" : "console";
+  return `${protocol}//${host}/api/v1/console-launch/ws/${socket}?ticket=${encodeURIComponent(ticket)}`;
+}
+
 type Mint = (request: WsTicketRequest) => Promise<WsTicketResponse>;
+/** Where a ticket is presented: the dashboard's own sockets unless a page supplies its own. */
+type SocketUrl = (request: WsTicketRequest, ticket: string) => string;
 
 /**
  * A socket URL carrying a freshly minted ticket. A failed mint rejects with the APIError.
  * `mint` is the dashboard's POST /ws-tickets unless a page supplies its own (lib/socket-source.ts).
  */
-export async function ticketedSocketUrl(request: WsTicketRequest, mint: Mint = mintWsTicket): Promise<string> {
+export async function ticketedSocketUrl(
+  request: WsTicketRequest,
+  mint: Mint = mintWsTicket,
+  url: SocketUrl = withTicket,
+): Promise<string> {
   const { ticket } = await mint(request);
-  return withTicket(request, ticket);
+  return url(request, ticket);
 }
 
 /** A SPICE session's URLs: the main channel's, then one per further channel (display, inputs, cursor). */
@@ -100,9 +117,10 @@ export async function spiceSocketUrls(
   host: string,
   project: string,
   mint: Mint = mintWsTicket,
+  url: SocketUrl = withTicket,
 ): Promise<{ main: string; channels: string[] }> {
   const request: WsTicketRequest = { kind: "console", host, project, instance, console_type: "vga" };
   const { ticket, tickets } = await mint(request);
   const all = tickets && tickets.length > 0 ? tickets : [ticket];
-  return { main: withTicket(request, all[0]), channels: all.slice(1).map((t) => withTicket(request, t)) };
+  return { main: url(request, all[0]), channels: all.slice(1).map((t) => url(request, t)) };
 }

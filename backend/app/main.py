@@ -1146,8 +1146,10 @@ Ensure your client certificates are properly configured.
     # without a login (console_launch).
     from app.routers.integrations_console import router as integrations_console_router
     from app.routers.console_launch import router as console_launch_router
+    from app.routers.console_link_sockets import router as console_link_sockets_router
     app.include_router(integrations_console_router, prefix=settings.api_prefix)
     app.include_router(console_launch_router, prefix=settings.api_prefix)
+    app.include_router(console_link_sockets_router, prefix=settings.api_prefix)
     # App credentials: a key reads allow-listed files (integrations_instance_credentials); an
     # Administrator keeps the allow-list (credential_sources).
     from app.routers.integrations_instance_credentials import router as instance_credentials_router

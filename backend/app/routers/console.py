@@ -16,9 +16,7 @@ from pydantic import BaseModel, Field
 from app.core.cache import get_cache_manager
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core import ws_close
-from app.core.console_launch import KeyConsolePrincipal
-from app.core.ws_auth import SocketCaller, refusal_of, ws_user
-from app.services import key_console_socket
+from app.core.ws_auth import refusal_of, ws_user
 from app.services.ws_session_guard import instance_session_check, reauthorize_while_open
 from app.core.config import get_settings
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
@@ -1230,7 +1228,7 @@ async def console_websocket(
     host: str = Query(..., description="Target cluster"),
     project: str = Query("default", description="LXD project name"),
     console_type: str = Query("vga", description="Console type: vga or console"),
-    user: Optional[SocketCaller] = Depends(ws_user("console")),
+    user: Optional[AuthenticatedUser] = Depends(ws_user("console")),
 ):
     """
     WebSocket for an instance console: the SPICE display (``vga``) or the serial console (``console``).
@@ -1255,10 +1253,6 @@ async def console_websocket(
     if console_type not in ("vga", "console"):
         await ws_close.refuse(websocket, ws_close.POLICY, "unknown_console_type")
         return
-    if isinstance(user, KeyConsolePrincipal):
-        await _key_console(websocket, user, _settings.console_shared_spice_operation)
-        return
-
     # Set the org scope context for the WebSocket.
     await set_org_scope_for_ws(user, interactive=True)
 
@@ -1355,41 +1349,3 @@ async def console_websocket(
             _bg_watch.cancel()
     
     logger.info(f"Console WebSocket closed: {instance_name}@{host}")
-
-
-async def _key_console(websocket: WebSocket, principal: KeyConsolePrincipal, share_operation: bool) -> None:
-    """A console a console link opened: the key's checks, then the same proxy a person gets.
-
-    ConsoleProxy writes the audit record (integration.instance.console_open for a key actor).
-    """
-    host, project = str(principal.target.host), str(principal.target.project)
-    instance_name, console_type = str(principal.target.instance), str(principal.target.console_type or "vga")
-    label = f"console {instance_name}@{host}"
-    admission = await key_console_socket.admit(websocket, principal, label=label)
-    if admission is None:
-        return
-    offered = websocket.scope.get("subprotocols") or []
-    await websocket.accept(subprotocol="binary" if "binary" in offered else None)
-    logger.info("Console WebSocket connected: %s@%s %s", instance_name, host, principal.label)
-    proxy = ConsoleProxy(
-        browser_ws=websocket,
-        instance_name=instance_name,
-        host=host,
-        project=project,
-        console_type=console_type,
-        user_id="",
-        user_email="",
-        user_role=key_console_socket.USER_ROLE,
-        target_organization_id=admission.target_organization_id,
-        target_org_slug=admission.target_org_slug,
-        key_actor=admission.key_actor,
-        group=getattr(websocket.state, "ws_ticket_group", None),
-        share_operation=share_operation,
-        watch_power=wait_for_power_down,
-    )
-    reauthorize = asyncio.create_task(key_console_socket.reauthorize_while_open(websocket, principal, label=label))
-    try:
-        await proxy.run()
-    finally:
-        reauthorize.cancel()
-    logger.info("Console WebSocket closed: %s@%s", instance_name, host)

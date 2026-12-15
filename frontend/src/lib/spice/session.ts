@@ -185,7 +185,9 @@ export class SpiceSession {
       if (generation !== this.generation) return;
       if (first && !scriptsReady) this.setStatus("connecting");
       // One single-use ticket per channel, minted right before the connect.
-      const urls = await spiceSocketUrls(this.target.instanceName, this.target.host, this.target.project, this.source?.mint);
+      const urls = await spiceSocketUrls(
+        this.target.instanceName, this.target.host, this.target.project, this.source?.mint, this.source?.url,
+      );
       if (generation !== this.generation) return;
       this.open(urls, generation);
     } catch (error) {
