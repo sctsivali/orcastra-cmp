@@ -161,7 +161,9 @@ def test_header_names_are_matched_whatever_their_case() -> None:
     assert result["type"] == "symlink"
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-LXD-type": ""}, {"X-Other": "file"}])
+@pytest.mark.parametrize(
+    "headers", [{}, {"X-LXD-type": ""}, {"X-Other": "file"}, {"X-Incus-type": "fifo"}, {"X-LXD-type": "File "}],
+)
 def test_a_daemon_that_does_not_say_what_it_found_is_refused_not_read_as_a_file(headers: Dict[str, str]) -> None:
     """Defaulting a missing type to "file" failed open: whatever came back was handed over as a
     file's content."""

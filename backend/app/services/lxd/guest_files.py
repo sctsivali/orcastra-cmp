@@ -23,6 +23,9 @@ from .proxy import FILE_CHUNK_BYTES, FILE_READ_LIMIT, FILE_WRITE_LIMIT
 
 logger = logging.getLogger(__name__)
 
+# What the file API answers a GET with (X-LXD-type / X-Incus-type); anything else is refused.
+_ENTRY_TYPES = frozenset({"file", "directory", "symlink"})
+
 __all__ = ["get_file", "put_file"]
 
 # Paths are guest-side and absolute. LXD resolves them inside the guest, so `..` is no traversal
@@ -176,8 +179,9 @@ def get_file(inst: Any, params: Dict[str, Any]) -> Dict[str, Any]:
 
     headers = response.headers or {}
     kind = entry_type(headers)
-    if kind is None:
-        # Fail closed: whatever the body is, the daemon did not say it is a file or a listing.
+    if kind not in _ENTRY_TYPES:
+        # Fail closed: whatever the body is, the daemon did not say it is a file, a listing or a
+        # link (no type at all, or one this reader does not know).
         response.close()
         raise HTTPException(
             status_code=502, detail="The cluster did not say what kind of entry this path is, so it was not read"
