@@ -101,7 +101,8 @@ export function consoleLinkSocketUrl(request: WsTicketRequest, ticket: string): 
  * dashboard's own sockets; a page without a sign-in supplies its own (lib/socket-source.ts).
  */
 export async function ticketedSocketUrl(request: WsTicketRequest, source?: SocketSource | null): Promise<string> {
-  const { ticket } = await (source?.mint ?? mintWsTicket)(request);
+  const mint = source?.mint ?? mintWsTicket;
+  const { ticket } = await mint(request);
   return (source?.url ?? withTicket)(request, ticket);
 }
 
@@ -114,7 +115,8 @@ export async function spiceSocketUrls(
 ): Promise<{ main: string; channels: string[] }> {
   const request: WsTicketRequest = { kind: "console", host, project, instance, console_type: "vga" };
   const url = source?.url ?? withTicket;
-  const { ticket, tickets } = await (source?.mint ?? mintWsTicket)(request);
+  const mint = source?.mint ?? mintWsTicket;
+  const { ticket, tickets } = await mint(request);
   const all = tickets && tickets.length > 0 ? tickets : [ticket];
   return { main: url(request, all[0]), channels: all.slice(1).map((t) => url(request, t)) };
 }
