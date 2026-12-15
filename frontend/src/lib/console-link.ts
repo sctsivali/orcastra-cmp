@@ -102,6 +102,16 @@ export function redeemConsoleLink(token: string): Promise<ConsoleLinkSession> {
   return pending;
 }
 
+/**
+ * The sentence to end the page with when a ticket refusal is for good, or null when asking again
+ * may work (an outage, a busy service, a ticket that was only late).
+ */
+export function endedFor(error: unknown): string | null {
+  const code = refusalCode(error);
+  if (code !== "session_ended" && code !== "access_ended") return null;
+  return error instanceof Error && error.message ? error.message : LINK_MESSAGES.sessionEnded;
+}
+
 /** A minter for lib/socket-source.ts: the request's target is fixed by the session, not by it. */
 export function consoleLinkMinter(session: string): (request: WsTicketRequest) => Promise<WsTicketResponse> {
   return () => post<WsTicketResponse>("tickets", { session });

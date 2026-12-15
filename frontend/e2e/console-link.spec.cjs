@@ -146,17 +146,45 @@ test("a key that loses access closes the console with a plain sentence", async (
   await expect(page.getByRole("button", { name: /sign in/i })).toHaveCount(0);
 });
 
-test("a session whose ticket is refused for good ends without a sign-in", async ({ page }) => {
+for (const [label, status, code, sentence] of [
+  ["the key lost access", 403, "access_ended", "This console is no longer available to you."],
+  ["the server ended the session", 401, "session_ended", "This console session has ended. Open the console again from where you started."],
+]) {
+  test(`a ticket refused for good ends the page when ${label}`, async ({ page }) => {
+    let minted = 0;
+    await openLink(page, {
+      tickets: (route) => {
+        minted += 1;
+        return route.fulfill({ status, json: { detail: { code, message: sentence } } });
+      },
+    });
+
+    // The ended page, in the server's words: no console chrome, no Reconnect that cannot work.
+    await expect(page.getByRole("heading", { name: "Console Session Ended" })).toBeVisible();
+    await expect(page.getByText(sentence)).toBeVisible();
+    await expect(page.getByRole("button", { name: /reconnect|sign in|try again/i })).toHaveCount(0);
+    expect(minted, "a refusal for good is not asked again").toBe(1);
+    // And the tab forgets the session: a reload opens nothing.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByText(/opens from a console link/)).toBeVisible();
+  });
+}
+
+test("an outage at the ticket step keeps the console page and tries again", async ({ page }) => {
+  let minted = 0;
   await openLink(page, {
-    tickets: (route) =>
-      route.fulfill({
-        status: 403,
-        json: { detail: { code: "access_ended", message: "This console is no longer available to you." } },
-      }),
+    tickets: (route, n) => {
+      minted = n;
+      return n === 1
+        ? route.fulfill({ status: 503, json: { detail: { code: "unavailable", message: "The console service is busy." } } })
+        : route.fulfill({ status: 201, json: { ticket: `e2e-link-ticket-${n}`, tickets: null, expires_in: 30 } });
+    },
+    onSocket: (socket) => ready(socket),
   });
 
-  await expect(page.getByRole("status").filter({ hasText: "This console is no longer available to you." })).toBeVisible();
-  await expect(page.getByRole("button", { name: /sign in/i })).toHaveCount(0);
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+  expect(minted).toBeGreaterThan(1);
+  await expect(page.getByRole("heading", { name: "Console Session Ended" })).toHaveCount(0);
 });
 
 test("the session's end replaces the console with an ended page", async ({ page }) => {

@@ -31,7 +31,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { toast } from "@/hooks/use-toast";
-import { LINK_MESSAGES, consoleLinkMinter, type ConsoleLinkSession } from "@/lib/console-link";
+import { LINK_MESSAGES, consoleLinkMinter, endedFor, type ConsoleLinkSession } from "@/lib/console-link";
 import { SocketSourceContext, type SocketSource } from "@/lib/socket-source";
 import type { KeyCombo } from "@/lib/spice/keys";
 import { cn, formatClockTime } from "@/lib/utils";
@@ -63,7 +63,14 @@ function kindLabel(session: ConsoleLinkSession): string {
   return session.console_type === "vga" ? "Display" : "Serial Console";
 }
 
-export function ConsoleLinkView({ session, onEnded }: { session: ConsoleLinkSession; onEnded: () => void }) {
+export function ConsoleLinkView({
+  session,
+  onEnded,
+}: {
+  session: ConsoleLinkSession;
+  /** The session is over: its time is up, or the server ended it (`message`, in its words). */
+  onEnded: (message?: string) => void;
+}) {
   const branding = usePublicBranding();
   const name = branding?.app_name ?? BUILT_IN_NAME;
   const graphical = session.kind === "console" && session.console_type === "vga";
@@ -75,19 +82,33 @@ export function ConsoleLinkView({ session, onEnded }: { session: ConsoleLinkSess
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
 
-  const source = useMemo<SocketSource>(
-    () => ({
-      mint: consoleLinkMinter(session.session),
+  const source = useMemo<SocketSource>(() => {
+    const mint = consoleLinkMinter(session.session);
+    let over = false;
+    return {
+      // A ticket refused for good (the server ended the session, or the key lost it) ends the
+      // page: asking again cannot work, so no Reconnect is left on screen to suggest it might.
+      mint: async (request) => {
+        try {
+          return await mint(request);
+        } catch (error) {
+          const ended = endedFor(error);
+          if (ended !== null) {
+            over = true;
+            onEndedRef.current(ended);
+          }
+          throw error;
+        }
+      },
       recovery: {
         // No sign-in behind this page: a refused ticket means the session is over once its time
-        // is up; before that one more ticket settles it (a spent or late ticket).
-        refresh: async () => (Date.now() < session.expires_at * 1000 ? "unchanged" : "revoked"),
+        // is up or the server said so; otherwise one more ticket settles it (a spent or late one).
+        refresh: async () => (!over && Date.now() < session.expires_at * 1000 ? "unchanged" : "revoked"),
         reauthenticate: () => false,
         sessionEndedMessage: LINK_MESSAGES.sessionEnded,
       },
-    }),
-    [session.session, session.expires_at],
-  );
+    };
+  }, [session.session, session.expires_at]);
 
   useEffect(() => {
     document.title = `${session.instance} ${kindLabel(session).toLowerCase()}`;

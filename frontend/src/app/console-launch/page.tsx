@@ -35,7 +35,7 @@ type Phase =
   | { name: "opening" }
   | { name: "refused"; message: string; retry: boolean }
   | { name: "ready"; session: ConsoleLinkSession }
-  | { name: "ended" };
+  | { name: "ended"; message: string };
 
 /** What a refused redeem tells the customer, and whether trying again can help. */
 function refusal(error: unknown): { message: string; retry: boolean } {
@@ -82,9 +82,9 @@ export default function ConsoleLinkPage() {
     setPhase(kept ? { name: "ready", session: kept } : { name: "refused", message: LINK_MESSAGES.noLink, retry: false });
   }, [open, router]);
 
-  const ended = useCallback(() => {
+  const ended = useCallback((message?: string) => {
     forgetSession();
-    setPhase({ name: "ended" });
+    setPhase({ name: "ended", message: message ?? LINK_MESSAGES.sessionEnded });
   }, []);
 
   switch (phase.name) {
@@ -99,7 +99,7 @@ export default function ConsoleLinkPage() {
         />
       );
     case "ended":
-      return <ConsoleLinkNotice tone="ended" message={LINK_MESSAGES.sessionEnded} />;
+      return <ConsoleLinkNotice tone="ended" message={phase.message} />;
     case "ready":
       return <ConsoleLinkView session={phase.session} onEnded={ended} />;
   }
