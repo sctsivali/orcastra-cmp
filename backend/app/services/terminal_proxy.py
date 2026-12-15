@@ -108,7 +108,7 @@ class TerminalProxy:
             await self._relay()
         except SessionSetupError as exc:
             logger.info("Terminal for %s did not start: %s", self._label, exc)
-            await self._refuse(str(exc), CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE)
+            await self._refuse(exc.told_to(self.key_actor is not None), CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE)
         except MigrationFenceConflict as exc:
             await self._refuse(str(exc.detail), ws_close.FENCED, reason="migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type

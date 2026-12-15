@@ -241,9 +241,11 @@ class ConsoleService:
         instance_type = instance.get("type", "container")
         status = instance.get("status", "Unknown")
         if console_type == "vga" and instance_type != "virtual-machine":
-            raise SessionSetupError("The graphical console is only available for virtual machines", retryable=False)
+            raise SessionSetupError(
+                "The graphical console is only available for virtual machines", retryable=False, customer_safe=True,
+            )
         if status != "Running":
-            raise SessionSetupError(f"The instance is not running (status: {status})", retryable=False)
+            raise SessionSetupError(f"The instance is not running (status: {status})", retryable=False, customer_safe=True)
 
         client = lxd_client(host)
         if client is None:

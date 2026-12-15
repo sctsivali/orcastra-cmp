@@ -118,7 +118,7 @@ class TerminalService:
         instance = read_instance(host, project, instance_name)
         status = instance.get("status", "Unknown")
         if status != "Running":
-            raise SessionSetupError(f"The instance is not running (status: {status})", retryable=False)
+            raise SessionSetupError(f"The instance is not running (status: {status})", retryable=False, customer_safe=True)
         if shell is None:
             shell = self.get_shell_command(instance.get("type", "container"))
 
@@ -128,7 +128,7 @@ class TerminalService:
         # LXD accepts an exec on a VM whose agent is down and only then drops its sockets,
         # so the reason has to be found before submitting it.
         if self._vm_agent_unreachable(client, instance, instance_name, project):
-            raise SessionSetupError(_NO_AGENT_MESSAGE, retryable=False)
+            raise SessionSetupError(_NO_AGENT_MESSAGE, retryable=False, customer_safe=True)
         exec_data = {
             "command": shell,
             "environment": {
@@ -152,7 +152,7 @@ class TerminalService:
             message = str(operation.get("error") or response.status_code)
             # An exec into a VM needs its lxd-agent; say so rather than the daemon's wording.
             if "agent" in message.lower():
-                raise SessionSetupError(_NO_AGENT_MESSAGE, retryable=False)
+                raise SessionSetupError(_NO_AGENT_MESSAGE, retryable=False, customer_safe=True)
             raise SessionSetupError(f"The cluster refused the shell: {message}", retryable=False)
         base, _ssl = connection_material(host)
         operation_id, data_url, control_url = operation_urls(base, operation)

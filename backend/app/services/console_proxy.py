@@ -117,7 +117,9 @@ class ConsoleProxy:
                 await self._run_own_operation(started)
         except SessionSetupError as exc:
             logger.info("Console %s for %s did not start: %s", self.console_type, self._label, exc)
-            await close_browser(self.browser_ws, CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE, str(exc))
+            await close_browser(
+                self.browser_ws, CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE, exc.told_to(self.key_actor is not None),
+            )
         except MigrationFenceConflict:
             await close_browser(self.browser_ws, ws_close.FENCED, "migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
@@ -154,7 +156,8 @@ class ConsoleProxy:
             try:
                 info = await self._open_operation()
             except Exception as exc:
-                await store.fail(group, str(exc) if isinstance(exc, SessionSetupError) else "The console could not start")
+                told = exc.told_to(self.key_actor is not None) if isinstance(exc, SessionSetupError) else None
+                await store.fail(group, told or "The console could not start")
                 raise
             await store.publish(group, {
                 "data_url": info["ws_url"],
@@ -192,7 +195,8 @@ class ConsoleProxy:
                 await self._flush_once(store, group)
             return
         if record and record.get("failed"):
-            raise SessionSetupError(str(record["failed"]), retryable=False)
+            # Already the sentence the owner channel was told, for this same page.
+            raise SessionSetupError(str(record["failed"]), retryable=False, customer_safe=True)
         logger.warning("No shared SPICE operation appeared for %s; this channel opens its own", self._label)
         await self._run_own_operation(started)
 

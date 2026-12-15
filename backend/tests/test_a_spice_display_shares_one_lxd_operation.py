@@ -321,3 +321,17 @@ async def test_a_refused_record_ends_the_wait_at_once(store, caplog):
         assert await store.wait_for(GROUP, timeout=5) is None
     assert _time.monotonic() - started < 1
     assert len([r for r in caplog.records if "another display" in r.getMessage()]) == 1
+
+
+async def test_a_console_links_display_never_learns_the_cluster_from_a_setup_error(cluster, store):
+    from app.services.session_models import KeyActor
+
+    cluster.refuse = SessionSetupError("Cannot reach cluster nuc2", retryable=True)
+    main_browser, display_browser = FakeBrowser(), FakeBrowser()
+    for browser in (main_browser, display_browser):
+        await console_proxy.ConsoleProxy(
+            browser, "vm-a", "nuc2", "default", "vga", user_email="", group=GROUP,
+            key_actor=KeyActor(api_key_id="k1", app_name="WHMCS"),
+        ).run()
+
+    assert "nuc2" not in main_browser.closed[1] and "nuc2" not in display_browser.closed[1]

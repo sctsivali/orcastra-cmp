@@ -190,3 +190,37 @@ def test_a_close_reason_fits_the_frame_on_a_character_boundary():
     assert len(reason.encode("utf-8")) <= 123
     assert reason.endswith("...")
     reason.encode("utf-8").decode("utf-8")
+
+
+def key_proxy(browser: FakeBrowser) -> terminal_proxy.TerminalProxy:
+    from app.services.session_models import KeyActor
+
+    return terminal_proxy.TerminalProxy(
+        browser, "vm-a", "nuc2", "default", user_email="", key_actor=KeyActor(api_key_id="k1", app_name="WHMCS"),
+    )
+
+
+@pytest.mark.parametrize("message,retryable", [
+    ("Cannot reach cluster nuc2", True),
+    ("The cluster refused the shell: open /var/lib/lxd/nuc2-pool: permission denied", False),
+])
+async def test_a_console_links_page_never_learns_the_cluster_from_a_setup_error(lxd, message, retryable):
+    lxd["state"]["refuse"] = SessionSetupError(message, retryable=retryable)
+    browser = FakeBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
+    await key_proxy(browser).run()
+
+    told = json.dumps([p for k, p in browser.sent if k == "json"]) + browser.closed[1]
+    assert "nuc2" not in told and "/var/lib" not in told
+    assert browser.closed[0] == (1011 if retryable else 4404)
+
+
+async def test_a_console_links_page_still_hears_what_names_only_its_instance(lxd):
+    lxd["state"]["refuse"] = SessionSetupError(
+        "The instance is not running (status: Stopped)", retryable=False, customer_safe=True,
+    )
+    browser = FakeBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
+    await key_proxy(browser).run()
+
+    assert browser.closed == (4404, "The instance is not running (status: Stopped)")
