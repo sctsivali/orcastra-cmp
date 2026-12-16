@@ -20,6 +20,8 @@ from tests._loopback_server import LoopbackServer
 
 TERMINAL = "/api/v1/terminal/ws/web-1"
 CONSOLE = "/api/v1/console/web-1/ws"
+LINK_TERMINAL = "/api/v1/console-launch/ws/terminal"
+LINK_CONSOLE = "/api/v1/console-launch/ws/console"
 DENIAL = {"websocket.http.response": {}}
 
 
@@ -100,6 +102,28 @@ def test_the_upgrade_past_the_budget_is_refused_with_429_before_accept():
     headers = dict(start["headers"])
     assert 1 <= int(headers[b"retry-after"]) <= 60
     assert not any(m["type"] == "websocket.accept" for m in refused.sent), "nothing is held open"
+
+
+@pytest.mark.parametrize("path", [LINK_TERMINAL, LINK_CONSOLE])
+def test_a_console_links_sockets_share_the_budget(path):
+    # A console link's sockets take any caller and refuse a bad ticket after accepting, so a
+    # client with junk tickets could hold slots there too.
+    limiter = _middleware(limit=3)
+    for _ in range(3):
+        _Upgrade(limiter, path, "203.0.113.5")
+
+    refused = _Upgrade(limiter, path, "203.0.113.5")
+
+    assert refused.reached is False
+    assert refused.refused_status == 429
+
+
+def test_a_console_link_socket_counts_against_the_operator_sockets_of_its_client():
+    limiter = _middleware(limit=2)
+    _Upgrade(limiter, LINK_TERMINAL, "203.0.113.5")
+    _Upgrade(limiter, LINK_CONSOLE, "203.0.113.5")
+
+    assert _Upgrade(limiter, TERMINAL, "203.0.113.5").reached is False
 
 
 def test_without_the_denial_extension_it_closes_before_accept():
