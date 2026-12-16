@@ -502,8 +502,11 @@ class RequestSecurityMiddleware(BaseHTTPMiddleware):
         )
 
 
-# A terminal socket, or a console socket (one per SPICE channel). The feeds are not counted here.
-_INTERACTIVE_SOCKET_PATH = re.compile(r"/(?:terminal/ws/[^/]+|console/[^/]+/ws)$")
+# A terminal socket, a console socket (one per SPICE channel), or either one opened by a console
+# link, which any caller can reach without a session. The feeds are not counted here.
+_INTERACTIVE_SOCKET_PATH = re.compile(
+    r"/(?:terminal/ws/[^/]+|console/[^/]+/ws|console-launch/ws/(?:terminal|console))$"
+)
 
 
 class InteractiveSocketLimitMiddleware:
