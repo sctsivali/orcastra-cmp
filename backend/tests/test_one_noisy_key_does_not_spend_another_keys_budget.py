@@ -176,10 +176,13 @@ class SpendPlacementTests(unittest.TestCase):
 
         from app.routers.integrations import validate_api_key
 
+        from app.routers.integrations import refuse_an_unusable_key
+
         source = inspect.getsource(validate_api_key)
         self.assertIn("consume_api_key_budget", source)
+        self.assertIn("has expired", inspect.getsource(refuse_an_unusable_key))
         self.assertLess(
-            source.index("has expired"),
+            source.index("refuse_an_unusable_key(metadata)"),
             source.index("consume_api_key_budget"),
             "the budget is spent before the state checks, so an expired key can still spend it",
         )

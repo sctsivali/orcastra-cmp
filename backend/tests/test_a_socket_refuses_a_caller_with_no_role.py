@@ -29,7 +29,7 @@ def _socket(**query: str) -> SimpleNamespace:
 
 def _identify_as(monkeypatch: pytest.MonkeyPatch, user: Optional[AuthenticatedUser]) -> None:
     """The ticket path: a redeemed ticket names this caller."""
-    async def redeemed(_kind, _websocket, _ticket):
+    async def redeemed(_kind, _websocket, _ticket, **_target):
         return user
 
     monkeypatch.setattr(ws_auth, "_redeemed", redeemed)

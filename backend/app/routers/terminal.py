@@ -7,9 +7,9 @@ from fastapi import APIRouter, WebSocket, Query, Depends
 
 from app.services.terminal_proxy import TerminalProxy
 from app.services.activity_logger import get_activity_logger
-from app.core.dependencies import AuthenticatedUser
 from app.core.instance_access import verify_instance_access
 from app.core import ws_close
+from app.core.auth import AuthenticatedUser
 from app.core.ws_auth import refusal_of, ws_user
 from app.services.ws_session_guard import instance_session_check, reauthorize_while_open
 from app.core.org_scope import set_org_scope_for_ws
@@ -56,7 +56,6 @@ async def terminal_websocket(
     if _settings.auth_enabled and user is None:
         await ws_close.refuse(websocket, *refusal_of(websocket))
         return
-
     await set_org_scope_for_ws(user, interactive=True)
 
     # important: this is the socket's organisation boundary; the break-glass gate below does not

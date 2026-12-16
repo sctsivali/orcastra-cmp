@@ -5,25 +5,16 @@
  * already carries the name, logo and accent. No one is signed in yet to have other branding.
  */
 
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { PublicBrandingProvider } from "@/components/branding/public-branding-context";
-import { hexToHSL } from "@/lib/color";
+import { publicAccentStyle } from "@/lib/public-accent";
 import { getPublicBranding } from "@/lib/server/public-branding";
-
-function accentStyle(accent: string | null | undefined): CSSProperties | undefined {
-  const hsl = accent ? hexToHSL(accent) : null;
-  if (!hsl) return undefined;
-  const triplet = `${hsl.h} ${hsl.s}% ${hsl.l}%`;
-  // --primary and --ring are bound on :root, so they are set here directly rather than through
-  // the --personalization-accent-* variables, which a descendant cannot re-resolve.
-  return { "--primary": triplet, "--ring": triplet } as CSSProperties;
-}
 
 export default async function AuthLayout({ children }: { children: ReactNode }) {
   const branding = await getPublicBranding();
   return (
     <PublicBrandingProvider value={branding}>
-      <div style={accentStyle(branding?.accent_color)}>{children}</div>
+      <div style={publicAccentStyle(branding?.accent_color)}>{children}</div>
     </PublicBrandingProvider>
   );
 }

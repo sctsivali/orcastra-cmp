@@ -32,6 +32,56 @@ class SessionStatus(str, Enum):
     DISCONNECTED = "disconnected"
 
 
+@dataclass(frozen=True)
+class KeyActor:
+    """The integration key behind a session opened from a console link, and the customer it named.
+
+    The subject is what the integration said, never verified: it is shown and audited as a claim.
+    """
+    api_key_id: str
+    app_name: Optional[str] = None
+    subject_external_id: Optional[str] = None
+    subject_email: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "api_key_id": self.api_key_id,
+            "app_name": self.app_name,
+            "subject_external_id": self.subject_external_id,
+            "subject_email": self.subject_email,
+        }
+
+    def to_sealed_dict(self) -> Dict[str, Any]:
+        """to_dict with the customer sealed, for the registry hash every worker publishes to: the
+        session lives there for hours, and the customer is kept in Redis only encrypted."""
+        from app.core.console_launch import ConsoleSubject, seal_subject
+        from app.core.encryption import EncryptionError
+
+        subject = ConsoleSubject(external_id=self.subject_external_id, email=self.subject_email)
+        try:
+            sealed = seal_subject(subject)
+        except EncryptionError:
+            sealed = None  # published without its customer rather than in the clear
+        return {"api_key_id": self.api_key_id, "app_name": self.app_name, "subject_sealed": sealed}
+
+    @classmethod
+    def from_dict(cls, body: Any) -> Optional["KeyActor"]:
+        if not isinstance(body, dict) or not body.get("api_key_id"):
+            return None
+        external_id, email = body.get("subject_external_id"), body.get("subject_email")
+        if body.get("subject_sealed"):
+            from app.core.console_launch import unseal_subject
+
+            subject = unseal_subject(body["subject_sealed"])
+            external_id, email = subject.external_id, subject.email
+        return cls(
+            api_key_id=str(body["api_key_id"]),
+            app_name=body.get("app_name"),
+            subject_external_id=external_id,
+            subject_email=email,
+        )
+
+
 @dataclass
 class BandwidthSample:
     """Single bandwidth measurement sample."""
@@ -54,6 +104,8 @@ class SessionInfo:
     target_organization_id: Optional[int] = None
     target_org_slug: Optional[str] = None
     break_glass_grant_id: Optional[int] = None
+    # Set only for a session an integration key opened from a console link.
+    key_actor: Optional[KeyActor] = None
     status: SessionStatus = SessionStatus.CONNECTING
     started_at: float = field(default_factory=time.time)
     ended_at: Optional[float] = None
@@ -166,6 +218,8 @@ class SessionInfo:
             # trail does.
             "target_org_slug": self.target_org_slug,
             "is_break_glass": self.break_glass_grant_id is not None,
+            # Who opened it when no person did: the key and the customer its link named.
+            "integration": self.key_actor.to_dict() if self.key_actor else None,
         }
 
     def to_snapshot(self, worker_id: str, now: Optional[float] = None) -> Dict[str, Any]:
@@ -190,6 +244,7 @@ class SessionInfo:
             "target_organization_id": self.target_organization_id,
             "target_org_slug": self.target_org_slug,
             "break_glass_grant_id": self.break_glass_grant_id,
+            "key_actor": self.key_actor.to_sealed_dict() if self.key_actor else None,
             "status": self.status.value,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -222,6 +277,7 @@ class SessionInfo:
             target_organization_id=snap.get("target_organization_id"),
             target_org_slug=snap.get("target_org_slug"),
             break_glass_grant_id=snap.get("break_glass_grant_id"),
+            key_actor=KeyActor.from_dict(snap.get("key_actor")),
         )
         session.status = SessionStatus(snap.get("status", SessionStatus.CONNECTED.value))
         session.started_at = float(snap.get("started_at") or time.time())

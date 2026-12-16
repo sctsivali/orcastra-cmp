@@ -66,7 +66,13 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { NodeLink } from "@/components/ui/node-link";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { actorHeaders } from "@/lib/auth-headers";
-import { GRAPHICS_SESSION_PROTOCOL, sessionProtocolLabel } from "@/lib/session-display";
+import {
+  GRAPHICS_SESSION_PROTOCOL,
+  sessionActor,
+  sessionEndLabel,
+  sessionProtocolLabel,
+  type SessionIntegration,
+} from "@/lib/session-display";
 import {
   sessionConnectionStatusDisplay,
   type SessionConnectionStatus,
@@ -86,6 +92,8 @@ interface SessionData {
   target_org_slug: string | null;
   is_break_glass: boolean;
   user: { id: string; email: string; role: string };
+  /** Set for a console link's session, which has no user. */
+  integration?: SessionIntegration | null;
   bandwidth: {
     download_bytes: number;
     upload_bytes: number;
@@ -105,10 +113,13 @@ interface AuditLogEntry {
   user_id: string;
   user_email: string;
   user_role: string;
+  integration?: SessionIntegration | null;
   duration_seconds: number | null;
   download_bytes: number | null;
   upload_bytes: number | null;
   is_break_glass: boolean;
+  /** Why a disconnect row's session ended; null on connect rows and rows from before it was kept. */
+  end_reason?: string | null;
   created_at: string;
 }
 
@@ -548,7 +559,7 @@ const SESSION_HISTORY = defineTable<AuditLogEntry>()({
       field: "event",
       label: "Event",
       sort: (l) => l.event_type,
-      search: (l) => l.event_type,
+      search: (l) => [l.event_type, sessionEndLabel(l.end_reason) ?? ""].join(" "),
       facet: (l) => l.event_type,
       facetSpec: { primary: true, format: formatLabel } },
     { field: "instance", label: "Instance", sort: (l) => l.instance_name, search: (l) => l.instance_name, filter: fromSort("text") },
@@ -912,7 +923,7 @@ function ActiveRow({ session, onSelect, scope }: {
               The personal view leaves it out, where it would repeat the signed-in user on every
               line. */}
           {scope === "org" && (
-            <TableSubText>{session.user.email || EMPTY_VALUE}</TableSubText>
+            <TableSubText>{sessionActor(session.user.email, session.integration) || EMPTY_VALUE}</TableSubText>
           )}
         </div>
       </TableCell>
@@ -985,10 +996,16 @@ function HistoryRow({ log, onSelect, scope }: {
   const { formatBytes } = useByteFormat();
   const isGraphics = log.protocol === GRAPHICS_SESSION_PROTOCOL;
   const protocolLabel = sessionProtocolLabel(log.protocol);
+  const endLabel = sessionEndLabel(log.end_reason);
 
   return (
     <TableRow className="hover:bg-muted/50">
-      <TableCell className="whitespace-nowrap">{formatLabel(log.event_type)}</TableCell>
+      <TableCell>
+        <div className="flex flex-col">
+          <span className="whitespace-nowrap">{formatLabel(log.event_type)}</span>
+          {endLabel && <TableSubText>{endLabel}</TableSubText>}
+        </div>
+      </TableCell>
       <TableCell>
         <div className="flex flex-col">
           <span className="font-medium">
@@ -1004,7 +1021,7 @@ function HistoryRow({ log, onSelect, scope }: {
               whose, and marks a break-glass entry as one. */}
           {scope === "org" && (
             <TableSubText>
-              {log.user_email || EMPTY_VALUE}
+              {sessionActor(log.user_email, log.integration) || EMPTY_VALUE}
               {log.is_break_glass ? " · break-glass" : ""}
             </TableSubText>
           )}

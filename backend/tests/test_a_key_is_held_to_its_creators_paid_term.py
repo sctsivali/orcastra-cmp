@@ -184,7 +184,9 @@ def _calls(function: str) -> set:
 
 
 def test_validate_api_key_holds_every_request_to_the_term() -> None:
-    assert "narrow_to_paid_term" in _calls("validate_api_key")
+    # Through the helper every key door shares (requests and console links alike).
+    assert "key_as_it_may_act_now" in _calls("validate_api_key")
+    assert "narrow_to_paid_term" in _calls("key_as_it_may_act_now")
 
 
 async def test_in_retention_the_key_does_not_reach_inside_a_guest(founder) -> None:

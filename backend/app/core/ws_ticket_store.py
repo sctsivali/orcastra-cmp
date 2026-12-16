@@ -195,7 +195,13 @@ class WsTicketStore:
             return None
         return claims_json
 
-    async def mint(self, user_key: str, claims_json: str) -> str:
+    async def mint(self, user_key: str, claims_json: str, *, ttl_seconds: Optional[int] = None) -> str:
+        """A new ticket for `claims_json`, counted against `user_key`'s budget.
+
+        `ttl_seconds` overrides the store's lifetime for this one entry (a console session lives
+        for hours where a socket ticket lives seconds).
+        """
+        ttl = int(ttl_seconds) if ttl_seconds is not None else self._ttl_seconds
         ticket = new_ticket()
         key = f"{self._ticket_prefix}:{ticket_digest(ticket)}"
         signed = self._sign(key, claims_json)
@@ -206,7 +212,7 @@ class WsTicketStore:
             try:
                 granted = await client.eval(
                     _MINT, 2, key, _budget_key(user_key, self._budget_prefix),
-                    signed, self._budget, BUDGET_WINDOW_SECONDS, self._ttl_seconds,
+                    signed, self._budget, BUDGET_WINDOW_SECONDS, ttl,
                 )
             except Exception as exc:  # noqa: BLE001 - refused, never minted somewhere else
                 logger.warning("WebSocket ticket mint failed: %s", type(exc).__name__)
@@ -223,8 +229,56 @@ class WsTicketStore:
                 raise TicketBudgetExceeded()
             self._spent[user_key] = (started, spent + 1)
             self._local = {k: v for k, v in self._local.items() if v[0] > now}
-            self._local[key] = (now + self._ttl_seconds, signed)
+            self._local[key] = (now + ttl, signed)
         return ticket
+
+    async def peek_digest(self, digest: str) -> Optional[str]:
+        """The claims stored under a ticket's digest, left in place; None when unknown or unsigned.
+
+        For an entry that is read many times while it lives (a console session), never for a
+        socket ticket: those are spent by `redeem`.
+        """
+        if not digest or len(digest) != 64:
+            return None
+        key = f"{self._ticket_prefix}:{digest}"
+        if self._redis_expected:
+            client = await self._shared_client()
+            if client is None:
+                raise TicketStoreUnavailable()
+            try:
+                return self._verified(key, await client.get(key))
+            except Exception as exc:  # noqa: BLE001 - unreadable is unavailable, never valid
+                logger.warning("Ticket store read failed: %s", type(exc).__name__)
+                raise TicketStoreUnavailable() from exc
+        with self._lock:
+            entry = self._local.get(key)
+        if entry is None or entry[0] <= time.monotonic():
+            return None
+        return self._verified(key, entry[1])
+
+    async def discard_digest(self, digest: str) -> None:
+        """Delete the entry under a ticket's digest. Best effort: a failure is logged, and whoever
+        calls this has already refused the request it was ending."""
+        if not digest or len(digest) != 64:
+            return
+        key = f"{self._ticket_prefix}:{digest}"
+        if self._redis_expected:
+            client = await self._shared_client()
+            if client is None:
+                return
+            try:
+                await client.delete(key)
+            except Exception as exc:  # noqa: BLE001 - see the docstring
+                logger.warning("Ticket store delete failed: %s", type(exc).__name__)
+            return
+        with self._lock:
+            self._local.pop(key, None)
+
+    async def peek(self, ticket: str) -> Optional[str]:
+        """`peek_digest` for the ticket itself."""
+        if not ticket or len(ticket) > 128:
+            return None
+        return await self.peek_digest(ticket_digest(ticket))
 
     async def redeem(self, ticket: str) -> Optional[str]:
         """The ticket's claims, deleted as they are read; None when unknown, spent or unsigned."""

@@ -26,9 +26,11 @@ for (const role of ["admin", "partner"]) {
 
     const nav = "Integrations sections";
     await expect(sectionLink(page, nav, "Desktop Control")).toHaveAttribute("aria-current", "true");
-    // Every section is on screen at every width; a horizontal scroller would hide the third one
+    // Every section is on screen at every width; a horizontal scroller would hide the last one
     // on a phone.
-    for (const label of ["API Keys", "Synced Organizations", "Desktop Control"]) {
+    // App Credentials is an administrator's section only.
+    const labels = ["API Keys", "Synced Organizations", "Desktop Control", ...(role === "admin" ? ["App Credentials"] : [])];
+    for (const label of labels) {
       await expect(sectionLink(page, nav, label)).toBeInViewport({ ratio: 1 });
     }
     await expect(page.getByRole("heading", { name: "Desktop Control", exact: true })).toBeVisible();

@@ -60,6 +60,9 @@ class TicketClaims:
     # One random id shared by the tickets of one SPICE display, so its channels can find the one
     # LXD operation they share (services/spice_session.py). Signed with the rest of the claims.
     group: Optional[str] = None
+    # Set only on a ticket minted for a console session an integration key opened
+    # (core/console_launch.py). Such a ticket names no person: the socket checks the key instead.
+    principal: Optional[Dict[str, Any]] = None
 
     def to_json(self) -> str:
         body = asdict(self)
@@ -83,6 +86,7 @@ class TicketClaims:
             session_exp=float(exp) if isinstance(exp, (int, float)) else None,
             minted_at=float(body["minted_at"]),
             group=str(body["group"]) if body.get("group") else None,
+            principal=dict(body["principal"]) if isinstance(body.get("principal"), dict) else None,
         )
 
     def user(self) -> AuthenticatedUser:

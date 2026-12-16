@@ -716,11 +716,12 @@ async def lifespan(app: FastAPI):
     # store that cannot reach it refuses mints with 503 and keeps trying.
     try:
         from app.core.config import configured_worker_count
+        from app.core.console_launch import get_launch_store, get_session_store
         from app.core.file_ticket import get_file_ticket_store
         from app.core.ws_ticket_store import get_ws_ticket_store, start_ticket_stores
 
         await start_ticket_stores(
-            (get_ws_ticket_store(), get_file_ticket_store()),
+            (get_ws_ticket_store(), get_file_ticket_store(), get_launch_store(), get_session_store()),
             redis_url=settings.redis_url,
             redis_enabled=settings.redis_enabled,
             workers=configured_worker_count(),
@@ -935,12 +936,15 @@ async def lifespan(app: FastAPI):
         tracker.stop_cleanup()
         tracker.stop_publisher()
         await get_session_registry().aclose()
+        from app.core.console_launch import get_launch_store, get_session_store
         from app.core.file_ticket import get_file_ticket_store
         from app.core.ws_ticket_store import get_ws_ticket_store
         from app.services.spice_session import get_spice_session_store
 
         await get_ws_ticket_store().aclose()
         await get_file_ticket_store().aclose()
+        await get_launch_store().aclose()
+        await get_session_store().aclose()
         await get_spice_session_store().aclose()
         logger.info("Session tracker cleanup and publisher stopped")
     except Exception:
@@ -1138,6 +1142,20 @@ Ensure your client certificates are properly configured.
     from app.routers.integrations import router as integrations_router, external_router as integrations_external_router
     app.include_router(integrations_router, prefix=settings.api_prefix)
     app.include_router(integrations_external_router, prefix=settings.api_prefix)
+    # Console links: a key mints one (integrations_console), the customer's page redeems it
+    # without a login (console_launch).
+    from app.routers.integrations_console import router as integrations_console_router
+    from app.routers.console_launch import router as console_launch_router
+    from app.routers.console_link_sockets import router as console_link_sockets_router
+    app.include_router(integrations_console_router, prefix=settings.api_prefix)
+    app.include_router(console_launch_router, prefix=settings.api_prefix)
+    app.include_router(console_link_sockets_router, prefix=settings.api_prefix)
+    # App credentials: a key reads allow-listed files (integrations_instance_credentials); an
+    # Administrator keeps the allow-list (credential_sources).
+    from app.routers.integrations_instance_credentials import router as instance_credentials_router
+    from app.routers.credential_sources import router as credential_sources_router
+    app.include_router(instance_credentials_router, prefix=settings.api_prefix)
+    app.include_router(credential_sources_router, prefix=settings.api_prefix)
 
     if settings.extensions_enabled:
         # important: the external router is included first. Both routers sit on the /extensions

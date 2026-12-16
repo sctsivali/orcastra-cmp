@@ -55,7 +55,7 @@ class _Instance:
 
 
 def _read(body: bytes, headers: Optional[Dict[str, str]] = None, path: str = "/etc/hostname"):
-    inst = _Instance(_Response(body, headers))
+    inst = _Instance(_Response(body, headers if headers is not None else {"X-LXD-type": "file"}))
     return inst, get_file(inst, {"path": path})
 
 
@@ -71,7 +71,7 @@ def test_a_file_larger_than_the_cap_is_truncated_rather_than_buffered() -> None:
 def test_the_cap_applies_as_chunks_arrive_not_to_the_finished_body() -> None:
     """Truncating a fully read body bounds the response while the worker has already held the
     whole file, plus a copy, in memory."""
-    inst = _Instance(_Response(b"B" * (FILE_READ_LIMIT * 3)))
+    inst = _Instance(_Response(b"B" * (FILE_READ_LIMIT * 3), {"X-LXD-type": "file"}))
     get_file(inst, {"path": "/dev/zero"})
     response = inst.api.files._response
     assert response.consumed <= FILE_READ_LIMIT + 65536, (
@@ -88,7 +88,7 @@ def test_a_file_at_the_cap_is_not_reported_as_truncated() -> None:
 
 def test_the_connection_is_released_even_when_the_read_stops_early() -> None:
     """A socket abandoned half-read goes back to the pool unusable."""
-    inst = _Instance(_Response(b"D" * (FILE_READ_LIMIT * 2)))
+    inst = _Instance(_Response(b"D" * (FILE_READ_LIMIT * 2), {"X-LXD-type": "file"}))
     get_file(inst, {"path": "/big"})
     assert inst.api.files._response.closed is True
 
@@ -130,6 +130,59 @@ def test_a_directory_lists_its_entries_rather_than_failing() -> None:
     assert result["type"] == "directory"
     assert result["entries"] == ["passwd", "shadow"]
     assert "content_base64" not in result
+
+
+# ── Incus, and a daemon that does not say what it found ────────────────────────────────────────
+
+def test_an_incus_directory_lists_its_entries_rather_than_reading_as_a_file() -> None:
+    """Incus names the type in X-Incus-type. Read as LXD only, a directory came back as a "file"
+    whose content was the listing."""
+    body = json.dumps({"metadata": ["passwd", "shadow"]}).encode("utf-8")
+    _, result = _read(body, {"X-Incus-type": "directory"}, path="/etc")
+    assert result["type"] == "directory"
+    assert result["entries"] == ["passwd", "shadow"]
+
+
+def test_an_incus_symlink_is_reported_as_a_symlink() -> None:
+    _, result = _read(b"/etc/shadow", {"X-Incus-type": "symlink"}, path="/etc/link")
+    assert result["type"] == "symlink"
+
+
+def test_incus_owner_and_mode_come_back_from_its_own_headers() -> None:
+    _, result = _read(
+        b"x", {"X-Incus-uid": "1000", "X-Incus-gid": "100", "X-Incus-mode": "0600", "X-Incus-type": "file"}
+    )
+    assert (result["uid"], result["gid"], result["mode"]) == ("1000", "100", "0600")
+    assert result["type"] == "file"
+
+
+def test_header_names_are_matched_whatever_their_case() -> None:
+    _, result = _read(b"x", {"x-incus-type": "symlink"}, path="/etc/link")
+    assert result["type"] == "symlink"
+
+
+@pytest.mark.parametrize(
+    "headers", [{}, {"X-LXD-type": ""}, {"X-Other": "file"}, {"X-Incus-type": "fifo"}, {"X-LXD-type": "File "}],
+)
+def test_a_daemon_that_does_not_say_what_it_found_is_refused_not_read_as_a_file(headers: Dict[str, str]) -> None:
+    """Defaulting a missing type to "file" failed open: whatever came back was handed over as a
+    file's content."""
+    inst = _Instance(_Response(b"secret-listing", headers))
+    with pytest.raises(HTTPException) as exc:
+        get_file(inst, {"path": "/etc/x"})
+    assert exc.value.status_code == 502
+    assert "secret-listing" not in str(exc.value.detail)
+    assert inst.api.files._response.closed is True
+
+
+def test_a_write_names_mode_and_owner_in_both_daemons_headers() -> None:
+    """Incus reads X-Incus-*; without it a requested 0600 would land with the daemon's default."""
+    inst = _Instance()
+    put_file(inst, {"path": "/tmp/m", "content": "x", "mode": "0600", "uid": 1000, "gid": 1000})
+    headers = inst.api.files.posted[0]["headers"]
+    for prefix in ("X-LXD-", "X-Incus-"):
+        assert headers[f"{prefix}mode"] == "0600"
+        assert headers[f"{prefix}uid"] == "1000" and headers[f"{prefix}gid"] == "1000"
 
 
 # ── the path ───────────────────────────────────────────────────────────────────────────────────

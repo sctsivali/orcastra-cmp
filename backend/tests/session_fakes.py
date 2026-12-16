@@ -28,8 +28,24 @@ class FakePipeline:
     def expire(self, key: str, seconds: int) -> None:
         self._ops.append(("expire", key, seconds))
 
-    async def execute(self) -> None:
+    def zremrangebyscore(self, key: str, low: Any, high: float) -> None:
+        self._ops.append(("zremrangebyscore", key, low, high))
+
+    def zadd(self, key: str, mapping: Dict[str, float]) -> None:
+        self._ops.append(("zadd", key, mapping))
+
+    def zcard(self, key: str) -> None:
+        self._ops.append(("zcard", key))
+
+    def delete(self, key: str) -> None:
+        self._ops.append(("delete", key))
+
+    def getdel(self, key: str) -> None:
+        self._ops.append(("getdel", key))
+
+    async def execute(self) -> List[Any]:
         self._redis.raise_if_armed()
+        results: List[Any] = []
         for op in self._ops:
             if op[0] == "hset":
                 self._redis.store.setdefault(op[1], {}).update(op[2])
@@ -37,8 +53,13 @@ class FakePipeline:
                 self._redis.field_ttls[op[1]] = {f: op[2] for f in op[3]}
             elif op[0] == "expire":
                 self._redis.key_ttl[op[1]] = op[2]
+            elif op[0] in ("zremrangebyscore", "zadd", "zcard", "delete", "getdel"):
+                results.append(await getattr(self._redis, op[0])(*op[1:]))
+                continue
+            results.append(True)
         self._redis.publishes += 1
         self._ops = []
+        return results
 
 
 class FakeAsyncRedis:
@@ -75,6 +96,52 @@ class FakeAsyncRedis:
             if bucket.pop(f, None) is not None:
                 removed += 1
         return removed
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.raise_if_armed()
+        self.store[key] = value  # type: ignore[assignment]
+        if ex is not None:
+            self.key_ttl[key] = ex
+        return True
+
+    async def getdel(self, key: str) -> str | None:
+        self.raise_if_armed()
+        self.key_ttl.pop(key, None)
+        value = self.store.pop(key, None)
+        return value if isinstance(value, str) else None
+
+    async def delete(self, *keys: str) -> int:
+        self.raise_if_armed()
+        gone = 0
+        for key in keys:
+            self.key_ttl.pop(key, None)
+            gone += self.store.pop(key, None) is not None
+        return gone
+
+    # Sorted sets, for the console-link socket leases: member -> score.
+    async def zadd(self, key: str, mapping: Dict[str, float]) -> int:
+        self.raise_if_armed()
+        bucket = self.store.setdefault(key, {})
+        added = sum(1 for member in mapping if member not in bucket)
+        bucket.update(mapping)
+        return added
+
+    async def zrem(self, key: str, *members: str) -> int:
+        self.raise_if_armed()
+        bucket = self.store.get(key, {})
+        return sum(1 for member in members if bucket.pop(member, None) is not None)
+
+    async def zremrangebyscore(self, key: str, low: Any, high: float) -> int:
+        self.raise_if_armed()
+        bucket = self.store.get(key, {})
+        gone = [member for member, score in bucket.items() if score <= high]
+        for member in gone:
+            bucket.pop(member)
+        return len(gone)
+
+    async def zcard(self, key: str) -> int:
+        self.raise_if_armed()
+        return len(self.store.get(key, {}))
 
     async def aclose(self) -> None:
         return None

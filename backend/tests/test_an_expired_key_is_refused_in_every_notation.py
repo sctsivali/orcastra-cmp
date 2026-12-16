@@ -251,14 +251,17 @@ def test_the_expiry_decision_is_made_in_one_place() -> None:
             "how one ended up inside a broad except and the other outside any try"
         )
 
-    for name in ("validate_api_key", "validate_api_key_endpoint"):
-        function = _function("integrations.py", name)
-        calls = {
+    def calls(name: str) -> set:
+        return {
             getattr(node.func, "id", None)
-            for node in ast.walk(function)
+            for node in ast.walk(_function("integrations.py", name))
             if isinstance(node, ast.Call)
         }
-        assert "is_expired" in calls, f"{name} no longer asks whether the key has expired"
+
+    # validate_api_key asks through refuse_an_unusable_key, which the console-link gate also runs.
+    assert "is_expired" in calls("refuse_an_unusable_key")
+    assert "refuse_an_unusable_key" in calls("validate_api_key"), "validate_api_key no longer asks whether the key has expired"
+    assert "is_expired" in calls("validate_api_key_endpoint"), "validate_api_key_endpoint no longer asks whether the key has expired"
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ test script what arrives, with every wait ending on an event rather than a sleep
 """
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple
 
 from websockets.exceptions import ConnectionClosedError
@@ -19,6 +20,8 @@ class FakeBrowser:
         self.sent: List[Tuple[str, Any]] = []
         self.closed: Optional[Tuple[int, str]] = None
         self.close_event = asyncio.Event()
+        # Starlette's per-socket state, where a server-side close notes its reason.
+        self.state = SimpleNamespace()
 
     # Driven by the test.
     def type_bytes(self, data: bytes) -> None:
@@ -79,7 +82,9 @@ class FakeLxdSocket:
         self.received.append(data)
 
     async def close(self) -> None:
+        # A closed socket ends its iteration, as the websockets library's does.
         self.closed.set()
+        self.frames.put_nowait(None)
 
     def __aiter__(self) -> "FakeLxdSocket":
         return self
@@ -112,6 +117,7 @@ class FakeTracker:
         self.registered: List[dict] = []
         self.connected: List[str] = []
         self.unregistered: List[str] = []
+        self.ended: List[Tuple[str, Optional[str]]] = []
 
     def register(self, *, session_id: str, **kwargs: Any) -> FakeSession:
         session = FakeSession(session_id)
@@ -122,5 +128,6 @@ class FakeTracker:
     def mark_connected(self, session_id: str) -> None:
         self.connected.append(session_id)
 
-    def unregister(self, session_id: str) -> None:
+    def unregister(self, session_id: str, end_reason: Optional[str] = None) -> None:
         self.unregistered.append(session_id)
+        self.ended.append((session_id, end_reason))

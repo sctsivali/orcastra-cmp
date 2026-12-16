@@ -42,6 +42,7 @@ AccessCheck = Callable[[AuthenticatedUser], Awaitable[None]]
 
 
 async def _close(websocket: WebSocket, code: int, reason: str) -> None:
+    ws_close.note_server_close(websocket, reason)
     try:
         await websocket.close(code=code, reason=reason)
     except Exception:  # noqa: BLE001 - the socket may already be gone

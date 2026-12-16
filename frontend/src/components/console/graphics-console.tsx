@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { cn } from "@/lib/utils";
 import { reauthenticate } from "@/lib/reauth";
+import { useSocketSource } from "@/lib/socket-source";
 import { sendCombo, type SpiceInputConnection } from "@/lib/spice/input";
 import type { KeyCombo } from "@/lib/spice/keys";
 import {
@@ -108,6 +109,9 @@ export const GraphicsConsole = forwardRef<GraphicsConsoleHandle, GraphicsConsole
   const callbacks = useRef({ onStatus, onStats, onAgent, onMouseMode, onGuestClipboard, onView });
   callbacks.current = { onStatus, onStats, onAgent, onMouseMode, onGuestClipboard, onView };
 
+  // A console-link page supplies its own tickets and recovery (lib/socket-source.ts).
+  const source = useSocketSource();
+
   useEffect(() => {
     const session = new SpiceSession(screenId, { instanceName, host, project }, {
       onStatus: (next, why, hint) => {
@@ -134,14 +138,14 @@ export const GraphicsConsole = forwardRef<GraphicsConsoleHandle, GraphicsConsole
           const others = list.filter((t) => t.id !== event.id);
           return event.state === "sending" ? [...others, event] : [...others, event].slice(-5);
         }),
-    });
+    }, source);
     sessionRef.current = session;
     void session.connect();
     return () => {
       session.dispose();
       sessionRef.current = null;
     };
-  }, [screenId, instanceName, host, project]);
+  }, [screenId, instanceName, host, project, source]);
 
   // The space the picture gets: drives fit and the guest's resolution.
   useEffect(() => {

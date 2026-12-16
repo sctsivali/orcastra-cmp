@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 
-export const INTEGRATIONS_SECTIONS = ["keys", "organizations", "desktop-control"] as const;
+export const INTEGRATIONS_SECTIONS = ["keys", "organizations", "desktop-control", "app-credentials"] as const;
 export type IntegrationsSection = (typeof INTEGRATIONS_SECTIONS)[number];
 
 /** Its own module so a key card can reach the tab shell without importing it (a cycle). */

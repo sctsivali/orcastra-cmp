@@ -34,10 +34,12 @@ from app.services.interactive_relay import (
     CLOSE_UPSTREAM,
     OutputWindow,
     close_browser,
+    end_reason,
+    stop_relay,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
-from app.services.session_models import new_session_id
+from app.services.session_models import KeyActor, new_session_id
 from app.services.session_tracker import SessionProtocol, get_session_tracker
 from app.services.spice_session import RENEW_EVERY_SECONDS, get_spice_session_store
 
@@ -67,6 +69,7 @@ class ConsoleProxy:
         target_organization_id: Optional[int] = None,
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
+        key_actor: Optional[KeyActor] = None,
         group: Optional[str] = None,
         share_operation: bool = True,
         watch_power: Optional[PowerWatch] = None,
@@ -82,6 +85,7 @@ class ConsoleProxy:
         self.target_organization_id = target_organization_id
         self.target_org_slug = target_org_slug
         self.break_glass_grant_id = break_glass_grant_id
+        self.key_actor = key_actor
         self.group = group if (share_operation and console_type == "vga") else None
         self._watch_power = watch_power
         self._operation_id: Optional[str] = None
@@ -114,7 +118,9 @@ class ConsoleProxy:
                 await self._run_own_operation(started)
         except SessionSetupError as exc:
             logger.info("Console %s for %s did not start: %s", self.console_type, self._label, exc)
-            await close_browser(self.browser_ws, CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE, str(exc))
+            await close_browser(
+                self.browser_ws, CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE, exc.told_to(self.key_actor is not None),
+            )
         except MigrationFenceConflict:
             await close_browser(self.browser_ws, ws_close.FENCED, "migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
@@ -151,7 +157,8 @@ class ConsoleProxy:
             try:
                 info = await self._open_operation()
             except Exception as exc:
-                await store.fail(group, str(exc) if isinstance(exc, SessionSetupError) else "The console could not start")
+                told = exc.told_to(self.key_actor is not None) if isinstance(exc, SessionSetupError) else None
+                await store.fail(group, told or "The console could not start")
                 raise
             await store.publish(group, {
                 "data_url": info["ws_url"],
@@ -189,7 +196,8 @@ class ConsoleProxy:
                 await self._flush_once(store, group)
             return
         if record and record.get("failed"):
-            raise SessionSetupError(str(record["failed"]), retryable=False)
+            # Already the sentence the owner channel was told, for this same page.
+            raise SessionSetupError(str(record["failed"]), retryable=False, customer_safe=True)
         logger.warning("No shared SPICE operation appeared for %s; this channel opens its own", self._label)
         await self._run_own_operation(started)
 
@@ -296,6 +304,8 @@ class ConsoleProxy:
                 target_organization_id=self.target_organization_id,
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
+                key_actor=self.key_actor,
+                stop=self._stop,
             )
         self._audit("success")
         self._operation_id = str(info.get("operation_id") or "") or None
@@ -316,6 +326,9 @@ class ConsoleProxy:
             tracker.mark_connected(self._session.session_id)
         return info
 
+    async def _stop(self) -> None:
+        await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
+
     def _audit(self, result: str, error: Optional[str] = None) -> None:
         details: Dict[str, Any] = {
             "transport": "websocket",
@@ -323,8 +336,22 @@ class ConsoleProxy:
             "shared_operation": self.role == "owner",
             "break_glass_grant_id": self.break_glass_grant_id,
         }
+        action = "console.session.create"
+        if self.key_actor is not None:
+            # Opened from a console link: the key is the actor, the subject a claim it made.
+            action = "integration.instance.console_open"
+            details.update({
+                "kind": "console",
+                "api_key_id": self.key_actor.api_key_id,
+                "app_name": self.key_actor.app_name,
+                "subject": {
+                    "external_id": self.key_actor.subject_external_id,
+                    "email": self.key_actor.subject_email,
+                },
+                "claimed_user_email": self.key_actor.subject_email,
+            })
         kwargs: Dict[str, Any] = dict(
-            action="console.session.create",
+            action=action,
             target_type="instance",
             target_id=self.instance_name,
             target_host=self.host,
@@ -497,7 +524,8 @@ class ConsoleProxy:
             except Exception as exc:  # noqa: BLE001 - the mark expires on its own
                 logger.debug("SPICE display mark cleanup failed: %s", type(exc).__name__)
         if self._session is not None:
-            get_session_tracker().unregister(self._session.session_id)
+            reason = await end_reason(self.browser_ws, self.host, self._session.session_id)
+            get_session_tracker().unregister(self._session.session_id, end_reason=reason)
 
 
 def _bounded(value: Any, default: int, low: int, high: int) -> int:

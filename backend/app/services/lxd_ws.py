@@ -65,12 +65,25 @@ class SessionSetupError(Exception):
     """An interactive session could not start. ``retryable`` says whether trying again may help.
 
     important: the message reaches the operator (as the socket's close reason), so it names the
-    instance state or the cluster, never an operation URL or secret.
+    instance state or the cluster, never an operation URL or secret. A console link's customer is
+    told it only when ``customer_safe`` says it names nothing past the instance (its state, its
+    agent); anything else, the cluster or the daemon's own words, becomes a fixed sentence.
     """
 
-    def __init__(self, message: str, *, retryable: bool) -> None:
+    def __init__(self, message: str, *, retryable: bool, customer_safe: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.customer_safe = customer_safe
+
+    def told_to(self, customer: bool) -> str:
+        """The sentence the browser gets; ``customer`` is a console link's page."""
+        if not customer or self.customer_safe:
+            return str(self)
+        return _CUSTOMER_RETRY if self.retryable else _CUSTOMER_UNAVAILABLE
+
+
+_CUSTOMER_RETRY = "The instance cannot be reached right now. Try again shortly."
+_CUSTOMER_UNAVAILABLE = "The session could not start. Contact your provider if this continues."
 
 
 _ssl_lock = threading.Lock()
@@ -128,7 +141,7 @@ def read_instance(host: str, project: str, instance_name: str) -> Dict[str, Any]
     try:
         response = client.api.instances[safe_segment(instance_name)].get(params=params)
     except NotFound as missing:
-        raise SessionSetupError(f"Instance {instance_name} was not found", retryable=False) from missing
+        raise SessionSetupError(f"Instance {instance_name} was not found", retryable=False, customer_safe=True) from missing
     except Exception as first:  # noqa: BLE001 - a pooled client can be stale; rebuild it once
         logger.info("Instance read on %s failed with the pooled client (%s); reconnecting", host, type(first).__name__)
         client = client_for_retry(host)
@@ -137,7 +150,7 @@ def read_instance(host: str, project: str, instance_name: str) -> Dict[str, Any]
         try:
             response = client.api.instances[safe_segment(instance_name)].get(params=params)
         except NotFound as missing:
-            raise SessionSetupError(f"Instance {instance_name} was not found", retryable=False) from missing
+            raise SessionSetupError(f"Instance {instance_name} was not found", retryable=False, customer_safe=True) from missing
     if response.status_code != 200:
         raise SessionSetupError(f"The cluster answered {response.status_code} for {instance_name}", retryable=True)
     return response.json().get("metadata", {}) or {}

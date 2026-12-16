@@ -1415,6 +1415,22 @@ async def org_scope_dependency(
         ctx.user_orgs = org_names
 
 
+def set_org_scope_for_key_socket(host: str, project: str) -> None:
+    """Scope a socket an integration key opened from a console link to its one cluster and project.
+
+    The key's own checks (services/key_console_gate.py) decide whether the socket opens; this only
+    keeps anything scope-aware it reaches from reading the defaults, which mean unrestricted.
+    """
+    _interactive_var.set(True)
+    _allowed_clusters_var.set({host})
+    _visible_projects_var.set({host: {project}})
+    _tenant_acl_var.set(None)
+    _resolved_tenant_grants_var.set(None)
+    _read_only_clusters_var.set(frozenset())
+    _purchase_only_clusters_var.set(frozenset())
+    _default_view_only_var.set(frozenset())
+
+
 async def set_org_scope_for_ws(user: Optional["AuthenticatedUser"], *, interactive: bool = False) -> None:
     """Set org scope and tenant ACL for WebSocket handlers, where FastAPI DI is unavailable.
 

@@ -16,6 +16,7 @@ ROUTERS = Path(__file__).resolve().parents[1] / "app" / "routers"
 # Files whose handlers authenticate with an API key rather than a user session.
 API_KEY_ROUTERS = (
     "integrations.py",
+    "integrations_console.py",
     "image_uploads.py",
     "iso_uploads.py",
     "extensions_external.py",
@@ -79,7 +80,8 @@ def test_every_api_key_handler_requires_a_capability() -> None:
         if (filename, node.name) in EXEMPT:
             continue
         source = ast.unparse(node)
-        if "require_capability(" not in source:
+        # require_explicit_capability is the stricter form: a legacy key does not satisfy it.
+        if "require_capability(" not in source and "require_explicit_capability(" not in source:
             offenders.append(f"{filename}:{node.name}")
             continue
         if "validate_api_key" in source:

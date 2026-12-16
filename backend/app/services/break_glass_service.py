@@ -373,6 +373,7 @@ async def watch_grant_while_open(
                 # 4428 instead of 1008: the page reads it as "break-glass ended" and does not
                 # reconnect into a refusal (core/ws_close.py).
                 try:
+                    ws_close.note_server_close(websocket, "break_glass_expired")
                     await websocket.close(code=ws_close.BREAK_GLASS, reason="break_glass_expired")
                 except Exception:  # noqa: BLE001 - already gone
                     pass

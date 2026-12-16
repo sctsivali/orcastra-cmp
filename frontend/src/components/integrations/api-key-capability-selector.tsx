@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { ShieldAlert } from "lucide-react";
+import { FileKey2, ShieldAlert } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { useCredentialSources } from "@/hooks/use-credential-sources";
+import { usePermissions } from "@/hooks/use-permissions";
 import { cn, plural } from "@/lib/utils";
 import type { CapabilityOption } from "@/types";
 
@@ -32,6 +34,13 @@ export function ApiKeyCapabilitySelector({
   const needsOrgConsent = safeList.some(
     (capability) => capability?.never_inherited && selected.includes(capability.name),
   );
+
+  // instance.credentials reads nothing until an administrator lists a source, so say so where
+  // the capability is granted rather than leave the first call to answer 404.
+  const { isAdmin } = usePermissions();
+  const readsCredentials = selected.includes("instance.credentials");
+  const sourcesQuery = useCredentialSources(isAdmin && readsCredentials);
+  const enabledSources = (sourcesQuery.data?.sources ?? []).filter((source) => source.enabled).length;
 
   return (
     <div className="space-y-2">
@@ -100,6 +109,16 @@ export function ApiKeyCapabilitySelector({
             and a cluster shared with another organization needs every one of them to agree.
           </AlertDescription>
         </Alert>
+      )}
+      {readsCredentials && (
+        <p className="flex items-start gap-2 text-xs text-muted-foreground" data-credential-sources-hint>
+          <FileKey2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            instance.credentials reads only the sources listed under Settings, Integrations, App
+            Credentials, in projects where this key has write access.
+            {isAdmin && sourcesQuery.data && enabledSources === 0 && " None is turned on yet, so add one before the integration calls."}
+          </span>
+        </p>
       )}
       <p className="text-xs text-muted-foreground">
         Selected: {selected.length} of {plural(safeList.length, "capability", "capabilities")}

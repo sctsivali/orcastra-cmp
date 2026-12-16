@@ -30,12 +30,14 @@ from app.services.interactive_relay import (
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
     OutputWindow,
-    plain_text,
     close_browser,
+    end_reason,
+    plain_text,
+    stop_relay,
 )
 from app.services.lxd_ws import SessionSetupError, open_lxd_socket, redact, session_io, socket_material
 from app.services.migration_fence import MigrationFenceConflict, guard_instance_mutation
-from app.services.session_models import new_session_id
+from app.services.session_models import KeyActor, new_session_id
 from app.services.session_tracker import SessionProtocol, get_session_tracker
 from app.services.terminal_service import get_terminal_service
 
@@ -58,6 +60,7 @@ class TerminalProxy:
         target_organization_id: Optional[int] = None,
         target_org_slug: Optional[str] = None,
         break_glass_grant_id: Optional[int] = None,
+        key_actor: Optional[KeyActor] = None,
     ) -> None:
         self.browser_ws = browser_ws
         self.instance_name = instance_name
@@ -69,6 +72,7 @@ class TerminalProxy:
         self.target_organization_id = target_organization_id
         self.target_org_slug = target_org_slug
         self.break_glass_grant_id = break_glass_grant_id
+        self.key_actor = key_actor
 
         self.data_ws: Any = None
         self.control_ws: Any = None
@@ -86,11 +90,10 @@ class TerminalProxy:
         try:
             width, height = await self._read_init()
             info = await self._open_operation(width, height)
+            # The session id only: a console link's page must not learn the cluster it runs on.
             await self.browser_ws.send_json({
                 "type": "session",
                 "session_id": self._session.session_id if self._session else info.get("operation_id"),
-                "instance": self.instance_name,
-                "host": self.host,
             })
             _, ssl_context, pin = await session_io(
                 socket_material, self.host, label=f"terminal.material:{self.host}", host=self.host,
@@ -106,7 +109,7 @@ class TerminalProxy:
             await self._relay()
         except SessionSetupError as exc:
             logger.info("Terminal for %s did not start: %s", self._label, exc)
-            await self._refuse(str(exc), CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE)
+            await self._refuse(exc.told_to(self.key_actor is not None), CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE)
         except MigrationFenceConflict as exc:
             await self._refuse(str(exc.detail), ws_close.FENCED, reason="migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
@@ -160,8 +163,13 @@ class TerminalProxy:
                 target_organization_id=self.target_organization_id,
                 target_org_slug=self.target_org_slug,
                 break_glass_grant_id=self.break_glass_grant_id,
+                key_actor=self.key_actor,
+                stop=self._stop,
             )
         return info
+
+    async def _stop(self) -> None:
+        await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     async def _refuse(self, message: str, code: int, *, reason: str = "") -> None:
         """Say why in an error frame, then close with `code` and `reason` (the message when unset).
@@ -283,7 +291,8 @@ class TerminalProxy:
             except Exception:  # noqa: BLE001 - already closed
                 pass
         if self._session is not None:
-            get_session_tracker().unregister(self._session.session_id)
+            reason = await end_reason(self.browser_ws, self.host, self._session.session_id)
+            get_session_tracker().unregister(self._session.session_id, end_reason=reason)
         logger.info("Terminal session ended: %s", self._label)
 
 

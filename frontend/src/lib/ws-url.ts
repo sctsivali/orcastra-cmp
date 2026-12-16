@@ -9,6 +9,7 @@
  * as HTTP calls; the Next proxy does not carry upgrades.
  */
 
+import type { SocketSource } from "@/lib/socket-source";
 import { mintWsTicket, type WsTicketRequest } from "@/lib/ws-ticket-api";
 import { SOCKET_MESSAGES } from "@/lib/ws-close";
 
@@ -83,10 +84,26 @@ function withTicket(request: WsTicketRequest, ticket: string): string {
   return `${protocol}//${host}${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
 }
 
-/** A socket URL carrying a freshly minted ticket. A failed mint rejects with the APIError. */
-export async function ticketedSocketUrl(request: WsTicketRequest): Promise<string> {
-  const { ticket } = await mintWsTicket(request);
-  return withTicket(request, ticket);
+/**
+ * A console-link socket's URL (lib/socket-source.ts): the ticket and nothing else. The backend takes
+ * the instance, cluster and project from the ticket it signed, so a customer's page never holds
+ * where its instance lives.
+ */
+export function consoleLinkSocketUrl(request: WsTicketRequest, ticket: string): string {
+  const { protocol, host } = getWsBase();
+  const socket = request.kind === "terminal" ? "terminal" : "console";
+  return `${protocol}//${host}/api/v1/console-launch/ws/${socket}?ticket=${encodeURIComponent(ticket)}`;
+}
+
+/**
+ * A socket URL carrying a freshly minted ticket. A failed mint rejects with the APIError.
+ * Without a `source` the ticket comes from the dashboard's POST /ws-tickets and opens the
+ * dashboard's own sockets; a page without a sign-in supplies its own (lib/socket-source.ts).
+ */
+export async function ticketedSocketUrl(request: WsTicketRequest, source?: SocketSource | null): Promise<string> {
+  const mint = source?.mint ?? mintWsTicket;
+  const { ticket } = await mint(request);
+  return (source?.url ?? withTicket)(request, ticket);
 }
 
 /** A SPICE session's URLs: the main channel's, then one per further channel (display, inputs, cursor). */
@@ -94,9 +111,12 @@ export async function spiceSocketUrls(
   instance: string,
   host: string,
   project: string,
+  source?: SocketSource | null,
 ): Promise<{ main: string; channels: string[] }> {
   const request: WsTicketRequest = { kind: "console", host, project, instance, console_type: "vga" };
-  const { ticket, tickets } = await mintWsTicket(request);
+  const url = source?.url ?? withTicket;
+  const mint = source?.mint ?? mintWsTicket;
+  const { ticket, tickets } = await mint(request);
   const all = tickets && tickets.length > 0 ? tickets : [ticket];
-  return { main: withTicket(request, all[0]), channels: all.slice(1).map((t) => withTicket(request, t)) };
+  return { main: url(request, all[0]), channels: all.slice(1).map((t) => url(request, t)) };
 }

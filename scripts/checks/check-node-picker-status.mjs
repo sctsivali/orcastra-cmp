@@ -55,6 +55,9 @@ const PICKERS = new Map([
   // A scope picker, so no create notice. A picker split across a component boundary (the hook in
   // one file, the Select in another) matches neither half of the shape test, so keep both here.
   ['app/inventory/snapshots/components/snapshot-scope-picker.tsx', { kind: 'hook', notice: false }],
+  // A read of one file to check a source, not a create: an unreachable cluster is disabled in
+  // the list and the read's own error says why, so no create notice.
+  ['components/integrations/credential-sources/credential-source-test-dialog.tsx', { kind: 'hook', notice: false }],
 ]);
 
 // Not pickers, though they trip the shape test below.

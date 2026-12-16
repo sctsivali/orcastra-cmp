@@ -422,6 +422,15 @@ const RAW_FETCH_WRITE_ALLOWLIST = [
     endpointMarker: "/instance-files/preview-image",
     markers: ["response.blob()", "authHeaders()", "response.ok"],
   },
+  {
+    // A customer's console link: no dashboard session exists or may be sent, and fetchAPI would
+    // attach one and offer a dashboard sign-in. Spending the link changes no cached resource.
+    id: "console-link-exchange",
+    path: "frontend/src/lib/console-link.ts",
+    method: "POST",
+    endpointMarker: "/api/v1/console-launch/",
+    markers: ['credentials: "omit"', "response.ok"],
+  },
 ];
 const seenRawFetchWrites = new Set();
 // The sign-in modules an edition plugs in through lib/edition-auth.ts and the sign-in page slot.

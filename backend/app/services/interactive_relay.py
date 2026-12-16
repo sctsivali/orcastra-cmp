@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +52,61 @@ def close_reason(text: str) -> str:
     return raw[: _MAX_REASON_BYTES - 3].decode("utf-8", errors="ignore").rstrip() + "..."
 
 
+# Why a session ended, for its disconnect row (session_audit_logs.end_reason). A relay's own close
+# is named by its code; an access close (core/ws_close.py) already carries a token and keeps it.
+END_CLIENT_CLOSED = "client_closed"
+END_TERMINATED = "terminated"  # an operator's kill (routers/console.py), read from session_registry
+# What the browser is told when an operator's kill closes its session.
+OPERATOR_ENDED = "An operator ended this session."
+_UPSTREAM_ENDS = ("upstream_closed", "upstream_lost")
+_END_BY_CODE = {
+    CLOSE_NORMAL: "upstream_closed",
+    CLOSE_UPSTREAM: "upstream_lost",
+    CLOSE_UNAVAILABLE: "setup_failed",
+    CLOSE_POWERED_DOWN: "powered_down",
+    CLOSE_TAKEN_OVER: "taken_over",
+}
+
+
+async def end_reason(websocket: Any, host: str, session_id: Optional[str]) -> str:
+    """Why the session on ``websocket`` ended: the first close this server sent it, else the
+    browser left. A close from the instance's side may be an operator's kill, which deleting the
+    operation looks like from here, so the kill route's mark is read for those.
+    """
+    from app.core.ws_close import server_close_reason
+    from app.services.session_registry import get_session_registry
+
+    reason = server_close_reason(websocket) or END_CLIENT_CLOSED
+    if session_id and reason in _UPSTREAM_ENDS and await get_session_registry().take_ended(host, session_id) == END_TERMINATED:
+        reason = END_TERMINATED
+    return reason
+
+
 async def close_browser(websocket: Any, code: int, reason: str = "") -> None:
     """Close the browser's socket with ``code``; a socket that is already gone is fine."""
+    from app.core.ws_close import note_server_close
+
+    note_server_close(websocket, _END_BY_CODE.get(code) or reason)
     try:
         await websocket.close(code=code, reason=close_reason(reason))
     except Exception:  # noqa: BLE001 - already closed or never accepted
         pass
+
+
+async def stop_relay(websocket: Any, *upstream: Any) -> None:
+    """An operator's kill: tell the browser who ended the session, then close the operation's
+    sockets, which ends the operation on the cluster. The relay's own cleanup follows."""
+    from app.core.ws_close import note_server_close
+
+    note_server_close(websocket, END_TERMINATED)
+    await close_browser(websocket, CLOSE_NORMAL, OPERATOR_ENDED)
+    for socket in upstream:
+        if socket is None:
+            continue
+        try:
+            await socket.close()
+        except Exception:  # noqa: BLE001 - already closed
+            pass
 
 
 class OutputWindow:

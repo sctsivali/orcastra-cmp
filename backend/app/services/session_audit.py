@@ -8,8 +8,11 @@ blocks the WebSocket proxy. An event that fails every retry is logged as lost.
 
 import logging
 import asyncio
+from typing import Any, Dict, Optional
+
 from app.core.database import async_session_maker
 from app.models.db_models import SessionAuditLog
+from app.services.session_models import KeyActor
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,26 @@ async def _write_audit_with_retry(entry_kwargs: dict) -> None:
                 )
 
 
+def _actor_columns(user_id: str, user_email: str, key_actor: Optional[KeyActor]) -> Dict[str, Any]:
+    """The actor columns of a row. A key's session names the key and its customer, and no person.
+
+    important: user_id and user_email stay NULL for a key, as for an agent's desktop session: the
+    table is what a tenant reads to see who reached their instances, and a made-up person there
+    could not be told from a real one.
+    """
+    if key_actor is None:
+        return {"user_id": user_id, "user_email": user_email}
+    return {
+        "user_id": None,
+        "user_email": None,
+        "api_key_id": key_actor.api_key_id,
+        # The name it had then, so the record reads the same after a rename or a delete.
+        "api_key_name": (key_actor.app_name or "")[:100] or None,
+        "subject_external_id": key_actor.subject_external_id,
+        "subject_email": key_actor.subject_email,
+    }
+
+
 async def log_session_connect(
     session_id: str,
     instance_name: str,
@@ -53,6 +76,7 @@ async def log_session_connect(
     target_organization_id: int | None = None,
     target_org_slug: str | None = None,
     break_glass_grant_id: int | None = None,
+    key_actor: KeyActor | None = None,
 ) -> None:
     """Log a session connect event to the audit table."""
     await _write_audit_with_retry({
@@ -62,8 +86,7 @@ async def log_session_connect(
         "host": host,
         "project": project,
         "protocol": protocol,
-        "user_id": user_id,
-        "user_email": user_email,
+        **_actor_columns(user_id, user_email, key_actor),
         "user_role": user_role,
         "target_organization_id": target_organization_id,
         "target_org_slug": target_org_slug,
@@ -87,8 +110,10 @@ async def log_session_disconnect(
     target_organization_id: int | None = None,
     target_org_slug: str | None = None,
     break_glass_grant_id: int | None = None,
+    key_actor: KeyActor | None = None,
+    end_reason: str | None = None,
 ) -> None:
-    """Log a session disconnect event with metrics to the audit table."""
+    """Log a session disconnect event with metrics, and why it ended, to the audit table."""
     await _write_audit_with_retry({
         "session_id": session_id,
         "event_type": "disconnect",
@@ -96,8 +121,7 @@ async def log_session_disconnect(
         "host": host,
         "project": project,
         "protocol": protocol,
-        "user_id": user_id,
-        "user_email": user_email,
+        **_actor_columns(user_id, user_email, key_actor),
         "user_role": user_role,
         "duration_seconds": duration_seconds,
         "download_bytes": download_bytes,
@@ -105,6 +129,7 @@ async def log_session_disconnect(
         "target_organization_id": target_organization_id,
         "target_org_slug": target_org_slug,
         "break_glass_grant_id": break_glass_grant_id,
+        "end_reason": end_reason,
     })
     logger.debug(
         "Audit: session %s disconnected (%s, %ds, ↓%d ↑%d bytes)",

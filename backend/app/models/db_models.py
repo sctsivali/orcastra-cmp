@@ -640,6 +640,19 @@ class SessionAuditLog(Base):
         Integer, ForeignKey("break_glass_grants.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
+    # A session an integration key opened from a console link (core/console_launch.py): the key is
+    # the actor, and the subject is who the integration said the link was for, unverified. Empty
+    # for a person's session.
+    api_key_id = Column(String(255), nullable=True, index=True)
+    api_key_name = Column(String(100), nullable=True)
+    subject_external_id = Column(String(200), nullable=True)
+    subject_email = Column(String(320), nullable=True)
+
+    # Why a disconnect row's session ended: the close token the server sent (core/ws_close.py, ex;
+    # access_revoked:access_ended, break_glass_expired) or which side went away (client_closed,
+    # upstream_closed, upstream_lost). Empty on connect rows and on rows from before 052.
+    end_reason = Column(String(64), nullable=True)
+
     # Session metrics, filled on disconnect.
     # important: 64-bit. A console session past 2 GiB overflows a 32-bit column, and the
     # disconnect row is written fire-and-forget, so the session would silently lose its totals.

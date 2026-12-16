@@ -7,7 +7,8 @@ per field). Readers drop snapshots older than the stale window (``last_seen``), 
 failed delete or a killed worker cannot leave a session "connected"; HEXPIRE is only
 cleanup. As in app/core/cache.py, a Redis answer is authoritative and the per-worker
 dict is a Redis-down fallback. Snapshots are not encrypted (email, instance name, byte
-counts), as session_audit already stores them.
+counts), as session_audit already stores them; a console link's customer is the exception, sealed
+by KeyActor.to_sealed_dict.
 
 important: Redis runs ``allkeys-lru`` (docker-compose*.yml) and evicts any key under
 pressure, TTL or not. One hot hash rewritten every few seconds is never the LRU victim;
@@ -37,6 +38,19 @@ SESSION_REGISTRY_DEGRADED_HEADER = "X-Session-Registry-Degraded"
 # services/lxd/health.py, which is keyed by cluster_id; tripping that for a Redis
 # fault would report healthy clusters as offline.
 _BREAKER_OPEN_SECONDS = 5.0
+
+# Why an operator ended a session, left for the relay that sees it end (any worker). Read once by
+# that relay; a mark nobody reads expires. Evicting one under allkeys-lru only loses the label:
+# the row then says "upstream_closed".
+END_MARK_PREFIX = "orcastra:sessions:ended:"
+END_MARK_SECONDS = 120
+# The sockets a console session holds open, as leases (a sorted set: socket id -> lease end) so a
+# worker that dies leaves its sockets to expire rather than to count forever.
+LINK_SOCKETS_PREFIX = "orcastra:sessions:link_sockets:"
+# An operator's request that the worker relaying a session close it (routers/console.py kill
+# routes). Long enough for a few publisher beats; a request nobody holds expires.
+STOP_PREFIX = "orcastra:sessions:stop:"
+STOP_SECONDS = 30
 _CONNECT_TIMEOUT = 1.0
 _SOCKET_TIMEOUT = 1.0
 
@@ -149,6 +163,116 @@ class SessionRegistry:
         except Exception as exc:
             self._trip(exc)
 
+    # The end mark and the stop request are keyed by cluster as well: an operation id is only
+    # unique per cluster, and a registered cluster's own answers name it, so a kill routed through
+    # one cluster must never reach a session on another.
+
+    async def mark_ended(self, host: str, session_id: str, reason: str) -> None:
+        """Note that this server is ending ``session_id`` on ``host`` and why, before it is ended."""
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.set(_scoped(END_MARK_PREFIX, host, session_id), reason, ex=END_MARK_SECONDS)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def request_stop(self, host: str, session_id: str, *, project: str, instance: str) -> None:
+        """Ask whichever worker relays ``session_id`` to close it (read by take_stops). The value
+        names the project and instance the kill was authorized for; the worker compares them."""
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.set(_scoped(STOP_PREFIX, host, session_id), f"{project}/{instance}", ex=STOP_SECONDS)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def withdraw_stop(self, host: str, session_id: str) -> None:
+        if not session_id or not self._usable():
+            return
+        try:
+            await self._client.delete(_scoped(STOP_PREFIX, host, session_id))
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def take_stops(self, held: List[Tuple[str, str]]) -> Dict[str, str]:
+        """The sessions among ``held`` ((host, session id) pairs) a stop was requested for, each
+        handed out once, with the "project/instance" the request named."""
+        if not held or not self._usable():
+            return {}
+        try:
+            pipe = self._client.pipeline(transaction=False)
+            for host, session_id in held:
+                pipe.getdel(_scoped(STOP_PREFIX, host, session_id))
+            values = await pipe.execute()
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+            return {}
+        taken: Dict[str, str] = {}
+        for (_, session_id), value in zip(held, values):
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", errors="replace")
+            if value:
+                taken[session_id] = value
+        return taken
+
+    async def forget_ended(self, host: str, session_id: str) -> None:
+        """Withdraw a mark_ended whose session turned out not to end (the kill was refused)."""
+        await self.take_ended(host, session_id)
+
+    async def hold_link_socket(self, digest: str, socket_id: str, *, cap: int, lease_seconds: float) -> bool:
+        """Count ``socket_id`` against console session ``digest``; False when that would pass ``cap``.
+
+        Added, then counted, then withdrawn when over: two sockets racing for the last place may
+        both be refused, never both admitted. While the store cannot answer every socket is
+        admitted: the cap is load control, and the link's own checks still run.
+        """
+        if not digest or not self._usable():
+            return True
+        key = f"{LINK_SOCKETS_PREFIX}{digest}"
+        now = time.time()
+        try:
+            pipe = self._client.pipeline(transaction=True)
+            pipe.zremrangebyscore(key, "-inf", now)
+            pipe.zadd(key, {socket_id: now + lease_seconds})
+            pipe.expire(key, int(lease_seconds) + 1)
+            pipe.zcard(key)
+            held = (await pipe.execute())[-1]
+            if int(held) > cap:
+                await self._client.zrem(key, socket_id)
+                return False
+            self._recovered()
+            return True
+        except Exception as exc:
+            self._trip(exc)
+            return True
+
+    async def release_link_socket(self, digest: str, socket_id: str) -> None:
+        if not digest or not self._usable():
+            return
+        try:
+            await self._client.zrem(f"{LINK_SOCKETS_PREFIX}{digest}", socket_id)
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+
+    async def take_ended(self, host: str, session_id: str) -> Optional[str]:
+        """The reason mark_ended left for ``session_id`` on ``host``, once; None when there is none."""
+        if not session_id or not self._usable():
+            return None
+        try:
+            value = await self._client.getdel(_scoped(END_MARK_PREFIX, host, session_id))
+            self._recovered()
+        except Exception as exc:
+            self._trip(exc)
+            return None
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        return value or None
+
     # ---- reads -----------------------------------------------------------
 
     async def fetch(self, stale_seconds: int) -> Tuple[List[Dict[str, Any]], bool]:
@@ -179,6 +303,10 @@ class SessionRegistry:
                 continue
             snapshots.append(snap)
         return snapshots, False
+
+
+def _scoped(prefix: str, host: str, session_id: str) -> str:
+    return f"{prefix}{host}:{session_id}"
 
 
 _registry: Optional[SessionRegistry] = None

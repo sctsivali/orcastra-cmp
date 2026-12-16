@@ -61,6 +61,7 @@ const QUERY_FAMILY_KEYS = {
   instanceFiles: [["instanceFiles"]],
   instanceFileContent: [["instanceFileContent"]],
   guestCredentials: [["guestCredentials"]],
+  credentialSources: [["credential-sources"]],
 } as const satisfies Record<string, readonly QueryKey[]>;
 
 export type QueryFamily = keyof typeof QUERY_FAMILY_KEYS;
@@ -334,6 +335,12 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
     queryFamilies: ["kernelAdvisories", "warnings"],
     apiCalls: ["kernelAdvisoryAPI.checkNow"],
   },
+  // The App Credentials allow-list. Keys read it on every call, so nothing else caches it.
+  "credentialSource.write": {
+    completion: "response",
+    queryFamilies: ["credentialSources"],
+    apiCalls: ["credentialSourcesAPI.create", "credentialSourcesAPI.update", "credentialSourcesAPI.delete"],
+  },
   // The deployment default sits under every organization without branding of its own.
   "branding.deployment": {
     completion: "response",
@@ -463,6 +470,7 @@ export const MUTATION_CALL_EXCEPTIONS = {
   "guestCredentialsAPI.overview": "read sent as POST so a term-ended Partner cluster refuses it as it refuses the console",
   "guestCredentialsAPI.sshServer": "read sent as POST so a term-ended Partner cluster refuses it as it refuses the console",
   "guestCredentialsAPI.listKeys": "read sent as POST so a term-ended Partner cluster refuses it as it refuses the console",
+  "credentialSourcesAPI.test": "read of an allow-listed guest file that reports key names; changes no state a query shows",
 } as const;
 
 export interface ReconcileMutationOptions {
