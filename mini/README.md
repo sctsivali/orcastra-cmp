@@ -5,7 +5,9 @@ and a HashiCorp Vault run on one machine behind one nginx port, and operators si
 client certificates instead of an identity provider. Every CMP feature is available except the
 ones that need an identity provider or a marketplace federation: Settings > User Groups (roles are
 set on the Operators page) and OrcaHub-synced organizations, owner keys and purchases. Integration
-keys, add-ons and MCP work as in CMP.
+keys, add-ons and MCP work as in CMP, including console links (`console.open`) and app credential
+reads (`instance.credentials`). A console link opens on `PUBLIC_DASHBOARD_URL`, which defaults to
+`NEXTAUTH_URL`, so the customers who open one must reach the nginx port.
 
 The operator guide (install, upgrade, certificates, audit log, operations) is published at
 <https://docs.orcastra.io> under Orcastra Mini.
