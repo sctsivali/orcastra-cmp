@@ -19,6 +19,8 @@ const BACKEND_URL = process.env.INTERNAL_BACKEND_URL || "http://backend:4050";
 const CERT_HEADER = "x-ssl-client-cert";
 const SECRET_HEADER = "x-auth-proxy-secret";
 const EDGE_HEADERS = ["x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-s-dn", SECRET_HEADER];
+// Marks the certificate sign-in this server makes as a first sign-in (one row in the history).
+const SIGN_IN_HEADER = "x-orcastra-sign-in";
 const RETRY_AFTER_S = 30;
 const LOGIN_TIMEOUT_MS = 15_000;
 
@@ -29,6 +31,8 @@ interface CertLogin {
   email: string;
   display_name: string | null;
   groups: string[];
+  /** Set on a first sign-in only: the row in the account's sign-in history (Settings > Account). */
+  sign_in_id?: string | null;
 }
 
 type HeaderSource = { get(name: string): string | null };
@@ -68,7 +72,11 @@ function clientIpHeaders(ip: string | null): Record<string, string> {
 
 type LoginOutcome = { ok: true; login: CertLogin } | { ok: false; revoked: boolean };
 
-async function certLogin(certificate: string, clientIp: string | null): Promise<LoginOutcome> {
+// A renewal asks the same route for a new token; only a sign-in is added to the history, with
+// the browser's user-agent (this server's own would otherwise be recorded).
+type FirstSignIn = { userAgent: string | null };
+
+async function certLogin(certificate: string, clientIp: string | null, signIn?: FirstSignIn): Promise<LoginOutcome> {
   try {
     const response = await fetch(`${BACKEND_URL}/api/v1/auth/cert-login`, {
       method: "POST",
@@ -77,6 +85,8 @@ async function certLogin(certificate: string, clientIp: string | null): Promise<
         [CERT_HEADER]: certificate,
         [SECRET_HEADER]: secret(),
         ...clientIpHeaders(clientIp),
+        ...(signIn ? { [SIGN_IN_HEADER]: "initial" } : {}),
+        ...(signIn?.userAgent ? { "user-agent": signIn.userAgent } : {}),
       },
       body: "{}",
       cache: "no-store",
@@ -143,7 +153,9 @@ export const miniAuth: EditionAuth = {
       async authorize(_credentials, request) {
         const certificate = edgeCertificate(request.headers);
         if (!certificate) return null;
-        const outcome = await certLogin(certificate, edgeClientIp(request.headers));
+        const outcome = await certLogin(certificate, edgeClientIp(request.headers), {
+          userAgent: request.headers.get("user-agent"),
+        });
         if (!outcome.ok) return null;
         const { login } = outcome;
         return {
@@ -155,15 +167,17 @@ export const miniAuth: EditionAuth = {
           // Carried to signedIn below through the user object; never into the session payload.
           accessToken: login.access_token,
           expiresAt: login.expires_at,
+          signInId: login.sign_in_id ?? undefined,
         } as never;
       },
     }),
   ],
 
   signedIn(token, user) {
-    const u = user as { email: string; name?: string; groups: string[]; accessToken: string; expiresAt: number };
+    const u = user as { email: string; name?: string; groups: string[]; accessToken: string; expiresAt: number; signInId?: string };
     return {
       ...token,
+      signInId: u.signInId,
       ...tokenFields({
         access_token: u.accessToken, expires_at: u.expiresAt, role: "", email: u.email,
         display_name: u.name ?? null, groups: u.groups,
@@ -177,6 +191,8 @@ export const miniAuth: EditionAuth = {
     const certificate = edgeCertificate(request.headers);
     // Whatever the browser sent under these names is dropped; only nginx's copy goes on.
     for (const name of EDGE_HEADERS) headers.delete(name);
+    // A page never marks a sign-in; only this server's own certificate sign-in does.
+    headers.delete(SIGN_IN_HEADER);
     // The client address goes on with or without a certificate, so a caller without one is
     // rate-limited on its own address instead of on the bucket every operator shares.
     for (const [name, value] of Object.entries(clientIpHeaders(edgeClientIp(request.headers)))) headers.set(name, value);

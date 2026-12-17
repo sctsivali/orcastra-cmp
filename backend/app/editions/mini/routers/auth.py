@@ -7,6 +7,7 @@ bearer: the certificate (whose private key the TLS handshake proved) is the cred
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 from typing import Optional
@@ -14,13 +15,15 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 
-from app.core.request_security import get_client_ip
+from app.core.request_security import frontend_peers_known, get_client_ip, is_frontend_peer
 from app.core.config import get_settings
+from app.core.database import async_session_maker
 from app.editions.mini import identities, tokens
 from app.editions.mini.audit import security_event
 from app.editions.mini.client_cert import now_utc, presented_certificate
 from app.editions.mini.settings import mini_settings
 from app.middleware.security import WindowedRateLimiter
+from app.services import account_sign_ins
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Certificate sign-in"])
@@ -61,6 +64,8 @@ class CertLoginResponse(BaseModel):
     display_name: Optional[str]
     groups: list[str]
     certificate_expires_at: Optional[str]
+    # The account's sign-in history row (Settings > Account), on a first sign-in only.
+    sign_in_id: Optional[str] = None
 
 
 class CertStatusResponse(BaseModel):
@@ -128,13 +133,59 @@ async def cert_login(request: Request) -> CertLoginResponse:
                          actor_user_id=snapshot.email,
                          details={"role": snapshot.role, "fingerprint": presented.fingerprint})
     await identities.record_login(snapshot, presented.fingerprint)
+    sign_in_id = await _record_sign_in(request, snapshot, token) if _is_first_sign_in(request) else None
     cert_state = snapshot.certs.get(presented.fingerprint)
     return CertLoginResponse(
         access_token=token, expires_in=expires - int(now.timestamp()), expires_at=expires,
         role=snapshot.role, email=snapshot.email, display_name=snapshot.display_name,
         groups=[f"role_{snapshot.role}"],
         certificate_expires_at=cert_state.not_after.isoformat() if cert_state and cert_state.not_after else None,
+        sign_in_id=sign_in_id,
     )
+
+
+# The frontend asks for a session both when an operator signs in and when it renews one that
+# expired; only the first is a sign-in.
+SIGN_IN_HEADER = "x-orcastra-sign-in"
+# The history write must not hold a sign-in: the frontend gives the whole call 15 s.
+SIGN_IN_RECORD_SECONDS = 2.5
+
+
+def _is_first_sign_in(request: Request) -> bool:
+    # important: believed only from the frontend server, which marks the sign-in it makes itself
+    # (editions/mini/auth.ts). nginx sends a browser's /auth/ calls here directly with the proxy
+    # secret, so a page could otherwise add rows to its own history with every call. Stricter than
+    # the client-address rule: while the frontend's addresses are unknown, no call is a sign-in.
+    if request.headers.get(SIGN_IN_HEADER) != "initial":
+        return False
+    peer = request.client.host if request.client else None
+    return frontend_peers_known() and is_frontend_peer(peer)
+
+
+async def _record_sign_in(request: Request, snapshot: identities.IdentitySnapshot, token: str) -> Optional[str]:
+    """Add the sign-in to the operator's history. A failure costs the row, never the sign-in."""
+    try:
+        row_id = account_sign_ins.sign_in_id(tokens.ISSUER, snapshot.uuid, account_sign_ins.session_key({}, token))
+        async with asyncio.timeout(SIGN_IN_RECORD_SECONDS), async_session_maker() as db:
+            await account_sign_ins.record(
+                db,
+                row_id=row_id,
+                issuer=tokens.ISSUER,
+                subject=snapshot.uuid,
+                email=snapshot.email,
+                signed_in_at=now_utc(),
+                client=account_sign_ins.client_from(
+                    getattr(request.state, "client_ip", None),
+                    getattr(request.state, "client_ip_source", None),
+                    request.headers.get("user-agent"),
+                ),
+                method="certificate",
+            )
+        return row_id
+    except Exception as exc:  # noqa: BLE001
+        # The class only: a database error's text carries the row's email, address and browser.
+        logger.warning("Could not record a certificate sign-in in the history: %s", type(exc).__name__)
+        return None
 
 
 class BootstrapRequest(BaseModel):
