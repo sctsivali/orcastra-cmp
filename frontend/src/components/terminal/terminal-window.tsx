@@ -299,6 +299,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       size="icon"
                       className="h-8 w-8 min-h-[32px] min-w-[32px] text-gray-400 hover:text-white hover:bg-white/10 touch-manipulation active:scale-95"
                       onClick={handleArrangeAll}
+                    aria-label="Arrange all terminals"
                       onTouchEnd={(e) => { e.preventDefault(); handleArrangeAll(); }}
                     >
                       <LayoutGrid className="h-4 w-4" />
@@ -318,6 +319,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       terminal.sticky && "bg-terminal-border text-gray-100"
                     )}
                     onClick={handleToggleSticky}
+                    aria-label={terminal.sticky ? "Unpin terminal" : "Pin terminal"}
+                    aria-pressed={terminal.sticky}
                     onTouchEnd={(e) => { e.preventDefault(); handleToggleSticky(); }}
                   >
                     {terminal.sticky ? (
@@ -342,6 +345,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       showSearch && "bg-white/10 text-white"
                     )}
                     onClick={() => setShowSearch((s) => !s)}
+                    aria-label="Search the terminal"
+                    aria-pressed={showSearch}
                     onTouchEnd={(e) => { e.preventDefault(); setShowSearch((s) => !s); }}
                   >
                     <Search className="h-4 w-4" />
@@ -359,6 +364,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] text-gray-400 hover:text-white hover:bg-white/10 touch-manipulation active:scale-95"
                     onClick={handleExpand}
+                    aria-label="Open in new tab"
                     onTouchEnd={(e) => { e.preventDefault(); handleExpand(); }}
                   >
                     <ExternalLink className="h-4 w-4" />
@@ -374,6 +380,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-pending hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleMinimize}
+                    aria-label="Minimize"
                     onTouchEnd={(e) => { e.preventDefault(); handleMinimize(); }}
                   >
                     <Minus className="h-4 w-4" />
@@ -389,6 +396,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-online hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleMaximize}
+                    aria-label={terminal.maximized ? "Restore" : "Maximize"}
                     onTouchEnd={(e) => { e.preventDefault(); handleMaximize(); }}
                   >
                     {terminal.maximized ? (
@@ -408,6 +416,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-offline hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleClose}
+                    aria-label="Close terminal"
                     onTouchEnd={(e) => { e.preventDefault(); handleClose(); }}
                   >
                     <X className="h-4 w-4" />
