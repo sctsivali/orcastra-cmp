@@ -92,6 +92,7 @@ ACTION_DESCRIPTIONS.update(
         "project.create": "Creating project",
         "storage.volume.resize": "Resizing storage volume",
         "instance.snapshot.schedule.run": "Running scheduled snapshot",
+        "auth.login": "Signing in",
     }
 )
 

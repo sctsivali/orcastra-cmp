@@ -5,6 +5,7 @@ assignment, and an Admin's removal, is pushed to Authentik.
 """
 
 import logging
+from datetime import datetime
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,7 @@ from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, check_read_only_mode, require_partner
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.models.db_models import OrganizationMember, Organization
+from app.services import account_sign_ins
 from app.services.authentik_role_reading import ENDED_REASONS
 from app.services.authentik_sync import get_authentik_sync
 from app.services.cluster_parties import RUNNING_ROLES, run_orgs
@@ -37,6 +39,9 @@ class UserGroupEntry(BaseModel):
     user_email: str
     role: str  # admin | partner | tenant, the highest across organizations
     organizations: list[dict] = []  # [{id, name, slug, role}]
+    # Administrator only: when this address last signed in (services/account_sign_ins.py). A
+    # Partner reads null, since it has no business knowing when its customers use the dashboard.
+    last_sign_in_at: Optional[datetime] = None
 
 
 # The legacy "member" row reads as tenant everywhere else (org_scope, the cluster parties).
@@ -174,7 +179,16 @@ async def list_user_groups(
             "role": org_role,
         })
 
-    return list(user_map.values())
+    entries = list(user_map.values())
+    if highest == Role.ADMIN and entries:
+        try:
+            latest = await account_sign_ins.latest_by_email(db, (e.user_email for e in entries))
+        except Exception:  # noqa: BLE001 - the roster still answers without the times
+            logger.warning("Could not read the members' last sign-in times", exc_info=True)
+            latest = {}
+        for entry in entries:
+            entry.last_sign_in_at = latest.get(_match_key(entry.user_email))
+    return entries
 
 
 @router.post("/assign", response_model=AssignRoleResponse, dependencies=[Depends(check_read_only_mode)])

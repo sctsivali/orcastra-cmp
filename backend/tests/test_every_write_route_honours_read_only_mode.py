@@ -40,6 +40,7 @@ OPEN_IN_READ_ONLY: dict[tuple[str, str], str] = {
         "redeem are the gated steps"
     ),
     ("console_actions.py", "record_console_action"): "a keystroke inside an open console, as above",
+    ("account_sign_ins.py", "report_sign_in"): "the caller's own sign-in, an audit record like any other",
     ("release_status.py", "check_release_status_now"): "reads the release feed",
     ("security_advisories.py", "check_kernel_cves_now"): "reads the CVE feed",
     # Operational, changes no record anyone owns.
