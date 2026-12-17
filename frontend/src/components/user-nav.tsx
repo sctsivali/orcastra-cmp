@@ -1,10 +1,11 @@
 "use client";
 
 /**
- * The signed-in user's menu: avatar, name, Orcastra role, a link to the identity provider's
- * account settings, and sign-out.
+ * The signed-in user's menu: avatar, name, Orcastra role, the previous sign-in (Settings >
+ * Account), a link to the identity provider's account settings, and sign-out.
  */
 
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { useState } from "react";
 import {
@@ -18,17 +19,36 @@ import {
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { ExternalLink, LogOut, User, Loader2 } from "lucide-react";
+import { ExternalLink, History, LogOut, User, Loader2 } from "lucide-react";
 import { IDP_ACCOUNT_SETTINGS_URL } from "@/lib/identity-provider";
 import { federatedSignOut } from "@/lib/sign-out";
 import { EditionProfileItem } from "@/components/edition-slots";
 import { usePermissions } from "@/hooks/use-permissions";
 import { ROLE_LABELS } from "@/types/rbac";
+import { previousSignIn } from "@/lib/account-api";
+import { formatRelativeTime, toMillis } from "@/lib/utils";
+import { useAccountSignIns } from "@/hooks/use-account-activity";
+
+// Two rows is all the line needs: this session's and the one before it.
+const MENU_SIGN_INS = 2;
+
+/** The account menu's line under "Account activity", read only once the menu is opened. */
+function usePreviousSignInLine(open: boolean, currentId: string | undefined): string {
+  const query = useAccountSignIns(MENU_SIGN_INS, open);
+  if (query.isPending) return "Reading sign-ins…";
+  if (query.isError) return "Sign-in history unavailable";
+  const previous = previousSignIn(query.data.items, currentId);
+  return previous
+    ? `Previous sign-in ${formatRelativeTime(toMillis(previous.signed_in_at))}`
+    : "No earlier sign-in recorded";
+}
 
 export function UserNav() {
   const { data: session, status } = useSession();
   const { highestRole } = usePermissions();
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [open, setOpen] = useState(false);
+  const previousLine = usePreviousSignInLine(open, session?.signInId);
 
   // A spinner while the session loads; nothing once it is known there is no user.
   if (status === "loading") {
@@ -64,7 +84,7 @@ export function UserNav() {
   };
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -111,6 +131,16 @@ export function UserNav() {
         </DropdownMenuLabel>
 
         <DropdownMenuSeparator />
+
+        <DropdownMenuItem className="cursor-pointer" asChild>
+          <Link href="/settings/account">
+            <History className="mr-2 h-4 w-4 shrink-0" />
+            <span className="flex min-w-0 flex-col">
+              <span>Account activity</span>
+              <span className="text-xs text-muted-foreground" aria-live="polite">{previousLine}</span>
+            </span>
+          </Link>
+        </DropdownMenuItem>
 
         {/* The account lives on the identity provider, so Profile opens it in a new tab and the
             console stays where the user was. noreferrer keeps the console URL out of the IdP's

@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ExtensionsIllustration, KeyVaultIllustration } from "@/components/illustrations/scenes/catalog";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ChevronRight, Activity, Settings2, Palette, Shield, Users } from "lucide-react";
+import { ChevronRight, Activity, Settings2, Palette, Shield, UserRound, Users } from "lucide-react";
 import { DesktopControlSettings } from "@/components/desktop-control-settings";
 import { SystemResourceUsagePanel } from "@/components/system-resource-usage";
 import { OrgPersonalizationSettings } from "@/components/org-personalization-settings";
@@ -18,14 +18,15 @@ import { LoadingLottie } from "@/components/loading-lottie";
 import { ByteUnitsSettings } from "./components/byte-units-settings";
 import { CacheSettings } from "./components/cache-settings";
 import { useSettingsNotice } from "./components/settings-notice";
-import { settingsTabPath, type SettingsTab } from "./settings-tabs";
+import { isEveryRoleTab, settingsTabPath, type SettingsTab } from "./settings-tabs";
+import { AccountSettings } from "./components/account/account-settings";
 import { editionShows } from "@/lib/edition";
 
 export function SettingsView({ tab }: { tab: SettingsTab }) {
   const { navigate } = useNavigationProgress();
   const { showRestrictedNotice, dismissNotice } = useSettingsNotice();
   const { isAdmin, isPartner, isLoading } = usePermissions();
-  const denied = !isLoading && tab !== "general" && !isPartner;
+  const denied = !isLoading && !isEveryRoleTab(tab) && !isPartner;
 
   useEffect(() => {
     if (!denied) return;
@@ -45,7 +46,7 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
         <p className="text-muted-foreground mt-2">
           {isPartner
             ? "Configure system preferences, manage integrations, user access, personalization, and monitor resource usage"
-            : "Configure your preferences and manage application cache"}
+            : "Configure your preferences, review your account activity and manage application cache"}
         </p>
       </div>
 
@@ -58,6 +59,10 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
           <TabsTrigger value="general" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <Settings2 className="h-4 w-4 shrink-0" />
             <span>General</span>
+          </TabsTrigger>
+          <TabsTrigger value="account" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+            <UserRound className="h-4 w-4 shrink-0" />
+            <span>Account</span>
           </TabsTrigger>
           {/* isPartner is true for Administrators as well. */}
           {isPartner && (
@@ -171,6 +176,10 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
 
             <CacheSettings isAdmin={isAdmin} />
           </div>
+        </TabsContent>
+
+        <TabsContent value="account" className="space-y-6">
+          <AccountSettings />
         </TabsContent>
 
         {isPartner && (

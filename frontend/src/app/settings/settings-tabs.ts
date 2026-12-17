@@ -2,6 +2,7 @@ import { editionShows } from "@/lib/edition";
 
 export const SETTINGS_TABS = [
   "general",
+  "account",
   "integrations",
   "user-groups",
   "personalization",
@@ -14,6 +15,13 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 export function isSettingsTab(value: string): value is SettingsTab {
   if (value === "user-groups" && !editionShows("settings.user-groups")) return false;
   return SETTINGS_TABS.some((tab) => tab === value);
+}
+
+// Every role that reaches Settings opens these; the rest are Partner and Administrator only.
+const EVERY_ROLE_TABS: ReadonlySet<SettingsTab> = new Set(["general", "account"]);
+
+export function isEveryRoleTab(tab: SettingsTab): boolean {
+  return EVERY_ROLE_TABS.has(tab);
 }
 
 export function settingsTabPath(tab: SettingsTab): string {

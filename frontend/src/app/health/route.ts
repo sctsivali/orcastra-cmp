@@ -1,10 +1,8 @@
 /** Readiness proxy: forwards /health to the backend. */
 import { NextResponse } from "next/server";
+import { INTERNAL_BACKEND_URL } from "@/lib/server/backend-url";
 
-const BACKEND_URL =
-  process.env.INTERNAL_BACKEND_URL ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  "http://localhost:4050";
+const BACKEND_URL = INTERNAL_BACKEND_URL;
 
 // The backend's own healthcheck uses a 3s timeout, so waiting longer than that here
 // would only turn a wedged backend into a wedged probe.
