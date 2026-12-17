@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Community Forum
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/sctsivali/orcastra-cmp/security/advisories/new
+    about: Report vulnerabilities privately through GitHub. Never open a public issue for one.
+  - name: Ask a Question in the Community Forum
     url: https://discourse.orca.id
-    about: Use forum for general discussions, ideas, and non-urgent Q&A.
-  - name: Security Report (Private)
-    url: mailto:dev@orca.id
-    about: Report vulnerabilities privately. Do not open public security issues.
-  - name: Product and Deployment Documentation
+    about: How-to questions, ideas and general discussion.
+  - name: Read the Documentation
     url: https://docs.orcastra.io
-    about: Check docs first for setup and operational guidance.
+    about: Setup, operations and upgrade guides. Check here first.
