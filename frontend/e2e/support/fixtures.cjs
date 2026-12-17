@@ -334,6 +334,8 @@ async function installApiFixtures(page, role, options = {}) {
         snapshot_schedules_enabled: true,
         task_journal_enabled: false,
         ...(options.tenantRebuildEnabled === undefined ? {} : { tenant_rebuild_enabled: options.tenantRebuildEnabled }),
+        // ex; { instance_files_enabled: false } for a deployment with the file explorer off.
+        ...(options.systemSettings || {}),
       };
     } else if (path === "/system/vault-status") {
       // The shell's Vault notice reads this on every page; a healthy Vault shows nothing.
@@ -370,6 +372,9 @@ async function installApiFixtures(page, role, options = {}) {
         stale: false,
         ...(options.releaseStatus || {}),
       };
+    } else if (path === "/me/sign-ins") {
+      // The account menu reads the previous sign-in when it opens; none on record here.
+      body = { items: [], retention_days: 365 };
     } else if (path === "/me/access") {
       // Asked by a Tenant session (a fixture actor can become one mid-test by a downgrade) and by a
       // session whose groups map to no role. The default is a Tenant with access; `accessVerdict`

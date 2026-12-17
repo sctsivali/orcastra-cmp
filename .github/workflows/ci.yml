@@ -222,6 +222,9 @@ jobs:
       # derivation silently sends users to another IdP.
       - name: IdP account settings link
         run: node scripts/checks/check-idp-urls.mjs .
+      # Settings > Account names the browser behind each sign-in; Edge must not read as Chrome.
+      - name: Browser names on sign-ins
+        run: node scripts/checks/check-user-agent.mjs .
       # Same-path URL writes from interactions use history writes: on Next 15.5 a params-only
       # router.replace can scroll the page to the top under an open popover.
       - name: URL writes

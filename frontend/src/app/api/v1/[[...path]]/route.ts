@@ -23,27 +23,12 @@ import {
 import { inspectRequestTarget } from "@/lib/request-security";
 import { editionAuth } from "@/lib/edition-auth";
 import { sessionSecret } from "@/lib/session-cookie-echo";
+import { FORWARD_CLIENT_IP_HEADERS, trustedForwardedClientIp } from "@/lib/client-ip";
+import { INTERNAL_BACKEND_URL } from "@/lib/server/backend-url";
 
 // Docker-internal backend URL (no browser access needed)
-const BACKEND_URL =
-  process.env.INTERNAL_BACKEND_URL ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  "http://localhost:4050";
+const BACKEND_URL = INTERNAL_BACKEND_URL;
 
-// important: off unless a deployment opts in. The headers below are read off the inbound request
-// and re-emitted as `x-orcastra-client-ip`, which the backend trusts first because this container
-// sits inside the default trusted-proxy CIDRs. This port is also reachable from the internet,
-// where the value is whatever the caller typed: an unauthenticated caller could choose the address
-// the backend rate-limits on and writes to the audit trail, and rotate it to escape the per-IP
-// bucket. A browser sends no X-Forwarded-For, so dashboard traffic loses nothing. Set
-// FORWARD_CLIENT_IP_HEADERS=true only behind a trusted reverse proxy that sets these headers.
-const FORWARD_CLIENT_IP_HEADERS = process.env.FORWARD_CLIENT_IP_HEADERS === "true";
-const TRUSTED_CLIENT_IP_HEADERS = (
-  process.env.TRUSTED_CLIENT_IP_HEADERS || "cf-connecting-ip,true-client-ip,cf-connecting-ipv6,x-forwarded-for,x-real-ip"
-)
-  .split(",")
-  .map((headerName) => headerName.trim().toLowerCase())
-  .filter(Boolean);
 
 // Statuses that must never carry a response body (RFC 9110).
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
@@ -92,75 +77,6 @@ function buildTargetUrl(pathname: string, search: string): string {
   return targetUrl.toString();
 }
 
-function isPrivateIpv4(candidate: string): boolean {
-  const parts = candidate.split(".").map((part) => Number(part));
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return true;
-  }
-
-  const [first, second] = parts;
-  return (
-    first === 0 ||
-    first === 10 ||
-    first === 127 ||
-    first >= 224 ||
-    (first === 100 && second >= 64 && second <= 127) ||
-    (first === 169 && second === 254) ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168)
-  );
-}
-
-function isPrivateIpv6(candidate: string): boolean {
-  const normalized = candidate.toLowerCase();
-  return (
-    normalized === "::1" ||
-    normalized === "::" ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd") ||
-    normalized.startsWith("fe80:")
-  );
-}
-
-function firstIpHeaderValue(value: string | null): string | null {
-  if (!value) return null;
-  return value.split(",")[0]?.trim() || null;
-}
-
-/**
- * The address a header names for the client. X-Forwarded-For is appended to by each proxy, so its
- * leftmost entry is whatever the client wrote; the rightmost is what the proxy in front of this
- * server saw. The other headers carry one address, set by the edge.
- */
-function clientIpHeaderValue(headerName: string, value: string | null): string | null {
-  if (!value) return null;
-  if (headerName !== "x-forwarded-for") return firstIpHeaderValue(value);
-  const entries = value.split(",").map((part) => part.trim()).filter(Boolean);
-  return entries[entries.length - 1] ?? null;
-}
-
-function isValidPublicIpHeader(value: string | null): value is string {
-  const candidate = firstIpHeaderValue(value);
-  if (!candidate || candidate.length > 45) return false;
-  return /^[0-9a-f:.]+$/i.test(candidate);
-}
-
-function trustedForwardedClientIp(req: NextRequest): { ip: string; source: string } | null {
-  for (const headerName of TRUSTED_CLIENT_IP_HEADERS) {
-    const candidate = clientIpHeaderValue(headerName, req.headers.get(headerName));
-    if (!isValidPublicIpHeader(candidate)) continue;
-    if (candidate.includes(".") && candidate.includes(":")) continue;
-    if (candidate.includes(":")) {
-      if (isPrivateIpv6(candidate)) continue;
-    } else if (isPrivateIpv4(candidate)) {
-      continue;
-    }
-    return { ip: candidate, source: headerName };
-  }
-
-  return null;
-}
-
 function buildForwardHeaders(req: NextRequest): Headers {
   const headers = new Headers(req.headers);
 
@@ -175,7 +91,7 @@ function buildForwardHeaders(req: NextRequest): Headers {
   headers.delete("x-orcastra-client-ip-source");
 
   if (FORWARD_CLIENT_IP_HEADERS) {
-    const forwardedClientIp = trustedForwardedClientIp(req);
+    const forwardedClientIp = trustedForwardedClientIp(req.headers);
 
     if (forwardedClientIp) {
       headers.set("x-orcastra-client-ip", forwardedClientIp.ip);
@@ -196,8 +112,28 @@ function buildForwardHeaders(req: NextRequest): Headers {
   return headers;
 }
 
+// important: only the OAuth callback reports a sign-in (lib/sign-in-report.ts), and it calls the
+// backend directly. Through here a page script holding a freshly granted session could add rows to
+// its own sign-in history, so the write is not proxied at all.
+const SERVER_ONLY_WRITES = new Set(["/api/v1/me/sign-ins"]);
+
+function isServerOnlyWrite(method: string, pathname: string): boolean {
+  if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return false;
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape is refused by inspectRequestTarget or the backend; compare it as sent.
+  }
+  const normalized = path.toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "");
+  return SERVER_ONLY_WRITES.has(normalized);
+}
+
 async function proxyRequest(req: NextRequest): Promise<Response> {
   const { pathname, search } = req.nextUrl;
+  if (isServerOnlyWrite(req.method, pathname)) {
+    return NextResponse.json({ detail: "Not found" }, { status: 404, headers: { "X-Orcastra-Security-Action": "server_only_route" } });
+  }
   const decision = inspectRequestTarget(req.method, pathname, search);
 
   if (decision) {

@@ -23,7 +23,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { OverflowCell } from "@/components/ui/overflow-cell";
-import { TableEmptyRow } from "@/components/ui/table-text";
+import { TableEmptyRow, TableEmptyValue } from "@/components/ui/table-text";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ReadErrorState } from "@/components/ui/read-error-state";
 import { TableToolbar } from "@/components/ui/table-toolbar";
@@ -37,9 +37,9 @@ import { toast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { useTableFilters } from "@/hooks/use-table-filters";
-import { defineTable, fromSort } from "@/lib/table-filter";
+import { defineTable, fromSort, type CompiledTable } from "@/lib/table-filter";
 import { TABLE_PAGE_SIZE, TABLE_PAGE_SIZES } from "@/lib/pagination";
-import { formatLabel, plural } from "@/lib/utils";
+import { formatDateTime, formatLabel, plural, toMillis } from "@/lib/utils";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 import type {
   IntegrationOrganization, UserGroupEntry, UserGroupOrganization, UserGroupRole,
@@ -86,7 +86,22 @@ const USERS = defineTable<UserGroupEntry>()({
   ],
 });
 
-/** Email, Role, Organizations, Actions. */
+// An Administrator also sees when each member last signed in; the backend sends it to no one else.
+const USERS_WITH_SIGN_IN = defineTable<UserGroupEntry>()({
+  ...USERS,
+  id: "users-sign-in",
+  columns: [
+    ...USERS.columns,
+    {
+      field: "lastSignIn",
+      label: "Last Sign-In",
+      sort: (user) => toMillis(user.last_sign_in_at ?? null),
+      filter: fromSort("date", { horizon: "past" }),
+    },
+  ],
+});
+
+/** Email, Role, Organizations, Actions, and Last sign-in for an Administrator. */
 const USER_COLUMN_COUNT = 4;
 
 const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -141,7 +156,8 @@ function AssignedUsersPanelContent() {
   const [pageSize, setPageSize] = useState(TABLE_PAGE_SIZE);
   const resetPage = useCallback(() => setPage(1), []);
 
-  const filters = useTableFilters(USERS, userRows, {
+  const table: CompiledTable<UserGroupEntry, string> = isAdmin ? USERS_WITH_SIGN_IN : USERS;
+  const filters = useTableFilters(table, userRows, {
     // Covers every seam at once: the search box, both facets, chip removal and Clear all.
     // Without it a search lands on page 3 of 1 and paints nothing.
     onFilterChange: resetPage,
@@ -151,9 +167,9 @@ function AssignedUsersPanelContent() {
   });
 
   const { sortField, sortDirection, handleSort, sortItems } = useTableSort(
-    USERS.sortAccessors,
-    USERS.defaultSort.field,
-    USERS.defaultSort.direction,
+    table.sortAccessors,
+    table.defaultSort.field,
+    table.defaultSort.direction,
     resetPage,
   );
 
@@ -289,13 +305,16 @@ function AssignedUsersPanelContent() {
                     <SortableTableHead label="Email" field="email" currentField={sortField} direction={sortDirection} onSort={handleSort} />
                     <SortableTableHead label="Role" field="role" currentField={sortField} direction={sortDirection} onSort={handleSort} />
                     <SortableTableHead label="Organizations" field="organizations" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                    {isAdmin && (
+                      <SortableTableHead label="Last Sign-In" field="lastSignIn" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                    )}
                     <TableHead className="w-[120px]"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {pagedUsers.length === 0 ? (
                     <TableEmptyRow
-                      colSpan={USER_COLUMN_COUNT}
+                      colSpan={USER_COLUMN_COUNT + (isAdmin ? 1 : 0)}
                       icon={Users}
                       title="No user matches the current filters"
                       description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(userRows.length, "user")}.`}
@@ -334,6 +353,15 @@ function AssignedUsersPanelContent() {
                             }}
                           />
                         </TableCell>
+                        {isAdmin && (
+                          <TableCell className="whitespace-nowrap">
+                            {user.last_sign_in_at ? (
+                              formatDateTime(user.last_sign_in_at)
+                            ) : (
+                              <TableEmptyValue label="None recorded" />
+                            )}
+                          </TableCell>
+                        )}
                         <TableCell>
                           {/* Right-aligned, so the remove control sits in one column whether or
                               not the row has an Access button before it. */}

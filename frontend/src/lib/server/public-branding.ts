@@ -1,13 +1,11 @@
 import { safeImageSrc } from "@/lib/branding-images";
 import type { PublicBranding } from "@/types/branding";
 import { isIllustrationPreference } from "@/types/personalization";
+import { INTERNAL_BACKEND_URL } from "@/lib/server/backend-url";
 
 // Server components only (the root layout's metadata and the auth layout): it reads the
 // Docker-internal backend address, which the browser has no route to.
-const BACKEND_URL =
-  process.env.INTERNAL_BACKEND_URL ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  "http://localhost:4050";
+const BACKEND_URL = INTERNAL_BACKEND_URL;
 
 // The sign-in page must render even when the backend is slow or down, so a branding read that
 // has not answered by then is treated as "no branding" and the built-in look is shown.

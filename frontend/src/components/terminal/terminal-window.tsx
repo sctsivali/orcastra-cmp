@@ -29,6 +29,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { hasDrafts } from "@/lib/instance-files/draft-store";
+import { toast } from "@/hooks/use-toast";
 import {
   useTerminalStore,
   useTerminalZIndex,
@@ -124,11 +126,24 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
   }, [terminal.id, terminal.maximized, maximizeTerminal, restoreFromMaximize]);
 
   const handleExpand = useCallback(() => {
-    const url = `/terminal/${terminal.id}?instance=${encodeURIComponent(terminal.instanceName)}&host=${encodeURIComponent(terminal.host)}&project=${encodeURIComponent(terminal.project)}`;
-    window.open(url, "_blank");
+    // A new tab is a new document, so unsaved text in the Files editor here would be left behind.
+    if (hasDrafts()) {
+      toast({ title: "Unsaved changes", description: "Save or discard the file you are editing first." });
+      return;
+    }
+    const params = new URLSearchParams({ instance: terminal.instanceName, host: terminal.host, project: terminal.project });
+    // The new tab opens on the view this window shows: the shell, Files or Credentials.
+    if (panel) params.set("tab", panel);
+    window.open(`/terminal/${terminal.id}?${params.toString()}`, "_blank");
     // Close terminal in current tab to prevent duplicate connections
     closeTerminal(terminal.id);
-  }, [terminal, closeTerminal]);
+  }, [terminal, closeTerminal, panel]);
+
+  // Closing search hands the keyboard back to the shell, as the full page does.
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    requestAnimationFrame(() => terminalInstanceRef.current?.focus());
+  }, []);
 
   const handleArrangeAll = useCallback(() => {
     arrangeAllTerminals();
@@ -168,9 +183,9 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
       e.preventDefault();
       handleSearch(e.shiftKey ? 'prev' : 'next');
     } else if (e.key === 'Escape') {
-      setShowSearch(false);
+      closeSearch();
     }
-  }, [handleSearch]);
+  }, [handleSearch, closeSearch]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -284,6 +299,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       size="icon"
                       className="h-8 w-8 min-h-[32px] min-w-[32px] text-gray-400 hover:text-white hover:bg-white/10 touch-manipulation active:scale-95"
                       onClick={handleArrangeAll}
+                    aria-label="Arrange all terminals"
                       onTouchEnd={(e) => { e.preventDefault(); handleArrangeAll(); }}
                     >
                       <LayoutGrid className="h-4 w-4" />
@@ -303,6 +319,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       terminal.sticky && "bg-terminal-border text-gray-100"
                     )}
                     onClick={handleToggleSticky}
+                    aria-label={terminal.sticky ? "Unpin terminal" : "Pin terminal"}
+                    aria-pressed={terminal.sticky}
                     onTouchEnd={(e) => { e.preventDefault(); handleToggleSticky(); }}
                   >
                     {terminal.sticky ? (
@@ -327,6 +345,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                       showSearch && "bg-white/10 text-white"
                     )}
                     onClick={() => setShowSearch((s) => !s)}
+                    aria-label="Search the terminal"
+                    aria-pressed={showSearch}
                     onTouchEnd={(e) => { e.preventDefault(); setShowSearch((s) => !s); }}
                   >
                     <Search className="h-4 w-4" />
@@ -344,6 +364,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] text-gray-400 hover:text-white hover:bg-white/10 touch-manipulation active:scale-95"
                     onClick={handleExpand}
+                    aria-label="Open in new tab"
                     onTouchEnd={(e) => { e.preventDefault(); handleExpand(); }}
                   >
                     <ExternalLink className="h-4 w-4" />
@@ -359,6 +380,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-pending hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleMinimize}
+                    aria-label="Minimize"
                     onTouchEnd={(e) => { e.preventDefault(); handleMinimize(); }}
                   >
                     <Minus className="h-4 w-4" />
@@ -374,6 +396,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-online hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleMaximize}
+                    aria-label={terminal.maximized ? "Restore" : "Maximize"}
                     onTouchEnd={(e) => { e.preventDefault(); handleMaximize(); }}
                   >
                     {terminal.maximized ? (
@@ -393,6 +416,7 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
                     size="icon"
                     className="h-8 w-8 min-h-[32px] min-w-[32px] terminal-status text-gray-400 hover:text-status-offline hover:bg-terminal-raised touch-manipulation active:scale-95"
                     onClick={handleClose}
+                    aria-label="Close terminal"
                     onTouchEnd={(e) => { e.preventDefault(); handleClose(); }}
                   >
                     <X className="h-4 w-4" />
@@ -438,7 +462,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
               variant="ghost"
               size="icon"
               className="h-6 w-6 text-gray-400 hover:text-white"
-              onClick={() => setShowSearch(false)}
+              onClick={closeSearch}
+              aria-label="Close search"
             >
               <X className="h-3.5 w-3.5" />
             </Button>

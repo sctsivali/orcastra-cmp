@@ -129,6 +129,8 @@ function world() {
     "@/lib/auth-refresh": load("frontend/src/lib/auth-refresh.ts"),
     "@/types/rbac": load("frontend/src/types/rbac.ts"),
     "@/lib/token-stamp": load("frontend/src/lib/token-stamp.ts"),
+    // The sign-in report is a backend call this guard does not model; a sign-in never waits on it.
+    "@/lib/sign-in-report": { reportSignIn: async () => undefined },
     "@/lib/session-cookie": { pinnedSessionCookies: () => undefined },
     // The identity-provider refresh path, which runs when no edition supplies its own sign-in.
     "@/lib/edition-auth": { editionAuth: null },

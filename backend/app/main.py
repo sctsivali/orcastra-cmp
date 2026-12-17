@@ -646,6 +646,15 @@ async def lifespan(app: FastAPI):
     except Exception as journal_err:
         logger.error("Could not start the task journal follower: %s", journal_err, exc_info=True)
 
+    # Sign-in history retention: every worker runs the loop, one wins each daily pass.
+    try:
+        from app.core.database import async_session_maker
+        from app.services.account_sign_ins import start_prune_loop as start_sign_in_prune_loop
+
+        start_sign_in_prune_loop(async_session_maker)
+    except Exception as sign_in_prune_err:
+        logger.error("Could not start the sign-in history prune loop: %s", sign_in_prune_err, exc_info=True)
+
     # Removing the LXD trust entries of certificates the dashboard replaced. Every worker runs the
     # loop; a per-cluster Postgres lock decides who acts on a cluster each pass, and each worker
     # also moves its own pooled connection onto the current certificate first.
@@ -822,6 +831,12 @@ async def lifespan(app: FastAPI):
         stop_prune_loop()
         await get_journal_sink().stop()
         logger.info("Task journal follower, prune loop and sink stopped")
+    except Exception:
+        pass
+    try:
+        from app.services.account_sign_ins import stop_prune_loop as stop_sign_in_prune_loop
+
+        stop_sign_in_prune_loop()
     except Exception:
         pass
 
@@ -1349,6 +1364,9 @@ Ensure your client certificates are properly configured.
     # The caller's own access verdict. The one session route a caller with no role may reach.
     from app.routers.me import router as me_router
     app.include_router(me_router, prefix=settings.api_prefix)
+    # The caller's own sign-in history, reported once per sign-in by the frontend.
+    from app.routers.account_sign_ins import router as account_sign_ins_router
+    app.include_router(account_sign_ins_router, prefix=settings.api_prefix)
     
     # Tenant Access Policy Router (ACL system)
     from app.routers.tenant_access import router as tenant_access_router

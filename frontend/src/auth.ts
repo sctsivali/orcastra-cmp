@@ -11,6 +11,7 @@ import { Role, hasMappedRole, hasMinimumRole, orcastraGroups, resolveRoles } fro
 import { forget, grantOnce, holdTombstones, upgradeSpent, type GrantOutcome, type RefreshedFields } from "@/lib/refresh-grants";
 import { REFRESH_FAILED, REFRESH_TOKEN_REVOKED, createIdpClient } from "@/lib/auth-refresh";
 import { tokenStamp } from "@/lib/token-stamp";
+import { reportSignIn } from "@/lib/sign-in-report";
 import { pinnedSessionCookies } from "@/lib/session-cookie";
 import { editionAuth } from "@/lib/edition-auth";
 import { isConsoleLinkPath } from "@/lib/console-link-path";
@@ -33,6 +34,9 @@ declare module "next-auth" {
     // Unix seconds the session's token was granted, so a client holding several copies of the
     // session (another tab, a test harness) can tell which is newest. Not a secret.
     tokenIssuedAt?: number;
+    // The id of this session's row in the account's sign-in history, so Settings > Account can
+    // mark it as this session. Absent when the sign-in could not be recorded.
+    signInId?: string;
     error?: string;
   }
 
@@ -61,6 +65,7 @@ declare module "next-auth/jwt" {
     // Unix seconds the groups were last read from an issued access token. Stamped by every
     // successful grant and at sign-in, so it is also when the session last refreshed.
     groupsReadAt?: number;
+    signInId?: string; // services/account_sign_ins.py row id, set once at sign-in.
   }
 }
 
@@ -227,9 +232,11 @@ async function jwtCallback({ token, user, account, trigger, session }: JwtParams
     const persistentUserId = user.email || user.id;
     // The backend decides on the access token's claim, so the session starts from the same one.
     const groups = readGroupsClaim(account.access_token) ?? (user as User).groups ?? [];
+    const signInId = await reportSignIn(account.access_token);
 
     return {
       ...token,
+      signInId,
       accessToken: account.access_token,
       refreshToken: account.refresh_token,
       expiresAt: account.expires_at,
@@ -323,6 +330,7 @@ export const authConfig: NextAuthConfig = {
         // /api/auth/session and the layout's hydrated session.
         tokenStamp: await tokenStamp(token.accessToken),
         tokenIssuedAt: token.groupsReadAt,
+        signInId: token.signInId,
         error: token.error,
       };
     },

@@ -314,6 +314,8 @@ assert.deepEqual(await decide("GET", { [ACTOR_HEADER]: "anyone" }, undefined), {
     "auth.ts", "auth-session.ts", "middleware.ts",
     "lib/api-proxy-auth.ts", "lib/session-cookie.ts", "lib/session-cookie-echo.ts",
     "lib/auth-refresh.ts", "lib/refresh-grants.ts", "lib/token-stamp.ts",
+    // Called by auth.ts from the OAuth callback with the token just granted (server only).
+    "lib/sign-in-report.ts",
   ]);
   const src = join(root, "frontend/src");
   const files = (function walk(dir) {

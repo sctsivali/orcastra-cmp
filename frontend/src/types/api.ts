@@ -2946,6 +2946,8 @@ export interface UserGroupEntry {
   user_email: string;
   role: UserGroupRole;
   organizations: UserGroupOrganization[];
+  /** Administrator only: the address's latest recorded sign-in; null when none, or for a Partner. */
+  last_sign_in_at?: string | null;
 }
 
 export interface UserGroupAssignRequest {

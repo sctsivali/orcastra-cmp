@@ -431,6 +431,15 @@ const RAW_FETCH_WRITE_ALLOWLIST = [
     endpointMarker: "/api/v1/console-launch/",
     markers: ['credentials: "omit"', "response.ok"],
   },
+  {
+    // The OAuth callback reports the sign-in server side with the token it was just given; no
+    // browser session exists yet for fetchAPI to use, and the write changes no cached resource.
+    id: "sign-in-report",
+    path: "frontend/src/lib/sign-in-report.ts",
+    method: "POST",
+    endpointMarker: "/api/v1/me/sign-ins",
+    markers: ["AbortSignal.timeout(", "response.ok"],
+  },
 ];
 const seenRawFetchWrites = new Set();
 // The sign-in modules an edition plugs in through lib/edition-auth.ts and the sign-in page slot.

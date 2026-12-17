@@ -480,6 +480,14 @@ class Settings(BaseSettings):
         alias="MY_KEYS_AUDIT_RETENTION_DAYS",
         description="Days to keep My Keys audit rows in cluster_log.",
     )
+    # A sign-in row holds the address and browser an account signed in from (personal data), so it
+    # has its own retention, independent of the task journal being on.
+    account_sign_in_retention_days: int = Field(
+        default=365,
+        ge=1,
+        alias="ACCOUNT_SIGN_IN_RETENTION_DAYS",
+        description="Days a sign-in is kept in an account's sign-in history (at least 1).",
+    )
     task_journal_follower_retry_seconds: int = Field(
         default=15,
         ge=1,
