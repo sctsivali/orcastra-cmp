@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CredentialsPanel } from "@/components/guest-credentials/credentials-panel";
 import { InstanceFileExplorer } from "@/components/instance-files/instance-file-explorer";
+import { PaneErrorBoundary } from "./pane-error-boundary";
 import { cn, formatClockTime } from "@/lib/utils";
 import type { ActiveConsoleSession } from "@/lib/console-api";
 import type { ConsoleConnectionStatus, ConsoleTab } from "@/lib/console-store";
@@ -188,7 +189,9 @@ export function GuestPane({
   const props = { host, project, instanceName, active, onOpenConsoleTab: onTabChange, onHealth: (status: ConsoleConnectionStatus) => onStatus(tab, status) };
   return (
     <div className={cn("absolute inset-0", hidden && "hidden")}>
-      {tab === "files" ? <InstanceFileExplorer {...props} /> : <CredentialsPanel {...props} />}
+      <PaneErrorBoundary name={tab === "files" ? "Files" : "Credentials"}>
+        {tab === "files" ? <InstanceFileExplorer {...props} /> : <CredentialsPanel {...props} />}
+      </PaneErrorBoundary>
     </div>
   );
 }
