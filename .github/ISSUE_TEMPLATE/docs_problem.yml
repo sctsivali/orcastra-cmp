@@ -1,0 +1,53 @@
+name: Documentation Problem
+description: Something on docs.orcastra.io is wrong, unclear or missing
+title: "[Docs]: "
+labels:
+  - documentation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping fix the documentation.
+        For a bug in Orcastra itself, use the Bug Report form instead.
+
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The address of the docs page
+      placeholder: https://docs.orcastra.io/en/latest/...
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What Is Wrong or Missing
+      description: Quote the sentence or step if you can
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested Fix
+      description: What the page should say instead (optional)
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Orcastra Version
+      description: Only if the problem depends on the version you run
+      placeholder: 1.0.2
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched existing issues first
+          required: true

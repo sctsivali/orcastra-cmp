@@ -14,7 +14,13 @@ Security updates are prioritized for the latest active code line.
 
 Please do not open a public GitHub issue for vulnerabilities.
 
-Send a private report to: dev@orca.id
+Report it privately, in either of these ways:
+
+- Preferred: GitHub private vulnerability reporting, at
+  https://github.com/sctsivali/orcastra-cmp/security/advisories/new
+  (the "Report a vulnerability" button under the repository's Security tab).
+  Only the maintainers can read the report.
+- Email: dev@orca.id
 
 Include:
 
