@@ -64,11 +64,20 @@ def client_from(ip: Optional[str], ip_source: Optional[str], user_agent: Optiona
 
 
 def session_key(claims: Mapping[str, Any], token: str) -> str:
-    """What makes one sign-in: the IdP session id, else the token id, else the token itself."""
-    for name in ("sid", "jti"):
-        value = claims.get(name)
-        if isinstance(value, str) and value.strip():
-            return f"{name}:{value.strip()[:255]}"
+    """What makes one sign-in: the IdP session, else the moment of authentication, else the token.
+
+    sid and auth_time stay the same in every token a session is refreshed into, so a report sent
+    with a refreshed token lands on the same row; jti and the token itself change on each grant and
+    are only the last resort.
+    """
+    sid = claims.get("sid")
+    if isinstance(sid, str) and sid.strip():
+        return f"sid:{sid.strip()[:255]}"
+    if epoch(claims.get("auth_time")) is not None:
+        return f"auth_time:{int(claims['auth_time'])}"
+    jti = claims.get("jti")
+    if isinstance(jti, str) and jti.strip():
+        return f"jti:{jti.strip()[:255]}"
     return "token:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 

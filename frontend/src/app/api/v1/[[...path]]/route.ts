@@ -112,8 +112,28 @@ function buildForwardHeaders(req: NextRequest): Headers {
   return headers;
 }
 
+// important: only the OAuth callback reports a sign-in (lib/sign-in-report.ts), and it calls the
+// backend directly. Through here a page script holding a freshly granted session could add rows to
+// its own sign-in history, so the write is not proxied at all.
+const SERVER_ONLY_WRITES = new Set(["/api/v1/me/sign-ins"]);
+
+function isServerOnlyWrite(method: string, pathname: string): boolean {
+  if (["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) return false;
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape is refused by inspectRequestTarget or the backend; compare it as sent.
+  }
+  const normalized = path.toLowerCase().replace(/\/+/g, "/").replace(/\/+$/, "");
+  return SERVER_ONLY_WRITES.has(normalized);
+}
+
 async function proxyRequest(req: NextRequest): Promise<Response> {
   const { pathname, search } = req.nextUrl;
+  if (isServerOnlyWrite(req.method, pathname)) {
+    return NextResponse.json({ detail: "Not found" }, { status: 404, headers: { "X-Orcastra-Security-Action": "server_only_route" } });
+  }
   const decision = inspectRequestTarget(req.method, pathname, search);
 
   if (decision) {

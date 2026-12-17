@@ -106,7 +106,21 @@ async def test_a_new_session_is_a_new_row(world: World) -> None:
     assert a != b and len(await world.rows()) == 2
 
 
-async def test_without_a_session_id_the_token_itself_decides(world: World) -> None:
+async def test_without_a_session_id_the_moment_of_authentication_decides(world: World) -> None:
+    signed_in = _now() - 40
+    world.user = _user(auth_time=signed_in, jti="first-grant")
+    first = world.report(token="t-1").json()
+    # The same session refreshed: a new token and jti, the same auth_time.
+    world.user = _user(auth_time=signed_in, jti="refresh-grant")
+    assert world.report(token="t-2").json() == {"id": first["id"], "recorded": False}
+    world.user = _user(auth_time=signed_in + 600, jti="next-sign-in")
+    assert world.report(token="t-3").json()["recorded"] is True
+    assert len(await world.rows()) == 2
+
+
+async def test_with_no_session_claims_at_all_the_token_decides(world: World) -> None:
+    world.user = _user(auth_time=None)
+    world.user.raw_claims.pop("auth_time")
     assert world.report(token="t-1").json()["recorded"] is True
     assert world.report(token="t-1").json()["recorded"] is False
     assert world.report(token="t-2").json()["recorded"] is True

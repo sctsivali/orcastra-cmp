@@ -7,6 +7,7 @@
  */
 
 import { headers } from "next/headers";
+import { PROXY_SESSION_HEADER } from "@/lib/api-proxy-auth";
 import { FORWARD_CLIENT_IP_HEADERS, trustedForwardedClientIp } from "@/lib/client-ip";
 import { INTERNAL_BACKEND_URL } from "@/lib/server/backend-url";
 
@@ -34,9 +35,13 @@ async function browserHeaders(forward: Headers): Promise<void> {
 /** The recorded sign-in's id, or undefined when it could not be recorded. Never throws. */
 export async function reportSignIn(accessToken: string | undefined): Promise<string | undefined> {
   if (!accessToken) return undefined;
-  const forward = new Headers({ authorization: `Bearer ${accessToken}`, accept: "application/json" });
-  await browserHeaders(forward);
   try {
+    const forward = new Headers({ authorization: `Bearer ${accessToken}`, accept: "application/json" });
+    // important: the session mark puts the report in this token's own rate-limit bucket. Unmarked,
+    // it would share the frontend container's address bucket (or, behind a trusted proxy, the
+    // browser's), which anyone can spend with anonymous calls to keep a sign-in off the record.
+    forward.set(PROXY_SESSION_HEADER, "session");
+    await browserHeaders(forward);
     const response = await fetch(`${INTERNAL_BACKEND_URL}/api/v1/me/sign-ins`, {
       method: "POST",
       headers: forward,
