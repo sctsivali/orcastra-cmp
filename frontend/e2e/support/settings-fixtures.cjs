@@ -25,6 +25,9 @@ async function installSettingsFixtures(page, role, options = {}) {
     "/user-groups/sync-status": { authentik_configured: false, authentik_reachable: false, groups_exist: false, details: "Fixture identity provider is disabled" },
     "/tenant-access/policies": { policies: [], total: 0 },
     "/clusters": { clusters: [], total: 0 },
+    // Settings > Account, which every role opens: its own sign-ins and its own log lines.
+    "/me/sign-ins": { items: [], retention_days: 365 },
+    "/cluster-log": { entries: [], total: 0, limit: 100, offset: 0, has_more: false },
     // An Administrator's Personalization tab edits the deployment default. Any other
     // role asking for it stays an unexpected request.
     ...(role === "admin" ? { "/branding/deployment": { settings: {}, updated_by: null, updated_at: null, version: "e2e-built-in" } } : {}),

@@ -45,7 +45,9 @@ for (const role of ["admin", "partner"]) {
       await expect(page).toHaveURL(/\/settings$/);
       await expect(page.getByText("Settings access restricted", { exact: true })).toBeVisible();
       await expect(page.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByRole("tab")).toHaveCount(1);
+      // A Tenant keeps General and its own Account tab, nothing else.
+      await expect(page.getByRole("tab")).toHaveCount(2);
+      await expect(page.getByRole("tab", { name: "Account", exact: true })).toBeVisible();
       expect(await previousPanel.evaluate((element) => element.isConnected)).toBe(false);
       // Requests issued while Auth.js is still resolving the new groups belong to the
       // transition. Start the strict window immediately after the privileged panel retires.
