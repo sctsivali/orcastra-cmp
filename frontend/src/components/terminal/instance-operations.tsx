@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { POWER_ACTION_PAST } from "@/lib/instance-action-copy";
 import { LXDInstanceStatus, useTerminalStore } from "@/lib/terminal-store";
 import { toast } from "@/hooks/use-toast";
+import { useTenantAccess } from "@/hooks/use-tenant-access";
 import {
   isActorScopeChangedError,
   useInstancePowerAction,
@@ -65,6 +66,12 @@ export function InstanceOperations({
   const updateInstanceStatus = useTerminalStore(s => s.updateInstanceStatus);
   const updateTerminalStatus = useTerminalStore(s => s.updateTerminalStatus);
   const executePowerAction = useInstancePowerAction();
+  // The same rule as the console toolbar: a Tenant whose grant does not cover power, or whose paid
+  // term is read-only, sees the controls disabled with the reason instead of a refusal afterwards.
+  const { hasPermission, termReadOnlyReason } = useTenantAccess();
+  const canOperate = hasPermission(host, project, instanceName, "operate");
+  const deniedReason =
+    termReadOnlyReason(host, project, instanceName) ?? "You do not have permission to change this instance's power state";
   
   const [loading, setLoading] = useState<OperationType | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>({
@@ -182,7 +189,8 @@ export function InstanceOperations({
   const showStart = isStopped || isUnknownOrError;
   const showRestartStop = isRunning || isUnknownOrError;
   
-  const isDisabled = isTransitioning || loading !== null;
+  const isDisabled = isTransitioning || loading !== null || !canOperate;
+  const tip = (allowed: string) => (canOperate ? allowed : deniedReason);
 
   return (
     <TooltipProvider delayDuration={100}>
@@ -205,8 +213,9 @@ export function InstanceOperations({
                   loading === 'start' && "text-status-online"
                 )}
                 onClick={() => requestOperation('start')}
-                onTouchEnd={(e) => { e.preventDefault(); requestOperation('start'); }}
+                onTouchEnd={(e) => { e.preventDefault(); if (!isDisabled) requestOperation('start'); }}
                 disabled={isDisabled}
+                aria-label={tip("Start Instance")}
               >
                 {loading === 'start' ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -215,7 +224,7 @@ export function InstanceOperations({
                 )}
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Start Instance</TooltipContent>
+            <TooltipContent>{tip("Start Instance")}</TooltipContent>
           </Tooltip>
         )}
 
@@ -230,8 +239,9 @@ export function InstanceOperations({
                   loading === 'restart' && "text-gray-100"
                 )}
                 onClick={() => requestOperation('restart')}
-                onTouchEnd={(e) => { e.preventDefault(); requestOperation('restart'); }}
+                onTouchEnd={(e) => { e.preventDefault(); if (!isDisabled) requestOperation('restart'); }}
                 disabled={isDisabled}
+                aria-label={tip("Restart Instance")}
               >
                 {loading === 'restart' ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -240,7 +250,7 @@ export function InstanceOperations({
                 )}
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Restart Instance</TooltipContent>
+            <TooltipContent>{tip("Restart Instance")}</TooltipContent>
           </Tooltip>
         )}
 
@@ -255,8 +265,9 @@ export function InstanceOperations({
                   loading === 'stop' && "text-status-offline"
                 )}
                 onClick={() => requestOperation('stop')}
-                onTouchEnd={(e) => { e.preventDefault(); requestOperation('stop'); }}
+                onTouchEnd={(e) => { e.preventDefault(); if (!isDisabled) requestOperation('stop'); }}
                 disabled={isDisabled}
+                aria-label={tip("Stop Instance")}
               >
                 {loading === 'stop' ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -265,7 +276,7 @@ export function InstanceOperations({
                 )}
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Stop Instance</TooltipContent>
+            <TooltipContent>{tip("Stop Instance")}</TooltipContent>
           </Tooltip>
         )}
 

@@ -29,6 +29,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { hasDrafts } from "@/lib/instance-files/draft-store";
+import { toast } from "@/hooks/use-toast";
 import {
   useTerminalStore,
   useTerminalZIndex,
@@ -124,11 +126,24 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
   }, [terminal.id, terminal.maximized, maximizeTerminal, restoreFromMaximize]);
 
   const handleExpand = useCallback(() => {
-    const url = `/terminal/${terminal.id}?instance=${encodeURIComponent(terminal.instanceName)}&host=${encodeURIComponent(terminal.host)}&project=${encodeURIComponent(terminal.project)}`;
-    window.open(url, "_blank");
+    // A new tab is a new document, so unsaved text in the Files editor here would be left behind.
+    if (hasDrafts()) {
+      toast({ title: "Unsaved changes", description: "Save or discard the file you are editing first." });
+      return;
+    }
+    const params = new URLSearchParams({ instance: terminal.instanceName, host: terminal.host, project: terminal.project });
+    // The new tab opens on the view this window shows: the shell, Files or Credentials.
+    if (panel) params.set("tab", panel);
+    window.open(`/terminal/${terminal.id}?${params.toString()}`, "_blank");
     // Close terminal in current tab to prevent duplicate connections
     closeTerminal(terminal.id);
-  }, [terminal, closeTerminal]);
+  }, [terminal, closeTerminal, panel]);
+
+  // Closing search hands the keyboard back to the shell, as the full page does.
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    requestAnimationFrame(() => terminalInstanceRef.current?.focus());
+  }, []);
 
   const handleArrangeAll = useCallback(() => {
     arrangeAllTerminals();
@@ -168,9 +183,9 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
       e.preventDefault();
       handleSearch(e.shiftKey ? 'prev' : 'next');
     } else if (e.key === 'Escape') {
-      setShowSearch(false);
+      closeSearch();
     }
-  }, [handleSearch]);
+  }, [handleSearch, closeSearch]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -438,7 +453,8 @@ export function TerminalWindow({ terminal }: TerminalWindowProps) {
               variant="ghost"
               size="icon"
               className="h-6 w-6 text-gray-400 hover:text-white"
-              onClick={() => setShowSearch(false)}
+              onClick={closeSearch}
+              aria-label="Close search"
             >
               <X className="h-3.5 w-3.5" />
             </Button>
