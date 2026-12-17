@@ -21,6 +21,10 @@ interface ConsoleTabsProps {
   filesUnavailableReason?: string;
   /** Why the Credentials panel cannot be used here, or undefined when it can. */
   credentialsUnavailableReason?: string;
+  /** Only these tabs, for a page that hosts a subset (the full-page terminal). */
+  only?: readonly ConsoleTab[];
+  /** The shell tab's name where the page itself is "the terminal". */
+  textLabel?: string;
   className?: string;
 }
 
@@ -33,7 +37,8 @@ interface TabConfig {
 }
 
 export function ConsoleTabs({
-  activeTab, onTabChange, instanceType, capabilities, filesUnavailableReason, credentialsUnavailableReason, className,
+  activeTab, onTabChange, instanceType, capabilities, filesUnavailableReason, credentialsUnavailableReason, only,
+  textLabel = "Text", className,
 }: ConsoleTabsProps) {
   const isVM = instanceType === "virtual-machine";
   const tabs: TabConfig[] = [
@@ -46,7 +51,7 @@ export function ConsoleTabs({
     },
     {
       id: "text",
-      label: "Text",
+      label: textLabel,
       icon: <Terminal className="h-4 w-4" aria-hidden="true" />,
       available: true,
       description: isVM ? "A shell on the VM (needs its agent)" : "A shell in the container",
@@ -81,7 +86,7 @@ export function ConsoleTabs({
     },
   ];
   // A container has no display and no boot media: those tabs are left out rather than greyed.
-  const visible = tabs.filter((tab) => tab.available || isVM);
+  const visible = tabs.filter((tab) => (tab.available || isVM) && (!only || only.includes(tab.id)));
 
   return (
     <div

@@ -181,7 +181,8 @@ export function GuestPane({
   host: string;
   project: string;
   instanceName: string;
-  onTabChange: (tab: ConsoleTab) => void;
+  /** Where a panel's "open the serial or graphics console" offer goes; absent, none is offered. */
+  onTabChange?: (tab: ConsoleTab) => void;
   onStatus: (tab: GuestPaneTab, status: ConsoleConnectionStatus) => void;
 }) {
   const props = { host, project, instanceName, active, onOpenConsoleTab: onTabChange, onHealth: (status: ConsoleConnectionStatus) => onStatus(tab, status) };

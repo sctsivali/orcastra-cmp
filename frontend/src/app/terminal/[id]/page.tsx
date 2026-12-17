@@ -1,6 +1,7 @@
 /**
  * Full-page terminal: a shell on one instance in its own browser tab (a floating terminal's
- * expand button). The same TerminalView and toolbar as the console, without the display tabs.
+ * expand button). The same TerminalView and toolbar as the console, without the display tabs,
+ * plus the Files and Credentials views the floating window opens from its title bar.
  */
 
 "use client";
@@ -18,12 +19,15 @@ import { ConsoleToolbar } from "@/components/console/console-toolbar";
 import { ConsoleResourceBar } from "@/components/console/resource-bar";
 import { ClipboardManager } from "@/components/console/clipboard-manager";
 import { OnScreenKeyboard } from "@/components/console/on-screen-keyboard";
-import { SearchBar, terminalSequence } from "@/components/console/console-workspace-parts";
+import { ConsoleTabs } from "@/components/console/console-tabs";
+import { GuestPane, SearchBar, terminalSequence } from "@/components/console/console-workspace-parts";
+import { TERMINAL_PAGE_TABS, readTerminalPageTab, useTerminalPageTabs } from "@/components/terminal/terminal-page-tabs";
 import { useTenantAccess } from "@/hooks/use-tenant-access";
 import { consoleAPI } from "@/lib/console-api";
 import { isReauthenticating } from "@/lib/reauth";
 import type { ConsoleConnectionStatus, InstanceStatus } from "@/lib/console-store";
 import { DEFAULT_FONT_SIZE } from "@/lib/xterm-setup";
+import { cn } from "@/lib/utils";
 
 function TerminalLoading() {
   return (
@@ -53,6 +57,9 @@ function TerminalPage() {
 
   const { hasPermission, termReadOnlyReason } = useTenantAccess();
   const canOperate = hasPermission(host, project, instanceName, "operate");
+  const tabs = useTerminalPageTabs(host, project, instanceName, readTerminalPageTab(searchParams.get("tab")));
+  const isShell = tabs.active === "text";
+  const { select } = tabs;
 
   useEffect(() => {
     if (instanceName) document.title = `${instanceName} terminal`;
@@ -93,11 +100,25 @@ function TerminalPage() {
   }, [connection]);
 
   const onKey = useCallback((event: React.KeyboardEvent) => {
-    if (event.ctrlKey && event.shiftKey && event.code === "KeyF") {
+    if (isShell && event.ctrlKey && event.shiftKey && event.code === "KeyF") {
       event.preventDefault();
       setPanels((p) => ({ ...p, search: true }));
     }
-  }, []);
+  }, [isShell]);
+
+  // A file dragged over the shell opens Files, whose drop zone shows which folder it lands in;
+  // a bare drop on a terminal could not say.
+  const onFileDragOver = useCallback((event: React.DragEvent) => {
+    if (!tabs.filesReason && isShell && event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      select("files");
+    }
+  }, [tabs.filesReason, isShell, select]);
+
+  // Back on the shell, the keyboard goes to it.
+  useEffect(() => {
+    if (isShell) viewRef.current?.focus();
+  }, [isShell]);
 
   if (!instanceName || !host) {
     return (
@@ -139,27 +160,42 @@ function TerminalPage() {
         <SessionStatusBadge status={connection} />
       </header>
 
-      <ConsoleToolbar
-        instanceName={instanceName}
-        instanceType={instanceType}
-        host={host}
-        project={project}
-        instanceStatus={instanceStatus}
-        onInstanceStatus={setInstanceStatus}
-        showClipboard={panels.clipboard}
-        onToggleClipboard={() => setPanels((p) => ({ ...p, clipboard: !p.clipboard }))}
-        showKeyboard={panels.keyboard}
-        onToggleKeyboard={() => setPanels((p) => ({ ...p, keyboard: !p.keyboard }))}
-        onToggleSearch={() => setPanels((p) => ({ ...p, search: !p.search }))}
-        zoom={zoom}
-        onZoomChange={(next) => setZoom(typeof next === "number" ? next : 100)}
-        onReconnect={() => viewRef.current?.reconnect()}
-        canOperate={canOperate}
-        operateReason={termReadOnlyReason(host, project, instanceName)}
-      />
+      {tabs.hasGuestTabs && (
+        <ConsoleTabs
+          activeTab={tabs.active}
+          onTabChange={select}
+          instanceType={instanceType}
+          capabilities={null}
+          filesUnavailableReason={tabs.filesReason}
+          credentialsUnavailableReason={tabs.credentialsReason}
+          only={TERMINAL_PAGE_TABS}
+          textLabel="Terminal"
+        />
+      )}
+
+      {isShell && (
+        <ConsoleToolbar
+          instanceName={instanceName}
+          instanceType={instanceType}
+          host={host}
+          project={project}
+          instanceStatus={instanceStatus}
+          onInstanceStatus={setInstanceStatus}
+          showClipboard={panels.clipboard}
+          onToggleClipboard={() => setPanels((p) => ({ ...p, clipboard: !p.clipboard }))}
+          showKeyboard={panels.keyboard}
+          onToggleKeyboard={() => setPanels((p) => ({ ...p, keyboard: !p.keyboard }))}
+          onToggleSearch={() => setPanels((p) => ({ ...p, search: !p.search }))}
+          zoom={zoom}
+          onZoomChange={(next) => setZoom(typeof next === "number" ? next : 100)}
+          onReconnect={() => viewRef.current?.reconnect()}
+          canOperate={canOperate}
+          operateReason={termReadOnlyReason(host, project, instanceName)}
+        />
+      )}
 
       <div className="relative flex min-h-0 flex-1">
-        {panels.clipboard && (
+        {isShell && panels.clipboard && (
           <ClipboardManager
             onClose={() => setPanels((p) => ({ ...p, clipboard: false }))}
             onInsert={(text) => {
@@ -168,30 +204,46 @@ function TerminalPage() {
             }}
           />
         )}
-        <div className="relative min-h-0 flex-1">
-          <TerminalView
-            ref={viewRef}
-            kind="shell"
-            instanceName={instanceName}
-            host={host}
-            project={project}
-            onStatus={(status) => setConnection(asConnectionStatus(status))}
-            onSessionId={setSessionId}
-            onReady={() => viewRef.current?.focus()}
-          />
-          {panels.search && (
-            <SearchBar
-              onSearch={(term, forward) => viewRef.current?.search(term, forward) ?? false}
-              onClose={() => {
-                setPanels((p) => ({ ...p, search: false }));
-                viewRef.current?.focus();
-              }}
+        <div className="relative min-h-0 flex-1" onDragOver={onFileDragOver}>
+          <div className={cn("absolute inset-0", !isShell && "hidden")}>
+            <TerminalView
+              ref={viewRef}
+              kind="shell"
+              instanceName={instanceName}
+              host={host}
+              project={project}
+              onStatus={(status) => setConnection(asConnectionStatus(status))}
+              onSessionId={setSessionId}
+              onReady={() => viewRef.current?.focus()}
             />
+            {isShell && panels.search && (
+              <SearchBar
+                onSearch={(term, forward) => viewRef.current?.search(term, forward) ?? false}
+                onClose={() => {
+                  setPanels((p) => ({ ...p, search: false }));
+                  viewRef.current?.focus();
+                }}
+              />
+            )}
+          </div>
+          {([["files", tabs.filesReason], ["credentials", tabs.credentialsReason]] as const).map(([tab, reason]) =>
+            tabs.visited.has(tab) && !reason ? (
+              <GuestPane
+                key={tab}
+                tab={tab}
+                hidden={tabs.active !== tab}
+                active={tabs.active === tab}
+                host={host}
+                project={project}
+                instanceName={instanceName}
+                onStatus={tabs.onPaneStatus}
+              />
+            ) : null,
           )}
         </div>
       </div>
 
-      {panels.keyboard && (
+      {isShell && panels.keyboard && (
         <OnScreenKeyboard
           onKeyPress={(key, modifiers, skipFocus) => {
             viewRef.current?.sendRaw(terminalSequence(key, modifiers));
@@ -206,8 +258,8 @@ function TerminalPage() {
         instanceName={instanceName}
         host={host}
         project={project}
-        connectionStatus={connection}
-        protocol="terminal"
+        connectionStatus={tabs.active === "text" ? connection : tabs.paneStatus[tabs.active]}
+        protocol={tabs.active === "text" ? "terminal" : tabs.active}
       />
     </div>
   );
