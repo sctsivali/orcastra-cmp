@@ -18,8 +18,10 @@ function Profile() {
   const { data: session } = useSession();
   const { highestRole } = usePermissions();
   const user = session?.user;
-  // An edition with its own sign-in keeps the account elsewhere (its profile menu item).
-  const idpUrl = EditionProfileItem ? null : IDP_ACCOUNT_SETTINGS_URL;
+  // An edition with its own sign-in keeps the account elsewhere (its profile menu item). Read as
+  // a value: in an edition that always supplies the slot, a bare function test does not compile.
+  const editionProfile: unknown = EditionProfileItem;
+  const idpUrl = editionProfile ? null : IDP_ACCOUNT_SETTINGS_URL;
 
   return (
     <Card>
