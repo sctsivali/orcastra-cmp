@@ -18,7 +18,7 @@ function signIns(now) {
         signed_in_at: new Date(now - 60 * 1000).toISOString(),
         method: "identity_provider",
         client_ip: null,
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.85 Safari/537.36",
       },
       {
         id: PREVIOUS,

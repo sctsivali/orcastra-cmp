@@ -24,7 +24,9 @@ async function openTerminal(page, context, systemSettings) {
     const url = new URL(route.request().url());
     state.fileReads.push(url.pathname);
     if (url.pathname.endsWith("/list")) {
-      return route.fulfill({ json: { path: "/root", entries: [], truncated: false } });
+      return route.fulfill({
+        json: { path: "/root", entries: [], truncated: false, dropped: 0, stale_uploads: [], free_bytes: null, total_bytes: null },
+      });
     }
     return route.fulfill({ status: 503, json: { detail: "Fixture explorer read" } });
   });
@@ -60,6 +62,20 @@ test("Files is a tab beside the shell, and switching keeps the shell's session",
   await expect(page.locator(".xterm")).toBeVisible();
   expect(sockets.length, "the shell kept its one socket").toBe(1);
   await expectNoHorizontalOverflow(page);
+});
+
+test("a pane that breaks stays in its tab and the shell keeps running", async ({ page, context }) => {
+  const { sockets } = await openTerminal(page, context, { guest_credentials_enabled: false });
+  // A listing missing its fields, as a broken or mismatched backend might send.
+  await page.route("**/api/v1/instance-files/**", (route) => route.fulfill({ json: { path: "/root" } }));
+  await page.goto(PATH, { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("Connected").first()).toBeVisible({ timeout: 30_000 });
+  await tabs(page).getByRole("tab", { name: "Files" }).click();
+  await expect(page.getByText("Files stopped working")).toBeVisible();
+  await tabs(page).getByRole("tab", { name: "Terminal" }).click();
+  await expect(page.locator(".xterm")).toBeVisible();
+  await expect(page.getByText("Something went wrong")).toHaveCount(0);
+  expect(sockets.length, "the shell was never torn down").toBe(1);
 });
 
 test("a link to a tab the deployment has turned off opens the shell", async ({ page, context }) => {

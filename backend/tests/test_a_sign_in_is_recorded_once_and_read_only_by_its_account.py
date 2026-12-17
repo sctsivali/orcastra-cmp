@@ -57,7 +57,7 @@ class World:
 
         @app.middleware("http")
         async def client_ip(request: Request, call_next):  # what middleware/request_id.py sets
-            request.state.client_ip = request.headers.get("x-test-ip", "172.18.0.5")
+            request.state.client_ip = request.headers.get("x-test-ip", "10.0.0.5")
             request.state.client_ip_source = request.headers.get("x-test-ip-source", "direct")
             return await call_next(request)
 
