@@ -215,9 +215,9 @@ class JournalSink:
         """The batch with every organization id that no longer exists set to null.
 
         An event can name an organization deleted after it was raised, directly or through the
-        cluster memo. Both target_organization_id columns are foreign keys, and one such row
-        refused the whole batch, up to BATCH_MAX unrelated events with it, on every retry. The row
-        keeps its slug, which the columns hold for exactly this.
+        cluster memo. Both target_organization_id columns are foreign keys: one such row would fail
+        the whole batch, up to BATCH_MAX unrelated events with it, on every retry. The row keeps its
+        slug, which the columns hold for exactly this.
         """
         named: set = set()
         for log_row, task in prepared:

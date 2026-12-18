@@ -229,8 +229,8 @@ _DB_VALUE_END = (
 )
 # important: every pattern either always matches to _DB_VALUE_END once its fixed prefix is found,
 # or bounds what it scans before it can fail. An unbounded run that can fail ("[^:\n]+: ") is tried
-# again at every position, which made a 60 KB request path cost seconds on the event loop: the
-# access log line carries the path and passes through this filter.
+# again at every position, so a long request path would cost seconds on the event loop: the access
+# log line carries the path and passes through this filter.
 _DB_VALUE_PATTERNS = tuple(
     (re.compile(pattern, re.DOTALL), replacement)
     for pattern, replacement in (

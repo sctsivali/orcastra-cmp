@@ -1,10 +1,9 @@
 """An event that names a deleted organization is journaled without the id, and so is its batch.
 
 `cluster_log.target_organization_id` and `task_journal.target_organization_id` are foreign keys.
-An event raised just before its organization was deleted, or stamped from the 60 s cluster memo
-after the delete, named an id that no longer existed: the insert was refused, every retry was
-refused the same way, and the whole batch (up to 200 unrelated events) was dropped. Seen on dev on
-2026-12-17 when a QA run deleted organizations 580 and 581.
+An event raised just before its organization is deleted, or stamped from the 60 s cluster memo
+after the delete, names an id that no longer exists. Postgres refuses that row on every retry, so
+without the check the whole batch (up to 200 unrelated events) is dropped.
 """
 
 import time
