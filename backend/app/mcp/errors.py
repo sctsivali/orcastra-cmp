@@ -21,7 +21,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 
 from app.core.blocking import BlockingPoolFull
 from app.services.key_default_view_only import CreatorRoleUnavailable
-from app.core.error_sanitizer import public_server_detail, reference_for
+from app.core.error_sanitizer import public_server_detail, redact_database_values, reference_for
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,9 @@ def refusal_result(exc: HTTPException) -> CallToolResult:
         shown = public_server_detail(exc.status_code, exc.detail, reference)
         message = str(shown.get("message", "")) if isinstance(shown, dict) else str(shown)
     else:
-        message = str(exc.detail)
+        # The same cleaning REST applies to a 4xx (main.py): a refusal built from a database
+        # error must not quote the row to the agent.
+        message = redact_database_values(str(exc.detail))
     retry_after = (exc.headers or {}).get("Retry-After")
     if retry_after:
         message = f"{message} Retry after {retry_after}s."

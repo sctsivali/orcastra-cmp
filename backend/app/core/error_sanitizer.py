@@ -227,20 +227,45 @@ _DB_VALUE_END = (
     r"(?=\n(?:HINT:|\[SQL:|\[SQL parameters|\[parameters:|\(Background on|Traceback|"
     r"The above exception|During handling)|\n\n|\Z)"
 )
+# important: every pattern either always matches to _DB_VALUE_END once its fixed prefix is found,
+# or bounds what it scans before it can fail. An unbounded run that can fail ("[^:\n]+: ") is tried
+# again at every position, which made a 60 KB request path cost seconds on the event loop: the
+# access log line carries the path and passes through this filter.
 _DB_VALUE_PATTERNS = tuple(
     (re.compile(pattern, re.DOTALL), replacement)
     for pattern, replacement in (
+        # Postgres: the key or the whole row that failed.
         (r"(DETAIL:)[ \t]*.*?" + _DB_VALUE_END, r"\1  [redacted]"),
+        # SQLAlchemy without hide_parameters.
         (r"(\[parameters: )[^\n]*", r"\1redacted]"),
-        (r"(invalid input for query argument \$\d+:).*?" + _DB_VALUE_END, r"\1 [redacted]"),
-        (r"(invalid input (?:syntax|value) for [^:\n]+: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        # asyncpg could not encode an argument, also inside an executemany() sequence.
+        (
+            r"(invalid input for query argument \$\d+"
+            r"(?: in element #\d+ of executemany\(\) sequence)?:).*?" + _DB_VALUE_END,
+            r"\1 [redacted]",
+        ),
+        # Postgres data errors that quote their input.
+        (r"(invalid input (?:syntax|value) for [^:\n]{1,64}: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
         (r"((?:date/time|interval) field value out of range: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
-        (r"(malformed [^:\n]+ literal: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
-        (r'(invalid byte sequence for encoding "[^"\n]+": ).*?' + _DB_VALUE_END, r"\1[redacted]"),
-        (r'(\bvalue )".*?"( is out of range)', r'\1"[redacted]"\2'),
+        (r"(malformed [^:\n]{1,64} literal: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(invalid byte sequence for encoding "[^"\n]{1,32}": ).*?' + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(\bvalue )"[^"\n]{0,256}"( is out of range)', r'\1"[redacted]"\2'),
+        (r'(invalid hexadecimal digit: )"[^"\n]{0,8}"', r'\1"[redacted]"'),
+        # asyncpg codec errors, the cause printed under a DataError's traceback.
+        (r"(invalid UUID ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"(a bytes or str object expected, got ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (
+            r'(invalid (?:address family|network prefix length|address length) in )"[^"\n]{0,256}"',
+            r'\1"[redacted]"',
+        ),
+        (r"""(?:'[^'\n]{0,256}'|"[^"\n]{0,256}")( does not appear to be an IPv)""", r"[redacted]\1"),
     )
 )
-_DB_VALUE_MARKERS = ("DETAIL:", "[parameters:", "invalid input", "out of range", "malformed", "invalid byte sequence")
+_DB_VALUE_MARKERS = (
+    "DETAIL:", "[parameters:", "invalid input", "out of range", "malformed", "invalid byte sequence",
+    "invalid UUID", "a bytes or str object expected", "invalid address", "invalid network",
+    "does not appear to be an IPv", "invalid hexadecimal digit",
+)
 
 
 def redact_database_values(text: str) -> str:

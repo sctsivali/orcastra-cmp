@@ -15,6 +15,7 @@ from app.core.request_context import (
     generate_event_id,
 )
 from app.core.config import get_settings
+from app.core.error_sanitizer import redact_database_values
 from app.services.activity_catalogue import (  # noqa: F401 - public re-exports
     ACTION_CATEGORIES,
     HIGH_SEVERITY_ACTIONS,
@@ -110,7 +111,9 @@ class ActivityLogger:
             },
             "result": result,
             "error_code": error_code,
-            "error_message": error_message,
+            # A failure's text can be a database error that quotes the row; the record is shipped
+            # to the audit index and copied into the journal.
+            "error_message": redact_database_values(error_message) if error_message else None,
             "details": self._sanitize_details(details) if details else None,
             "metadata": {
                 "duration_ms": duration_ms,
@@ -166,6 +169,8 @@ class ActivityLogger:
                 sanitized[key] = "[REDACTED]"
             elif isinstance(value, dict):
                 sanitized[key] = self._sanitize_details(value)
+            elif isinstance(value, str):
+                sanitized[key] = redact_database_values(value)
             else:
                 sanitized[key] = value
         

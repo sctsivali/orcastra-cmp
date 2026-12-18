@@ -290,3 +290,94 @@ def test_a_refusal_built_from_a_database_error_reaches_the_caller_without_values
     assert coded_answer.json()["detail"]["code"] == "conflict"
     # An application's own message about the caller's input is left as it was.
     assert client.get("/__qa_plain_refusal").json() == {"detail": "Port out of range: 70000"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # asyncpg inside an executemany() sequence (the journal's batch insert is one).
+        f"invalid input for query argument $10 in element #3 of executemany() sequence: '{EMAIL}' (expected str)",
+        # Codec errors raised as the cause under a DataError.
+        f"invalid UUID '{EMAIL}': length must be between 32..36 characters, got 25",
+        f"a bytes or str object expected, got {{'email': '{EMAIL}'}}",
+        f'invalid address family in "{ADDRESS}" value',
+        f"'{ADDRESS}x' does not appear to be an IPv4 or IPv6 interface",
+        'invalid hexadecimal digit: "z"',
+    ],
+)
+def test_driver_and_codec_shapes_lose_their_value(text: str) -> None:
+    redacted = redact_database_values(text)
+    assert EMAIL not in redacted and ADDRESS not in redacted and '"z"' not in redacted
+    assert "[redacted]" in redacted
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ['value "a" ', "invalid input syntax for ", "malformed x ", "DETAIL: ", "'a' ", 'invalid address family in "a', "invalid hexadecimal digit: "],
+)
+def test_a_hostile_text_costs_linear_time(unit: str) -> None:
+    """An access-log line carries the request path, which a caller chooses, through this filter on
+    the event loop. Unbounded patterns that could fail took 3 s for 60 KB; this must stay small."""
+    import time
+
+    text = unit * (64_000 // len(unit)) + " out of range"
+    record = _record("GET %s - 404", (text,), name="app.access")
+    started = time.perf_counter()
+    DatabaseValueFilter().filter(record)
+    redact_database_values(text * 16)  # about 1 MB
+    assert time.perf_counter() - started < 1.0
+
+
+def test_an_audit_record_and_its_journal_copy_carry_no_value(monkeypatch) -> None:
+    from app.services import activity_logger as module
+
+    offered = []
+
+    class Sink:
+        def offer(self, record):
+            offered.append(record)
+
+    monkeypatch.setattr("app.services.task_journal.sink.get_journal_sink", lambda: Sink())
+    audit = module.get_activity_logger()
+    captured = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            captured.append(record.audit_log_data)
+
+    handler = Capture()
+    audit.logger.addHandler(handler)
+    try:
+        audit.log_activity(
+            action="instance.start", target_type="instance", target_id="web-01", result="failure",
+            error_code="IntegrityError", error_message=UNIQUE,
+            details={"error": CHECK, "nested": {"why": FOREIGN_KEY}, "count": 2},
+        )
+    finally:
+        audit.logger.removeHandler(handler)
+    assert captured and offered
+    for record in (captured[0], offered[0]):
+        rendered = json.dumps(record, default=str)
+        assert EMAIL not in rendered and ADDRESS not in rendered
+        assert "(target_organization_id)=(581)" not in rendered
+        assert 'unique constraint \\"t_email_key\\"' in rendered
+        assert record["details"]["count"] == 2
+
+
+def test_an_mcp_refusal_built_from_a_database_error_carries_no_value() -> None:
+    from fastapi import HTTPException
+
+    from app.mcp.errors import refusal_result
+
+    result = refusal_result(HTTPException(status_code=400, detail=f"Could not save: {CHECK}"))
+    text = " ".join(getattr(part, "text", "") for part in result.content)
+    assert EMAIL not in text and ADDRESS not in text and "check constraint" in text
+
+
+def test_a_failed_migration_prints_its_traceback_without_values() -> None:
+    env = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "env.py"
+    tree = ast.parse(env.read_text())
+    runner = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_online_without_values")
+    assert "redact_database_values" in ast.unparse(runner)
+    final_if = [n for n in tree.body if isinstance(n, ast.If)][-1]
+    assert "_run_online_without_values()" in ast.unparse(final_if.orelse[0])
