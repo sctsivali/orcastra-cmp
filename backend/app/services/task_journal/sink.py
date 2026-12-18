@@ -175,19 +175,26 @@ class JournalSink:
         if not any(log_row or task for log_row, task in mapped):
             return
         async with self._session_maker() as db:
-            log_rows: List[Dict[str, Any]] = []
+            prepared: List[Tuple[Optional[Dict[str, Any]], Optional[TaskWrite]]] = []
             for log_row, task in mapped:
+                if task is not None:
+                    task = dataclasses.replace(task, actor=await self._task_actor(db, task))
+                if log_row is not None:
+                    await self._backfill_org(db, log_row)
+                prepared.append((log_row, task))
+            prepared = await self._without_deleted_orgs(db, prepared)
+            log_rows: List[Dict[str, Any]] = []
+            for log_row, task in prepared:
                 task_id = await self._apply_task(db, task) if task else None
                 if log_row is not None:
                     if task_id:
                         log_row["task_id"] = task_id
-                    await self._backfill_org(db, log_row)
                     log_rows.append(log_row)
             await repository.insert_log_rows(db, log_rows)
             await db.commit()
             self.written += len(log_rows)
 
-    async def _apply_task(self, db: Any, task: TaskWrite) -> Optional[str]:
+    async def _task_actor(self, db: Any, task: TaskWrite) -> Any:
         actor = task.actor
         if (
             actor.target_organization_id is None
@@ -198,6 +205,51 @@ class JournalSink:
                 actor = dataclasses.replace(
                     actor, target_organization_id=org_id, target_organization_slug=slug
                 )
+        return actor
+
+    async def _without_deleted_orgs(
+        self,
+        db: Any,
+        prepared: List[Tuple[Optional[Dict[str, Any]], Optional[TaskWrite]]],
+    ) -> List[Tuple[Optional[Dict[str, Any]], Optional[TaskWrite]]]:
+        """The batch with every organization id that no longer exists set to null.
+
+        An event can name an organization deleted after it was raised, directly or through the
+        cluster memo. Both target_organization_id columns are foreign keys, and one such row
+        refused the whole batch, up to BATCH_MAX unrelated events with it, on every retry. The row
+        keeps its slug, which the columns hold for exactly this.
+        """
+        named: set = set()
+        for log_row, task in prepared:
+            for value in (
+                log_row.get("target_organization_id") if log_row else None,
+                task.actor.target_organization_id if task else None,
+            ):
+                if isinstance(value, int) and not isinstance(value, bool):
+                    named.add(value)
+        if not named:
+            return prepared
+        gone = named - await repository.existing_organization_ids(db, named)
+        if not gone:
+            return prepared
+        # The memo would hand the next batch the same id again.
+        self._org_memo = {
+            cluster: entry for cluster, entry in self._org_memo.items() if entry[1][0] not in gone
+        }
+        logger.info("Journal rows name %d deleted organization(s); written without the id", len(gone))
+        cleaned: List[Tuple[Optional[Dict[str, Any]], Optional[TaskWrite]]] = []
+        for log_row, task in prepared:
+            if log_row is not None and log_row.get("target_organization_id") in gone:
+                log_row["target_organization_id"] = None
+            if task is not None and task.actor.target_organization_id in gone:
+                task = dataclasses.replace(
+                    task, actor=dataclasses.replace(task.actor, target_organization_id=None)
+                )
+            cleaned.append((log_row, task))
+        return cleaned
+
+    async def _apply_task(self, db: Any, task: TaskWrite) -> Optional[str]:
+        actor = task.actor
         if task.mode == MODE_ATTACH_BY_ID and task.operation_id:
             return await repository.attach_operation_by_id(
                 db,
