@@ -31,6 +31,8 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     shm_size: ${POSTGRES_SHM_SIZE:-256mb}
+    # Terse keeps the failing key or row (emails, addresses) out of the server log's DETAIL lines.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     networks: [orcastra-mini]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
