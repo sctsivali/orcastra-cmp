@@ -214,6 +214,44 @@ def redact_query_secrets(text: str) -> str:
     return _QUERY_PAIR.sub(replace, text)
 
 
+# A database error repeats the values that caused it: Postgres puts the offending key or the whole
+# failing row in DETAIL and quotes the input of a data error, and asyncpg names the argument it
+# could not encode. Those are emails, addresses and key ids, and the backend log is shipped to
+# OpenSearch. The error class, the constraint and the SQL (with $n placeholders) stay. Bound
+# parameters are also hidden at the engine (hide_parameters); this is the layer for everything
+# that formats an error itself.
+#
+# important: a value may hold a newline or a quote of its own, so a value runs to the next part
+# SQLAlchemy or a traceback adds, not to the end of the line or the next quote.
+_DB_VALUE_END = (
+    r"(?=\n(?:HINT:|\[SQL:|\[SQL parameters|\[parameters:|\(Background on|Traceback|"
+    r"The above exception|During handling)|\n\n|\Z)"
+)
+_DB_VALUE_PATTERNS = tuple(
+    (re.compile(pattern, re.DOTALL), replacement)
+    for pattern, replacement in (
+        (r"(DETAIL:)[ \t]*.*?" + _DB_VALUE_END, r"\1  [redacted]"),
+        (r"(\[parameters: )[^\n]*", r"\1redacted]"),
+        (r"(invalid input for query argument \$\d+:).*?" + _DB_VALUE_END, r"\1 [redacted]"),
+        (r"(invalid input (?:syntax|value) for [^:\n]+: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"((?:date/time|interval) field value out of range: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"(malformed [^:\n]+ literal: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(invalid byte sequence for encoding "[^"\n]+": ).*?' + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(\bvalue )".*?"( is out of range)', r'\1"[redacted]"\2'),
+    )
+)
+_DB_VALUE_MARKERS = ("DETAIL:", "[parameters:", "invalid input", "out of range", "malformed", "invalid byte sequence")
+
+
+def redact_database_values(text: str) -> str:
+    """The text with the values a database error quotes replaced by `[redacted]`."""
+    if not text or not any(marker in text for marker in _DB_VALUE_MARKERS):
+        return text
+    for pattern, replacement in _DB_VALUE_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def client_error_body(detail: Any) -> Dict[str, Any]:
     """The JSON body of a 4xx. An object detail with a string `message` also carries that message
     at the top level: coded refusals keep `detail.code` for clients that branch on it, and a client

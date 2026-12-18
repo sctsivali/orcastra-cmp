@@ -34,6 +34,9 @@ engine = create_async_engine(
     pool_timeout=_POOL_TIMEOUT,
     pool_recycle=_POOL_RECYCLE,
     pool_pre_ping=True,  # verify connection health before checkout
+    # important: bound values are emails, addresses and key ids. They stay out of the SQL echo and
+    # of every StatementError's text, which a log line or a 500 reference would otherwise carry.
+    hide_parameters=True,
 )
 
 async_session_maker = async_sessionmaker(
