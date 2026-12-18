@@ -62,7 +62,7 @@ async def _sleep(seconds: float) -> None:
 
 
 def _default_engine(database_url: str) -> AsyncEngine:
-    return create_async_engine(database_url, poolclass=NullPool)
+    return create_async_engine(database_url, poolclass=NullPool, hide_parameters=True)
 
 
 def excluded_clusters(raw: Optional[str] = None) -> FrozenSet[str]:

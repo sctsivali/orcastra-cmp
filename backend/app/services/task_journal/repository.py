@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.task_journal.repository_log import (  # noqa: F401 - public re-exports
+    existing_organization_ids,
     insert_log_rows,
     link_log_to_task,
 )

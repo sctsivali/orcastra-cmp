@@ -636,3 +636,51 @@ def test_the_prune_deletes_old_rows_under_its_lock_and_the_downgrade_is_clean(lo
             assert still == open_rows, (second, open_rows, still)
 
     _run(loop, go())
+
+
+def test_an_event_naming_a_deleted_organization_keeps_its_batch(loop, db):
+    """Against the real foreign keys: the stale id is nulled, the batch beside it is written."""
+    from app.services.task_journal.sink import JournalSink
+
+    slug = f"qa-journal-org-{uuid.uuid4().hex[:8]}"
+
+    async def make_org():
+        async with db() as s:
+            row = (await s.execute(text(
+                "INSERT INTO organizations (name, slug, created_by, source, is_active) "
+                "VALUES (:n, :s, 'qa', 'local', true) RETURNING id"), {"n": slug, "s": slug})).first()
+            gone = (await s.execute(text(
+                "INSERT INTO organizations (name, slug, created_by, source, is_active) "
+                "VALUES (:n, :s, 'qa', 'local', true) RETURNING id"),
+                {"n": slug + "-gone", "s": slug + "-gone"})).first()
+            await s.execute(text("DELETE FROM organizations WHERE id = :i"), {"i": gone.id})
+            await s.commit()
+            return row.id, gone.id
+
+    live_id, gone_id = _run(loop, make_org())
+    try:
+        stale = _audit("instance.stop", target_type="instance", target_id="stale-01")
+        stale["target"]["organization_id"] = gone_id
+        good = _audit("instance.start", target_type="instance", target_id="good-01")
+        good["target"]["organization_id"] = live_id
+
+        sink = JournalSink()
+        sink._session_maker = db
+        _run(loop, sink._write_batch([stale, good]))
+
+        logged = {r["event_id"]: r["target_organization_id"] for r in _run(loop, _rows(
+            db, "SELECT event_id, target_organization_id FROM cluster_log WHERE event_id = ANY(:ids)",
+            ids=[stale["event_id"], good["event_id"]]))}
+        assert logged == {stale["event_id"]: None, good["event_id"]: live_id}
+        tasks = {r["target_organization_id"] for r in _run(loop, _rows(
+            db, "SELECT target_organization_id FROM task_journal WHERE request_id IS NULL "
+                "AND resource_name = ANY(:names)", names=["stale-01", "good-01"]))}
+        assert gone_id not in tasks and live_id in tasks
+    finally:
+        async def cleanup():
+            async with db() as s:
+                await s.execute(text("DELETE FROM cluster_log WHERE target_organization_id = :i"), {"i": live_id})
+                await s.execute(text("DELETE FROM task_journal WHERE target_organization_id = :i"), {"i": live_id})
+                await s.execute(text("DELETE FROM organizations WHERE id = :i"), {"i": live_id})
+                await s.commit()
+        _run(loop, cleanup())

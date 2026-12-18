@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Mapping
 import traceback
 
-from app.core.error_sanitizer import redact_query_secrets
+from app.core.error_sanitizer import redact_database_values, redact_query_secrets
 
 
 class StructuredJsonFormatter(logging.Formatter):
@@ -44,7 +44,7 @@ class StructuredJsonFormatter(logging.Formatter):
             "log_type": "app",
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_database_values(record.getMessage()),
             "service": self.service_name,
             "version": self.version,
         }
@@ -65,12 +65,17 @@ class StructuredJsonFormatter(logging.Formatter):
         if record.exc_info:
             log_entry["exception"] = {
                 "type": record.exc_info[0].__name__ if record.exc_info[0] else None,
-                "message": str(record.exc_info[1]) if record.exc_info[1] else None,
-                "traceback": traceback.format_exception(*record.exc_info) if record.exc_info[0] else None,
+                "message": redact_database_values(str(record.exc_info[1])) if record.exc_info[1] else None,
+                "traceback": [
+                    redact_database_values(part) for part in traceback.format_exception(*record.exc_info)
+                ] if record.exc_info[0] else None,
             }
         
         if hasattr(record, "extra_fields"):
-            log_entry.update(record.extra_fields)
+            log_entry.update({
+                key: redact_database_values(value) if isinstance(value, str) else value
+                for key, value in record.extra_fields.items()
+            })
 
         # Set by LogDeduplicationFilter.
         if hasattr(record, "dedup_count") and record.dedup_count > 1:
@@ -205,15 +210,43 @@ class QuerySecretFilter(logging.Filter):
         return True
 
 
+class DatabaseValueFilter(logging.Filter):
+    """Keep the values a database error quotes out of a log line (`redact_database_values`).
+
+    On the stdout handler it covers every record that reaches it, in JSON and in text mode. On
+    `uvicorn.error` it covers the records uvicorn writes through its own handler, an unhandled
+    exception's traceback among them, which never pass the stdout handler.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - a bad format string is reported by logging itself
+            return True
+        redacted = redact_database_values(message)
+        if redacted != message:
+            record.msg, record.args = redacted, None
+        if record.exc_info and record.exc_info[1] is not None and not record.exc_text:
+            rendered = logging.Formatter().formatException(record.exc_info)
+            cleaned = redact_database_values(rendered)
+            # A text formatter prints exc_text when it is set, instead of rendering the exception.
+            if cleaned != rendered:
+                record.exc_text = cleaned
+        return True
+
+
 QUERY_SECRET_LOGGERS = ("uvicorn.error", "uvicorn.access")
 
 
 def install_query_secret_filter() -> None:
-    """Attach the filter once even when logging setup runs again."""
+    """Attach the redaction filters to uvicorn's loggers once, even when setup runs again."""
     for name in QUERY_SECRET_LOGGERS:
         target = logging.getLogger(name)
         if not any(isinstance(existing, QuerySecretFilter) for existing in target.filters):
             target.addFilter(QuerySecretFilter())
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    if not any(isinstance(existing, DatabaseValueFilter) for existing in uvicorn_error.filters):
+        uvicorn_error.addFilter(DatabaseValueFilter())
 
 
 def setup_logging(
@@ -248,6 +281,8 @@ def setup_logging(
         dedup_window = float(os.environ.get("LOG_DEDUP_WINDOW_SECONDS", "60"))
     except (ValueError, TypeError):
         dedup_window = 60.0
+    # Redaction first, so repeats are counted on the text that is written.
+    stdout_handler.addFilter(DatabaseValueFilter())
     dedup_filter = LogDeduplicationFilter(window_seconds=dedup_window)
     stdout_handler.addFilter(dedup_filter)
     

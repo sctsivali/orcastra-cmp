@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, Iterable, List, Mapping, Set
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,3 +76,15 @@ async def bump_task(db: AsyncSession, task_id: str) -> None:
         ),
         {"task_id": str(task_id)},
     )
+
+
+async def existing_organization_ids(db: AsyncSession, ids: Iterable[int]) -> Set[int]:
+    """The ids among `ids` that still name an organization."""
+    wanted = sorted(set(ids))
+    if not wanted:
+        return set()
+    result = await db.execute(
+        text("SELECT id FROM organizations WHERE id = ANY(CAST(:ids AS integer[]))"),
+        {"ids": wanted},
+    )
+    return {int(row[0]) for row in result.all()}

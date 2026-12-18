@@ -214,6 +214,69 @@ def redact_query_secrets(text: str) -> str:
     return _QUERY_PAIR.sub(replace, text)
 
 
+# A database error repeats the values that caused it: Postgres puts the offending key or the whole
+# failing row in DETAIL and quotes the input of a data error, and asyncpg names the argument it
+# could not encode. Those are emails, addresses and key ids, and the backend log is shipped to
+# OpenSearch. The error class, the constraint and the SQL (with $n placeholders) stay. Bound
+# parameters are also hidden at the engine (hide_parameters); this is the layer for everything
+# that formats an error itself.
+#
+# important: a value may hold a newline or a quote of its own, so a value runs to the next part
+# SQLAlchemy or a traceback adds, not to the end of the line or the next quote.
+_DB_VALUE_END = (
+    r"(?=\n(?:HINT:|\[SQL:|\[SQL parameters|\[parameters:|\(Background on|Traceback|"
+    r"The above exception|During handling)|\n\n|\Z)"
+)
+# important: every pattern either always matches to _DB_VALUE_END once its fixed prefix is found,
+# or bounds what it scans before it can fail. An unbounded run that can fail ("[^:\n]+: ") is tried
+# again at every position, so a long request path would cost seconds on the event loop: the access
+# log line carries the path and passes through this filter.
+_DB_VALUE_PATTERNS = tuple(
+    (re.compile(pattern, re.DOTALL), replacement)
+    for pattern, replacement in (
+        # Postgres: the key or the whole row that failed.
+        (r"(DETAIL:)[ \t]*.*?" + _DB_VALUE_END, r"\1  [redacted]"),
+        # SQLAlchemy without hide_parameters.
+        (r"(\[parameters: )[^\n]*", r"\1redacted]"),
+        # asyncpg could not encode an argument, also inside an executemany() sequence.
+        (
+            r"(invalid input for query argument \$\d+"
+            r"(?: in element #\d+ of executemany\(\) sequence)?:).*?" + _DB_VALUE_END,
+            r"\1 [redacted]",
+        ),
+        # Postgres data errors that quote their input.
+        (r"(invalid input (?:syntax|value) for [^:\n]{1,64}: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"((?:date/time|interval) field value out of range: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"(malformed [^:\n]{1,64} literal: ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(invalid byte sequence for encoding "[^"\n]{1,32}": ).*?' + _DB_VALUE_END, r"\1[redacted]"),
+        (r'(\bvalue )"[^"\n]{0,256}"( is out of range)', r'\1"[redacted]"\2'),
+        (r'(invalid hexadecimal digit: )"[^"\n]{0,8}"', r'\1"[redacted]"'),
+        # asyncpg codec errors, the cause printed under a DataError's traceback.
+        (r"(invalid UUID ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (r"(a bytes or str object expected, got ).*?" + _DB_VALUE_END, r"\1[redacted]"),
+        (
+            r'(invalid (?:address family|network prefix length|address length) in )"[^"\n]{0,256}"',
+            r'\1"[redacted]"',
+        ),
+        (r"""(?:'[^'\n]{0,256}'|"[^"\n]{0,256}")( does not appear to be an IPv)""", r"[redacted]\1"),
+    )
+)
+_DB_VALUE_MARKERS = (
+    "DETAIL:", "[parameters:", "invalid input", "out of range", "malformed", "invalid byte sequence",
+    "invalid UUID", "a bytes or str object expected", "invalid address", "invalid network",
+    "does not appear to be an IPv", "invalid hexadecimal digit",
+)
+
+
+def redact_database_values(text: str) -> str:
+    """The text with the values a database error quotes replaced by `[redacted]`."""
+    if not text or not any(marker in text for marker in _DB_VALUE_MARKERS):
+        return text
+    for pattern, replacement in _DB_VALUE_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def client_error_body(detail: Any) -> Dict[str, Any]:
     """The JSON body of a 4xx. An object detail with a string `message` also carries that message
     at the top level: coded refusals keep `detail.code` for clients that branch on it, and a client

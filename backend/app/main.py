@@ -11,7 +11,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.core.error_sanitizer import client_error_body, public_server_detail, reference_for, sanitize_error
+from app.core.error_sanitizer import (
+    client_error_body, public_server_detail, redact_database_values, reference_for, sanitize_error,
+)
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
 from app.middleware.security import apply_security_headers
@@ -1514,6 +1516,12 @@ Ensure your client certificates are properly configured.
         client is given.
         """
         if exc.status_code < 500:
+            # A handler that turns any exception into a 4xx can hand a database error to the
+            # caller; its DETAIL may quote a whole row, server-set columns included.
+            if isinstance(exc.detail, str):
+                exc.detail = redact_database_values(exc.detail)
+            elif isinstance(exc.detail, dict) and isinstance(exc.detail.get("message"), str):
+                exc.detail = {**exc.detail, "message": redact_database_values(exc.detail["message"])}
             if isinstance(exc.detail, dict):
                 return JSONResponse(
                     client_error_body(exc.detail),

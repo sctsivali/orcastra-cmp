@@ -49,6 +49,13 @@ services:
     # 80 connections, so the default runs out and queries fail with "could not resize shared memory
     # segment". Raise it with POSTGRES_SHM_SIZE when max_connections is raised.
     shm_size: ${POSTGRES_SHM_SIZE:-256mb}
+    # important: the server log is shipped with every other container's. Terse leaves out DETAIL,
+    # HINT, QUERY and CONTEXT, where Postgres repeats the key or the whole row that failed (emails,
+    # addresses, key ids); the error, the constraint and the statement with its $n placeholders
+    # stay. A data error's own message (invalid input syntax for type uuid: "...") still quotes the
+    # input it could not convert. CIS PostgreSQL 3.1.22 leaves the level to the logging policy. To
+    # read DETAIL while investigating, a superuser can SET log_error_verbosity in that one session.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     networks:
       - orcastra-dashboard
     healthcheck:
