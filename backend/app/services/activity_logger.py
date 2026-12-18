@@ -169,12 +169,22 @@ class ActivityLogger:
                 sanitized[key] = "[REDACTED]"
             elif isinstance(value, dict):
                 sanitized[key] = self._sanitize_details(value)
-            elif isinstance(value, str):
-                sanitized[key] = redact_database_values(value)
+            elif isinstance(value, (list, tuple)):
+                sanitized[key] = [self._sanitize_item(item) for item in value]
             else:
-                sanitized[key] = value
+                sanitized[key] = self._sanitize_item(value)
         
         return sanitized
+
+    def _sanitize_item(self, value: Any) -> Any:
+        """One value inside details: a dict is sanitised by key, a string loses database values."""
+        if isinstance(value, dict):
+            return self._sanitize_details(value)
+        if isinstance(value, (list, tuple)):
+            return [self._sanitize_item(item) for item in value]
+        if isinstance(value, str):
+            return redact_database_values(value)
+        return value
     
     def log_with_timing(
         self,

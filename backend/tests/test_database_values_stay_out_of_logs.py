@@ -351,7 +351,10 @@ def test_an_audit_record_and_its_journal_copy_carry_no_value(monkeypatch) -> Non
         audit.log_activity(
             action="instance.start", target_type="instance", target_id="web-01", result="failure",
             error_code="IntegrityError", error_message=UNIQUE,
-            details={"error": CHECK, "nested": {"why": FOREIGN_KEY}, "count": 2},
+            details={
+                "error": CHECK, "nested": {"why": FOREIGN_KEY}, "count": 2,
+                "failures": [ARGUMENT, {"error": UNIQUE, "token": "kept-secret"}, 3],
+            },
         )
     finally:
         audit.logger.removeHandler(handler)
@@ -362,6 +365,8 @@ def test_an_audit_record_and_its_journal_copy_carry_no_value(monkeypatch) -> Non
         assert "(target_organization_id)=(581)" not in rendered
         assert 'unique constraint \\"t_email_key\\"' in rendered
         assert record["details"]["count"] == 2
+        assert record["details"]["failures"][2] == 3
+        assert record["details"]["failures"][1]["token"] == "[REDACTED]", "a dict in a list keeps its key rules"
 
 
 def test_an_mcp_refusal_built_from_a_database_error_carries_no_value() -> None:
