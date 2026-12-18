@@ -83,6 +83,8 @@ def test_every_guest_capability_exists_and_is_described() -> None:
         "desktop.clipboard",
         "console.open",
         "instance.credentials",
+        # A whole guest disk as an image (routers/integrations_image_exports.py), never inherited.
+        "image.export",
     }
     for capability in GUEST_ACCESS_CAPABILITIES:
         assert CAPABILITIES.get(capability), f"{capability} has no operator-facing description"

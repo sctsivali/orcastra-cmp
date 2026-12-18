@@ -1171,6 +1171,10 @@ Ensure your client certificates are properly configured.
     from app.routers.credential_sources import router as credential_sources_router
     app.include_router(instance_credentials_router, prefix=settings.api_prefix)
     app.include_router(credential_sources_router, prefix=settings.api_prefix)
+    # Image exports: a key holding image.export downloads a private image whole, for OrcaHub's
+    # off-site copies (integrations_image_exports).
+    from app.routers.integrations_image_exports import router as image_exports_router
+    app.include_router(image_exports_router, prefix=settings.api_prefix)
 
     if settings.extensions_enabled:
         # important: the external router is included first. Both routers sit on the /extensions

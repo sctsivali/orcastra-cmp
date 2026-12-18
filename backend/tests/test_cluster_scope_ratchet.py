@@ -31,6 +31,7 @@ CLUSTER_SCOPE_GATES = {
 EXEMPT = {
     # Authenticated by API key, not by user, so the boundary is the key's cluster_permissions.
     ("image_uploads.py", "*"): "API-key auth: _assert_cluster_permission",
+    ("integrations_image_exports.py", "*"): "API-key auth: assert_cluster_permission + project grant",
     ("iso_uploads.py", "*"): "API-key auth: _assert_cluster_permission",
     ("integrations.py", "*"): "API-key auth: cluster_permissions allow-list",
     # Registration creates the binding that scope is later derived from.
