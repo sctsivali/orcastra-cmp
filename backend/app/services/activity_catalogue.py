@@ -127,6 +127,7 @@ ACTION_CATEGORIES = {
     # link for its customer, the customer's browser opening it, and each socket it then opens.
     "integration.instance.console_ticket": EventCategory.ADMIN,
     "integration.instance.credentials_read": EventCategory.ADMIN,
+    "integration.image.export": EventCategory.ADMIN,
     "integration.instance.console_launch": EventCategory.ADMIN,
     "integration.instance.console_open": EventCategory.ADMIN,
     # A key setting the snapshot-schedule config keys. The write is not refused, so this record
@@ -365,6 +366,8 @@ HIGH_SEVERITY_ACTIONS = {
     "integration.instance.console_open",
     # Hands an app's secrets to the key holder.
     "integration.instance.credentials_read",
+    # Hands a whole guest disk to the key holder.
+    "integration.image.export",
     "integration.api_key.create",
     "integration.api_key.capabilities.update",
     "integration.api_key.revoke",

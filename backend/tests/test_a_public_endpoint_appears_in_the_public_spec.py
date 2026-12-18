@@ -48,6 +48,8 @@ PINNED_OPERATION_IDS = {
     # The failover read (cluster_failover_config.v1): numbers only, never the server configuration
     "get_integrations_clusters_failover",
     "get_integrations_external_policies",
+    # A private image downloaded whole, for an off-site copy (image.export)
+    "get_integrations_image_exports_by_fingerprint",
     "get_integrations_image_uploads_by_session_id",
     # The credential sources such a key may read (instance.credentials)
     "get_integrations_instance_credentials_sources",
