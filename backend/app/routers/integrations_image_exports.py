@@ -13,26 +13,37 @@ and cannot write anything. The raw proxy's own export path keeps costing `instan
 Only unified images stream. A split image would arrive as multipart/form-data that a reader cannot
 import again as one file, and every image published from an instance is unified.
 
-Exports are bounded three ways: a per-key hourly start budget shared by every worker (fails closed,
-as a start hands out a whole disk), a per-worker cap on concurrent streams (each holds a cluster
-connection for as long as the download takes), and a size ceiling. The caller checks the bytes it
-received against the fingerprint: a unified image's fingerprint is the SHA-256 of its file.
+Exports are bounded several ways: a per-key hourly start budget and a per-key share of concurrent
+exports, both shared by every worker through Redis (both fail closed, as a start hands out a whole
+disk); a per-worker cap on concurrent streams (each holds a cluster connection for as long as the
+download takes); a size ceiling, checked against the record and again against the bytes relayed;
+a send timeout, so a caller that stops reading gives its slot back; and a key revoked mid-stream
+stops its export at the next checkpoint. The caller checks the bytes it received against the
+fingerprint: a unified image's fingerprint is the SHA-256 of its file.
 """
 
 import asyncio
+import contextvars
 import logging
 import re
+import time
+import uuid
+from functools import partial
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.core.api_key_capabilities import project_grant_is_unrestricted
 from app.core.api_key_permissions import assert_cluster_permission
 from app.core.config import get_settings
 from app.core.lxd_names import LXD_NAME_PATTERN
 from app.middleware.security import _shared_allow
+from app.middleware.stream_cut import mark_cut, send_stalled, set_send_deadline
+from app.routers.image_uploads import _image_store_project
+from app.routers import integrations
 from app.routers.integrations import _audit_key_action, require_explicit_capability
 from app.services import key_console_gate
 from app.services.lxd_service import get_lxd_service
@@ -49,6 +60,8 @@ AUDIT_EXPORT = "integration.image.export"
 CHUNK_BYTES = 1024 * 1024
 BUDGET_WINDOW_SECONDS = 3600
 BUSY_RETRY_SECONDS = 30
+# How often a running export reads its key again and renews its share of the key's exports.
+CHECKPOINT_SECONDS = 30
 _CONNECT_TIMEOUT = 5
 _METADATA_TIMEOUT = 60
 _FINGERPRINT = re.compile(r"^[a-f0-9]{64}$")
@@ -87,8 +100,12 @@ async def assert_may_export(api_key: Dict[str, Any], cluster_id: str, project: s
     if not project_grant_is_unrestricted(projects) and project not in projects:
         raise HTTPException(status_code=403, detail=f"No permission for project {project}")
     await refuse_a_cluster_not_registered(cluster_id)
-    # A view-only `default` refuses anything that reaches inside a guest.
-    await refuse_key_default_operation(api_key, cluster_id, [project])
+    # A view-only `default` refuses anything that reaches inside a guest. A project without
+    # features.images reads `default`'s image store, where other parties publish too, so where the
+    # image is read from counts, as it does for an upload.
+    await refuse_key_default_operation(
+        api_key, cluster_id, [project], lands_in=lambda: _image_store_project(cluster_id, project),
+    )
     refuse_guest_reach_in_retention(api_key, cluster_id)
 
 
@@ -112,9 +129,128 @@ def _spend_start(key_id: str) -> None:
         )
 
 
+# One key's share of concurrent exports, as a sorted set of lease ids scored by their expiry, so a
+# worker that dies holding one stops counting once _lease_seconds() pass.
+_TAKE_LEASE = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return 1
+"""
+
+
+class _Stop(Exception):
+    """Ends a running export on purpose; its message is the audited reason."""
+
+
+def _lease_bucket(key_id: str) -> str:
+    return f"orcastra:image-export:active:{key_id}"
+
+
+def _redis() -> Any:
+    from app.core.cache import get_cache_manager
+
+    return get_cache_manager().redis_client
+
+
+def _lease_seconds() -> int:
+    """How long a share outlives its last renewal: longer than any wait inside a running export
+    (a checkpoint, a chunk the caller is slow to take, a silent cluster), so a live export never
+    loses it, and a worker that died stops counting soon after."""
+    s = get_settings()
+    return CHECKPOINT_SECONDS + s.image_export_send_timeout_seconds + s.image_export_read_timeout_seconds + 60
+
+
+def _take_lease(key_id: str, lease_id: str) -> Optional[bool]:
+    """One of the key's export shares. None when the store cannot answer."""
+    try:
+        client = _redis()
+        if client is None:
+            return None
+        now = time.time()
+        taken = client.register_script(_TAKE_LEASE)(
+            keys=[_lease_bucket(key_id)],
+            args=[now, get_settings().image_export_max_active_per_key, now + _lease_seconds(), lease_id, 2 * _lease_seconds()],
+        )
+        return bool(int(taken))
+    except Exception as exc:  # noqa: BLE001 - not knowing is a refusal here, never a pass
+        logger.warning("Image export share store unavailable: %s", type(exc).__name__)
+        return None
+
+
+def _renew_lease(key_id: str, lease_id: str) -> bool:
+    """False when the share is gone (it lapsed and another export may hold it). True when renewed,
+    or when the store cannot answer: an outage must not cut a running export."""
+    try:
+        client = _redis()
+        if client is None:
+            return True
+        renewed = client.zadd(_lease_bucket(key_id), {lease_id: time.time() + _lease_seconds()}, xx=True, ch=True)
+        client.expire(_lease_bucket(key_id), 2 * _lease_seconds())
+        return bool(renewed)
+    except Exception as exc:  # noqa: BLE001 - not knowing is not a reason to cut a backup halfway
+        logger.warning("Could not renew an image export share: %s", type(exc).__name__)
+        return True
+
+
+def _key_now(key_id: str) -> Optional[Dict[str, Any]]:
+    """The key's record as Vault holds it now, or None when it cannot be read. Blocking."""
+    record = integrations._read_api_key_metadata_blocking(key_id)
+    if not record:
+        return None
+    record = dict(record)
+    record.setdefault("id", key_id)
+    return record
+
+
+async def _still_may_export(key_id: str, cluster_id: str, project: str) -> None:
+    """Raise _Stop when the key, as it stands now, may no longer export from here.
+
+    Read from the key's own record rather than the revocation tombstone: every edit of a key drops
+    that tombstone, one that widens it too, and it lapses before a slow export's next checkpoint. A
+    record or a check that cannot be read leaves a running export alone: a Vault or database blip
+    must not cut a backup halfway, and every new export is checked in full.
+    """
+    record = await asyncio.to_thread(_key_now, key_id)
+    if not record:
+        return
+    try:
+        integrations.refuse_an_unusable_key(record)
+    except HTTPException:
+        raise _Stop("the key was revoked, turned off or expired") from None
+    try:
+        narrowed = await integrations.key_as_it_may_act_now(record)
+        integrations.assert_explicit_capability(narrowed, CAPABILITY)
+        grant = assert_cluster_permission(narrowed, cluster_id, REQUIRED_PERMISSION)
+        projects = grant.get("projects", ["default"]) or []
+        if not project_grant_is_unrestricted(projects) and project not in projects:
+            raise HTTPException(status_code=403, detail=f"No permission for project {project}")
+    except HTTPException as refusal:
+        if refusal.status_code >= 500:
+            return
+        raise _Stop("the key may no longer export from this cluster or project") from None
+    except Exception as exc:  # noqa: BLE001 - see above: unknown is not a refusal mid-stream
+        logger.warning("Could not re-check an exporting key: %s", type(exc).__name__)
+
+
+def _drop_lease(key_id: str, lease_id: str) -> None:
+    try:
+        client = _redis()
+        if client is not None:
+            client.zrem(_lease_bucket(key_id), lease_id)
+    except Exception as exc:  # noqa: BLE001 - it lapses within _lease_seconds()
+        logger.warning("Could not give back an image export share: %s", type(exc).__name__)
+
+
 def _cluster_session(cluster_id: str) -> Tuple[str, Any]:
-    """The cluster's API endpoint and its authenticated HTTP session."""
-    client = get_lxd_service().connection_manager.get_client(cluster_id)
+    """The cluster's API endpoint and its authenticated HTTP session. Blocking: run in a thread.
+
+    Reconnects when the pool holds no client, as the other cluster routes do: after a restart while
+    Vault was sealed the pool stays empty until something reconnects, and a healthy cluster must not
+    answer 503 to an export in the meantime.
+    """
+    client = get_lxd_service().get_client_with_reconnect(cluster_id)
     if client is None:
         raise HTTPException(status_code=503, detail={"code": "cluster_unreachable", "message": "The cluster did not answer."})
     return client.api._api_endpoint, client.api.session
@@ -176,33 +312,84 @@ def _export_headers(fingerprint: str, upstream: Any, meta: Dict[str, Any]) -> Di
     return headers
 
 
-async def _relay(upstream: Any, finish: Any) -> AsyncIterator[bytes]:
-    """Hand the cluster's bytes on as they arrive; release the slot and audit however it ends.
+async def _relay(upstream: Any, progress: Dict[str, Any], checkpoint: Any) -> AsyncIterator[bytes]:
+    """Hand the cluster's bytes on as they arrive, counting them. Ending the export, and deciding
+    whether the caller received all of it, is _ExportResponse's job.
 
+    `checkpoint` is awaited every CHECKPOINT_SECONDS and raises _Stop to end the export.
     A failure after the first byte cannot change the status any more: the body simply ends short,
     which the caller sees against Content-Length and the fingerprint.
     """
-    sent = 0
-    error: Optional[str] = None
+    ceiling = get_settings().image_export_max_bytes
     chunks = upstream.iter_content(CHUNK_BYTES)
+    checked = time.monotonic()
     try:
         while True:
             chunk = await asyncio.to_thread(next, chunks, None)
             if chunk is None:
-                break
-            if chunk:
-                sent += len(chunk)
-                yield chunk
-    except asyncio.CancelledError:
-        error = "the caller went away"
+                return
+            if not chunk:
+                continue
+            progress["sent"] += len(chunk)
+            if progress["sent"] > ceiling:
+                # The record's size is the cluster's word; the bytes are what leaves.
+                raise _Stop("the image grew past the export ceiling")
+            if time.monotonic() - checked >= CHECKPOINT_SECONDS:
+                checked = time.monotonic()
+                await checkpoint()
+            yield chunk
+    except _Stop as stop:
+        progress["error"] = str(stop)
         raise
     except Exception as exc:  # noqa: BLE001 - recorded, then the body ends short
-        error = f"the cluster stream failed ({type(exc).__name__})"
-        logger.warning("Image export stream failed after %d bytes: %s", sent, exc)
+        progress["error"] = f"the cluster stream failed ({type(exc).__name__})"
+        logger.warning("Image export stream failed after %d bytes: %s", progress["sent"], exc)
         raise
-    finally:
-        await asyncio.to_thread(upstream.close)
-        finish(sent, error)
+
+
+def _close_quietly(upstream: Any) -> None:
+    try:
+        upstream.close()
+    except Exception as exc:  # noqa: BLE001 - the export is over either way
+        logger.debug("Closing an image export stream failed: %s", exc)
+
+
+class _ExportResponse(StreamingResponse):
+    """Ends the export (slot, audit, cluster stream) when the response ends, however it ends.
+
+    important: not in the relay's finally. A caller that goes away cancels the relay through an
+    anyio scope that keeps cancelling every later await, and a relay abandoned after a failed send
+    is finalised only when it is collected, so code after an await there may run late or never: the
+    slot would stay taken and a cut download could be audited as a success. This runs without
+    awaiting anything, as soon as the response unwinds.
+
+    The export counts as complete only once the closing message has reached the server, not when
+    the cluster's stream ends with megabytes still on their way. The send deadline is applied by
+    StreamCutMiddleware, the outermost layer, so a stalled caller unwinds the whole stack.
+    """
+
+    def __init__(self, content: Any, *, on_end: Any, progress: Dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._on_end = on_end
+        self._progress = progress
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        set_send_deadline(scope, get_settings().image_export_send_timeout_seconds)
+
+        async def tracked_send(message: Any) -> None:
+            await send(message)
+            if message.get("type") == "http.response.body" and not message.get("more_body", False):
+                self._progress["completed"] = True
+
+        try:
+            await super().__call__(scope, receive, tracked_send)
+        finally:
+            if not self._progress["completed"]:
+                # Without a Content-Length from the cluster, a cut body must not end cleanly.
+                mark_cut(scope)
+            if send_stalled(scope) and not self._progress["error"]:
+                self._progress["error"] = "the caller stopped reading"
+            self._on_end()
 
 
 @router.get(
@@ -212,7 +399,9 @@ async def _relay(upstream: Any, finish: Any) -> AsyncIterator[bytes]:
         "Streams a unified image from the cluster's image store as application/octet-stream. The "
         "SHA-256 of the body equals the fingerprint. Requires the `image.export` capability and "
         "`write` on the cluster for the project. Answers 503 `busy` while this server already "
-        "streams its share of exports; retry after Retry-After."
+        "streams its share of exports, and 429 `key_busy` while this key already holds its share; "
+        "retry after Retry-After. A caller that stops reading, or a key that may no longer export, "
+        "ends the stream short."
     ),
     response_class=StreamingResponse,
     responses={
@@ -242,7 +431,6 @@ async def export_image(
 
     try:
         await assert_may_export(api_key, cluster_id, project)
-        _spend_start(str(api_key.get("id") or ""))
     except HTTPException as refusal:
         if refusal.status_code < 500:
             audit("failure", str(refusal.detail)[:500])
@@ -254,15 +442,52 @@ async def export_image(
             detail={"code": "busy", "message": "Too many image exports are running. Try again shortly."},
             headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
         )
+    # important: taken before the first await below, so two requests on this worker cannot both
+    # pass the cap while one waits on Redis.
     _active += 1
-    released = False
+    key_id = str(api_key.get("id") or "")
+    lease_id = uuid.uuid4().hex
+    held = {"slot": True, "lease": False}
 
     def release() -> None:
         global _active
-        nonlocal released
-        if not released:
-            released = True
+        if held["slot"]:
+            held["slot"] = False
             _active -= 1
+        if held["lease"]:
+            held["lease"] = False
+            _drop_lease(key_id, lease_id)
+
+    try:
+        leased = await asyncio.to_thread(_take_lease, key_id, lease_id)
+        if leased is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "budget_unavailable", "message": "Image exports are paused for a moment. Try again shortly."},
+                headers={"Retry-After": "60"},
+            )
+        if not leased:
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "key_busy", "message": "This key is already exporting as many images as it may at once."},
+                headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+            )
+        held["lease"] = True
+        # A start is spent only once the key may start, so a retry refused as key_busy costs nothing.
+        _spend_start(key_id)
+    except HTTPException as refusal:
+        release()
+        if refusal.status_code < 500:
+            audit("failure", str(refusal.detail)[:500])
+        raise
+    except BaseException:
+        release()
+        raise
+
+    async def checkpoint() -> None:
+        await _still_may_export(key_id, cluster_id, project)
+        if not await asyncio.to_thread(_renew_lease, key_id, lease_id):
+            raise _Stop("the export lost its place in the key's share")
 
     try:
         upstream, meta = await asyncio.to_thread(_open_export, cluster_id, project, fingerprint)
@@ -278,12 +503,19 @@ async def export_image(
             status_code=503, detail={"code": "cluster_unreachable", "message": "The cluster did not answer."},
         ) from exc
 
-    def finish(sent: int, error: Optional[str]) -> None:
-        release()
-        audit("failure" if error else "success", error, bytes=sent, size=meta.get("size"), type=meta.get("type"))
+    progress: Dict[str, Any] = {"sent": 0, "completed": False, "error": None}
 
-    return StreamingResponse(
-        _relay(upstream, finish),
+    def end() -> None:
+        release()
+        error = progress["error"] or (None if progress["completed"] else "the caller went away")
+        audit("failure" if error else "success", error, bytes=progress["sent"], size=meta.get("size"), type=meta.get("type"))
+        # Closing can block on the socket a relay thread may still be reading; never awaited here.
+        asyncio.get_running_loop().run_in_executor(None, partial(contextvars.copy_context().run, _close_quietly, upstream))
+
+    return _ExportResponse(
+        _relay(upstream, progress, checkpoint),
+        on_end=end,
+        progress=progress,
         media_type="application/octet-stream",
         headers=_export_headers(fingerprint, upstream, meta),
     )

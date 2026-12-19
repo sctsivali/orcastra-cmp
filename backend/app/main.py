@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -1091,7 +1092,12 @@ Ensure your client certificates are properly configured.
             expose_headers=["*"],
         )
     
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    # A binary download is already compressed or not worth the CPU (an image export is a whole
+    # disk), and compressing it drops the Content-Length a caller checks a cut stream against.
+    app.add_middleware(
+        GZipMiddleware, minimum_size=1000,
+        exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
+    )
     
     # Block scanner probes and enforce IP plus subnet-aware throttling before routing
     app.add_middleware(RequestSecurityMiddleware, settings=settings)
