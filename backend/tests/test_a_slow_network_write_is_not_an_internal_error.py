@@ -190,3 +190,18 @@ def test_a_transport_failure_behind_a_500_is_answered_as_unavailable() -> None:
     # stays hidden.
     assert client.get("/__qa_real_fault").status_code == 500
     assert client.get("/__qa_hidden_cause").status_code == 500
+
+
+def test_an_unreachable_cluster_is_named_not_addressed() -> None:
+    """The 503 names the cluster as the operator knows it; its address stays in the log."""
+    from app.core.lxd_errors import lxd_transport_error
+
+    exc = requests_exc.ConnectionError(
+        "HTTPSConnectionPool(host='10.0.0.5', port=8443): Max retries exceeded with url: /1.0/networks "
+        "(Caused by NewConnectionError('<urllib3.connection.HTTPSConnection object>: Failed to establish "
+        "a new connection: [Errno 111] Connection refused'))"
+    )
+    error = lxd_transport_error(exc, "console-lab", "creating network qa-net")
+    assert error.status_code == 503
+    assert "console-lab" in error.detail
+    assert "10.0.0.5" not in error.detail and "8443" not in error.detail

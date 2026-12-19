@@ -6,6 +6,7 @@ volume is attached to an instance" is the operator's to fix; reported as a serve
 sends them to retry instead of detaching. The LXD routers share it so the mapping cannot drift.
 """
 
+import logging
 from typing import Optional
 
 import requests.exceptions as requests_exc
@@ -15,6 +16,8 @@ from pylxd.exceptions import LXDAPIException
 from urllib3.exceptions import MaxRetryError
 
 from app.core.error_sanitizer import sanitize_error
+
+logger = logging.getLogger(__name__)
 
 # Matched against the lowercased message. The daemon's wording is not a stable API, so these
 # stay broad; a miss costs a 400 with the real text, never a wrong success.
@@ -93,11 +96,10 @@ def lxd_transport_error(exc: BaseException, host: str, action: str) -> HTTPExcep
             status_code=504,
             detail=f"{host} did not finish {action} in time",
         )
-    detail: Optional[str] = sanitize_error(str(exc)) if str(exc) else None
-    return HTTPException(
-        status_code=503,
-        detail=f"Could not reach {host} while {action}" + (f": {detail}" if detail else ""),
-    )
+    # The exception text names the cluster's address and port (HTTPSConnectionPool(host=...)),
+    # which a tenant reading a network list has no use for: it stays in the log.
+    logger.warning("Could not reach %s while %s: %s", host, action, sanitize_error(str(exc)) if str(exc) else type(exc).__name__)
+    return HTTPException(status_code=503, detail=f"Could not reach {host} while {action}")
 
 
 _TRANSPORT_FAILURES = (
