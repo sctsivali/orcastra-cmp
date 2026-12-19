@@ -1317,10 +1317,29 @@ def api_key_vault_records(vault_client, key_id: str) -> List[str]:
     """
     base = f"secret/metadata/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}"
     try:
-        users = vault_client.vault_list(f"{base}/users", use_cache=False) or []
+        users = _user_mapping_ids(vault_client, key_id)
     except Exception:  # noqa: BLE001 - no mappings listed is no mappings to remove
         users = []
-    return [f"{base}/users/{u.rstrip('/')}" for u in users] + [f"{base}/secret", f"{base}/metadata"]
+    return [f"{base}/users/{u}" for u in users] + [f"{base}/secret", f"{base}/metadata"]
+
+
+def _user_mapping_ids(vault_client, key_id: str) -> List[str]:
+    """The external user ids mapped to a key. Raises when Vault cannot answer.
+
+    Vault answers a LIST of a folder with no entries 404, and most keys map no users. Not through
+    vault_list, which logs a 404 as an error and audits a failed listing: every ordinary key delete
+    would leave a false failure in the audit trail.
+    """
+    response = vault_client.session.request(
+        "LIST",
+        f"{vault_client.vault_addr}/v1/secret/metadata/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/users",
+        headers=vault_client.headers,
+        timeout=(2, 5),
+    )
+    if response.status_code == 404:
+        return []
+    response.raise_for_status()
+    return [str(user).rstrip("/") for user in response.json().get("data", {}).get("keys", []) if str(user).strip("/")]
 
 
 def delete_api_key_from_vault(vault_client, key_id: str) -> bool:
@@ -1364,22 +1383,8 @@ def save_user_mapping_to_vault(vault_client, api_key_id: str, user_mapping: Exte
 def get_user_mappings_from_vault(vault_client, api_key_id: str) -> List[ExternalUserMapping]:
     """Get all user mappings for an API key."""
     try:
-        response = vault_client.session.request(
-            "LIST",
-            f"{vault_client.vault_addr}/v1/secret/metadata/{VAULT_INTEGRATIONS_PATH}/api_keys/{api_key_id}/users",
-            headers=vault_client.headers,
-            timeout=(2, 5)
-        )
-        
-        if response.status_code == 404:
-            return []
-        
-        response.raise_for_status()
-        user_ids = response.json().get("data", {}).get("keys", [])
-        
         mappings = []
-        for user_id in user_ids:
-            user_id = user_id.rstrip("/")
+        for user_id in _user_mapping_ids(vault_client, api_key_id):
             try:
                 data = vault_client.vault_read(
                     f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{api_key_id}/users/{user_id}"

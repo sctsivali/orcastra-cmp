@@ -300,6 +300,23 @@ def _lxd_http_error(exc: Exception, network_name: str) -> HTTPException:
     return lxd_http_error(exc, "Network", network_name)
 
 
+_TRANSPORT_ERRORS = (requests.Timeout, requests.ConnectionError)
+
+
+def _write_transport_error(exc: Exception, host: str, action: str, submitted: bool) -> HTTPException:
+    """504 for a slow cluster, 503 for an unreachable one, for a network write.
+
+    Once the write was sent the daemon may still finish it after the read budget ran out, so
+    the lists are cleared now rather than at their TTL and the operator is told to look before
+    retrying.
+    """
+    error = lxd_transport_error(exc, host, action)
+    if submitted:
+        _invalidate_network_lists()
+        error.detail = f"{error.detail}. It may still be applied; re-check the network list before retrying"
+    return error
+
+
 class NetworkListResponse(BaseModel):
     """Networks across the requested clusters."""
     total: int = Field(..., description="Total number of networks")
@@ -587,6 +604,9 @@ async def get_network(
     except LXDConnectionError as e:
         logger.warning(f"LXD connection error getting network {network_name}: {e}")
         raise HTTPException(status_code=503, detail=f"Could not reach cluster '{host}'")
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Transport failure getting network {network_name} on {host}: {e}")
+        raise lxd_transport_error(e, host, f"reading network {network_name}")
     except Exception as e:
         logger.error(f"Unexpected error getting network {network_name}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not get network")
@@ -815,6 +835,17 @@ async def create_network(
             error_message=str(e),
         )
         raise _lxd_http_error(e, request.name)
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Transport failure creating network {request.name} on {host}: {e}")
+        activity_logger.log_activity(
+            action="network.create",
+            target_type="network",
+            target_id=request.name,
+            target_host=host,
+            result="failure",
+            error_message=str(e),
+        )
+        raise _write_transport_error(e, host, f"creating network {request.name}", submission_started)
     except Exception as e:
         logger.error(f"Unexpected error creating network {request.name}: {e}", exc_info=True)
         activity_logger.log_activity(
@@ -953,6 +984,9 @@ async def update_network(
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
         logger.error(f"LXD error updating network {network_name} on {host}: {e}")
         raise _lxd_http_error(e, network_name)
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Transport failure updating network {network_name} on {host}: {e}")
+        raise _write_transport_error(e, host, f"updating network {network_name}", submission_started)
     except Exception as e:
         logger.error(f"Unexpected error updating network {network_name}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not update network")
@@ -980,6 +1014,7 @@ async def delete_network(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this network")
+    submitted = False
     try:
         async with serialize_cluster_configuration(db, host):
             client = lxd_service.get_client_with_reconnect(host)
@@ -1002,6 +1037,7 @@ async def delete_network(
                     )
             except MigrationFenceConflict as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from exc
+            submitted = True
             wait_for_lxd_operation(
                 client,
                 client.api.networks[safe_segment(network_name)].delete(
@@ -1039,6 +1075,17 @@ async def delete_network(
         )
         # ex; an unmanaged network, or one still in use: 409/400 rather than 500.
         raise _lxd_http_error(e, network_name)
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Transport failure deleting network {network_name} on {host}: {e}")
+        activity_logger.log_activity(
+            action="network.delete",
+            target_type="network",
+            target_id=network_name,
+            target_host=host,
+            result="failure",
+            error_message=str(e),
+        )
+        raise _write_transport_error(e, host, f"deleting network {network_name}", submitted)
     except Exception as e:
         logger.error(f"Unexpected error deleting network {network_name}: {e}", exc_info=True)
         activity_logger.log_activity(

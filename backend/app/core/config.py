@@ -633,6 +633,47 @@ class Settings(BaseSettings):
         alias="INTEGRATION_CREDENTIALS_READS_PER_INSTANCE_PER_MINUTE",
         description="Reads of app credentials one integration key may make per minute for one instance. Enough to poll every five seconds."
     )
+    image_export_max_active_per_worker: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        alias="IMAGE_EXPORT_MAX_ACTIVE_PER_WORKER",
+        description="Image exports (GET /integrations/image-exports) one worker streams at once. Each holds a cluster connection and a thread for as long as the image takes to download; beyond it the request answers 503 busy."
+    )
+    image_export_max_active_per_key: int = Field(
+        default=1,
+        ge=1,
+        le=8,
+        alias="IMAGE_EXPORT_MAX_ACTIVE_PER_KEY",
+        description="Image exports one integration key streams at once, across every worker. Beyond it the request answers 429 key_busy, so one key cannot hold every worker's slot."
+    )
+    image_export_send_timeout_seconds: int = Field(
+        default=120,
+        ge=10,
+        le=3600,
+        alias="IMAGE_EXPORT_SEND_TIMEOUT_SECONDS",
+        description="Longest the caller may take to accept one 1 MiB chunk of an export before it is abandoned. Keeps a stalled or trickling reader from holding a slot."
+    )
+    image_export_starts_per_key_per_hour: int = Field(
+        default=60,
+        ge=1,
+        le=600,
+        alias="IMAGE_EXPORT_STARTS_PER_KEY_PER_HOUR",
+        description="Image exports one integration key may start per hour, across every cluster. A retry counts as a start."
+    )
+    image_export_max_bytes: int = Field(
+        default=200 * 1024 * 1024 * 1024,
+        ge=1024 * 1024,
+        alias="IMAGE_EXPORT_MAX_BYTES",
+        description="Largest image (as LXD stores it) an export may stream. A larger one answers 413."
+    )
+    image_export_read_timeout_seconds: int = Field(
+        default=300,
+        ge=10,
+        le=3600,
+        alias="IMAGE_EXPORT_READ_TIMEOUT_SECONDS",
+        description="Longest silence from the cluster while an export streams before it is abandoned."
+    )
     extension_credential_max_grace_seconds: int = Field(
         default=86400,
         alias="EXTENSION_CREDENTIAL_MAX_GRACE_SECONDS",

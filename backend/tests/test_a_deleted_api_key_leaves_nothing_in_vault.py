@@ -5,22 +5,34 @@ secret could be undeleted from version history, and the reconcile sweep would re
 404 on every pass.
 """
 
-from typing import List
+from types import SimpleNamespace
+from typing import Any, List
 
 from app.routers.integrations import delete_api_key_from_vault
 
 
 class _Vault:
+    vault_addr = "http://vault.test:8200"
+    headers: dict = {}
+    list_status = 200
+
     def __init__(self, users: List[str], failing: str = ""):
         self.users = users
         self.failing = failing
         self.data_fails = False
         self.metadata_deletes: List[str] = []
         self.data_deletes: List[str] = []
+        self.session = SimpleNamespace(request=self._request)
 
-    def vault_list(self, path: str, use_cache: bool = True) -> List[str]:
-        assert path == "secret/metadata/integrations/api_keys/oak_1/users" and use_cache is False
-        return self.users
+    def _request(self, method: str, url: str, **_: Any) -> Any:
+        assert (method, url) == ("LIST", "http://vault.test:8200/v1/secret/metadata/integrations/api_keys/oak_1/users")
+        status = self.list_status
+
+        def raise_for_status() -> None:
+            if status >= 400:
+                raise RuntimeError(f"HTTP {status}")
+
+        return SimpleNamespace(status_code=status, json=lambda: {"data": {"keys": self.users}}, raise_for_status=raise_for_status)
 
     def vault_delete_metadata(self, path: str) -> bool:
         if path.endswith(self.failing) and self.failing:
@@ -76,8 +88,7 @@ def test_the_delete_route_answers_503_on_an_incomplete_delete():
 
 def test_an_unlistable_users_folder_still_deletes_the_key():
     class _NoList(_Vault):
-        def vault_list(self, path, use_cache=True):
-            raise RuntimeError("404")
+        list_status = 500
 
     vault = _NoList(users=[])
     assert delete_api_key_from_vault(vault, "oak_1") is True

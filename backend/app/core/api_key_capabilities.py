@@ -38,6 +38,7 @@ CAPABILITIES: Dict[str, str] = {
     "desktop.clipboard": "Read the clipboard of an instance's graphical session",
     "console.open": "Open a console or terminal on an instance for a customer, through a one-time link",
     "instance.credentials": "Read an app's generated credentials from an instance, from sources an administrator allow-listed",
+    "image.export": "Download private images from a cluster's image store, such as an instance published for an off-site copy",
 }
 
 # Reaching INSIDE a guest, rather than managing it from outside.
@@ -63,6 +64,9 @@ GUEST_ACCESS_CAPABILITIES = frozenset({
     # (services/instance_credentials), never a path the caller names. Still a secret read from
     # inside the guest, so it is never inherited and never seeded.
     "instance.credentials",
+    # An image published from an instance is its whole disk. Narrower than `instance.files` (no
+    # path, no write, only an image already in the store) but it still carries every file out.
+    "image.export",
 })
 
 # What each application type gets when the caller does not name capabilities itself. These are
@@ -105,6 +109,7 @@ ELEVATED_REASONS: Dict[str, str] = {
     "desktop.clipboard": "Reads whatever the user last copied",
     "console.open": "Opens a console or shell inside the guest",
     "instance.credentials": "Reads app secrets from inside the guest",
+    "image.export": "Copies whole guest disks out of the cluster",
 }
 
 
