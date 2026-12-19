@@ -409,6 +409,17 @@ def test_a_record_maps_to_columns_that_hash_the_way_verification_reads_them():
     assert columns["occurred_at"].tzinfo is not None
 
 
+def test_a_failure_keeps_its_reason_in_the_chain():
+    """The CMP record carries why it failed at the top level; the chain keeps it in details."""
+    record = {"@timestamp": "2026-12-19T15:02:11+00:00", "event_id": "evt_y", "action": "integration.image.export",
+              "result": "failure", "error_message": "the caller went away", "details": {"bytes": 42}}
+    assert audit.map_record(record)["details"] == {"bytes": 42, "error": "the caller went away"}
+    long = dict(record, error_message="x" * 2000)
+    assert len(audit.map_record(long)["details"]["error"]) == 500
+    success = dict(record, result="success", error_message=None)
+    assert "error" not in audit.map_record(success)["details"]
+
+
 def test_the_csv_export_never_writes_a_cell_a_spreadsheet_would_run():
     from app.editions.mini import audit
 

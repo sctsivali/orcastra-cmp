@@ -71,6 +71,10 @@ def map_record(record: Dict[str, Any]) -> Dict[str, Any]:
     details = dict(record.get("details") or {})
     if record.get("error_code"):
         details.setdefault("error_code", record.get("error_code"))
+    # Why it failed (a refusal, a cut download) is a top-level field of the CMP record; without it
+    # the chain says only that something failed. Already redacted by the activity logger.
+    if record.get("error_message"):
+        details.setdefault("error", _clip(record.get("error_message"), 500))
     return {
         "event_id": (record.get("event_id") or "")[:64],
         "occurred_at": occurred,
