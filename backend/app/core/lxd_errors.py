@@ -63,6 +63,11 @@ def read_timed_out(exc: BaseException) -> bool:
         return True
     if isinstance(exc, requests_exc.ConnectTimeout):
         return False
+    # The raw urllib3 shapes, when a caller drives urllib3 without requests.
+    if isinstance(exc, urllib3_exc.ReadTimeoutError):
+        return True
+    if isinstance(exc, MaxRetryError):
+        return isinstance(exc.reason, urllib3_exc.ReadTimeoutError)
     cause = exc.args[0] if getattr(exc, "args", None) else None
     if isinstance(cause, MaxRetryError):
         return isinstance(cause.reason, urllib3_exc.ReadTimeoutError)
@@ -93,6 +98,40 @@ def lxd_transport_error(exc: BaseException, host: str, action: str) -> HTTPExcep
         status_code=503,
         detail=f"Could not reach {host} while {action}" + (f": {detail}" if detail else ""),
     )
+
+
+_TRANSPORT_FAILURES = (
+    requests_exc.ConnectionError,
+    requests_exc.Timeout,
+    urllib3_exc.MaxRetryError,
+    urllib3_exc.NewConnectionError,
+    urllib3_exc.ReadTimeoutError,
+)
+
+
+def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:
+    """The requests or urllib3 transport failure an exception was raised from, if any.
+
+    Follows `__cause__`, then `__context__` unless the raiser suppressed it with `from None`,
+    a few links deep. A handler that turns every exception into a 500 still leaves the
+    original failure on the chain, so the caller can be told the upstream was slow or
+    unreachable rather than that the server broke.
+    """
+    seen = set()
+    current: Optional[BaseException] = exc
+    for _ in range(8):
+        if current is None or id(current) in seen:
+            return None
+        seen.add(id(current))
+        if isinstance(current, _TRANSPORT_FAILURES):
+            return current
+        if current.__cause__ is not None:
+            current = current.__cause__
+        elif current.__suppress_context__:
+            return None
+        else:
+            current = current.__context__
+    return None
 
 
 def definitive_lxd_refusal(exc: LXDAPIException, phase: str) -> bool:

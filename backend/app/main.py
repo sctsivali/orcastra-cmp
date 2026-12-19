@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.error_sanitizer import (
     client_error_body, public_server_detail, redact_database_values, reference_for, sanitize_error,
 )
+from app.core.lxd_errors import read_timed_out, transport_failure_behind
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
 from app.middleware.security import apply_security_headers
@@ -1535,6 +1536,24 @@ Ensure your client certificates are properly configured.
             return await http_exception_handler(request, exc)
 
         reference, full = reference_for(exc)
+        # important: many routes turn every exception into a 500. When a requests or urllib3
+        # transport failure is on the chain, the cluster or service behind it is slow or
+        # unreachable, and that is an outage to report, not a server fault. The reason stays
+        # generic because the upstream may be a cluster, Vault or another service; the log
+        # keeps the full text against the reference.
+        transport = transport_failure_behind(exc) if exc.status_code == 500 else None
+        if transport is not None:
+            slow = read_timed_out(transport)
+            full = f"{full}; caused by {type(transport).__name__}: {transport}"
+            exc = StarletteHTTPException(
+                status_code=504 if slow else 503,
+                detail=(
+                    "A cluster or service this request needs did not answer in time. Try again shortly."
+                    if slow
+                    else "A cluster or service this request needs could not be reached. Try again shortly."
+                ),
+                headers=getattr(exc, "headers", None),
+            )
         # A 502/503/504 here is an answer this application chose (a cluster known to be down, a
         # saturated proxy), so it logs at WARNING: at ERROR, one caller polling a dead cluster
         # would bury real faults. The access log still records each status.
