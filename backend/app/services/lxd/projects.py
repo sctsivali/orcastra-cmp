@@ -11,7 +11,7 @@ from requests import exceptions as requests_exceptions
 from app.core.blocking import (
     BlockingPoolFull,
     BlockingTimeout,
-    in_flight_for_key,
+    drain_key,
     run_blocking,
 )
 from app.core.lxd_path import safe_segment
@@ -154,12 +154,7 @@ def _update_readback_matches(
 
 async def _drain_project_worker(host: str) -> None:
     """Hold the ownership lock until a timed-out or cancelled worker has exited."""
-    while in_flight_for_key(_projects_executor, host):
-        try:
-            await asyncio.shield(asyncio.sleep(0.05))
-        except asyncio.CancelledError:
-            # Repeated cancellation cannot let a submitted worker outlive the ownership lock.
-            continue
+    await drain_key(_projects_executor, host)
 
 
 async def _run_project_blocking(

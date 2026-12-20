@@ -72,7 +72,7 @@ def _offending_calls(tree: ast.AST) -> List[int]:
 # edits which shift line numbers do not move the baseline.
 #
 # The upload routers and the proxy, network-create, metrics and rebuild paths are converted
-# and absent. What remains is the read and CRUD surface, where a wedged cluster costs a
+# and absent. What remains (my_keys, tag_service) is where a wedged cluster still costs a
 # bounded stall per request (the pooled socket timeout is (3, 8)).
 BASELINE = {
     # Only calls inside an `async def` count. The per-node fan-out helpers are plain `def`s
@@ -82,12 +82,12 @@ BASELINE = {
     "app/routers/my_keys.py": 1,
     "app/services/lxd/lxd_service.py": 0,
     "app/services/tag_service.py": 6,
-    # get_client_with_reconnect on the loop, counted since the guard learned the reconnecting
-    # forms. Each is a Vault read plus a TLS handshake on a cold worker.
-    "app/routers/instances.py": 1,
-    "app/routers/networks.py": 3,
-    "app/routers/profiles.py": 2,
-    "app/routers/storage_pools.py": 5,
+    # Converted: the connect runs inside the same bounded worker as the daemon calls after it
+    # (or through lazy_client.client_for), so a reintroduced inline call fails here.
+    "app/routers/instances.py": 0,
+    "app/routers/networks.py": 0,
+    "app/routers/profiles.py": 0,
+    "app/routers/storage_pools.py": 0,
 }
 
 

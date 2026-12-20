@@ -199,3 +199,69 @@ async def test_exceptions_from_the_callable_propagate_unchanged(pool):
 
     with pytest.raises(ValueError, match="upstream detail preserved"):
         await run_blocking(boom, timeout=5, label="boom", executor=pool)
+
+
+async def test_a_call_without_a_peer_bound_never_releases_another_calls_peer_count(pool):
+    """A key passed without max_in_flight_per_key is not counted, so it must not be released.
+
+    Otherwise it ends the count of a bounded write on the same cluster while that write still
+    runs, and drain_key lets the caller leave its lock early.
+    """
+    write = asyncio.create_task(
+        run_blocking(
+            time.sleep,
+            0.4,
+            timeout=5,
+            label="bounded write",
+            executor=pool,
+            max_in_flight=2,
+            concurrency_key="cluster-a",
+            max_in_flight_per_key=1,
+        )
+    )
+    await asyncio.sleep(0.05)
+    assert in_flight_for_key(pool, "cluster-a") == 1
+
+    await run_blocking(
+        lambda: None,
+        timeout=5,
+        label="unbounded read",
+        executor=pool,
+        max_in_flight=2,
+        concurrency_key="cluster-a",
+    )
+    await asyncio.sleep(0.05)
+
+    assert in_flight_for_key(pool, "cluster-a") == 1, "the read released the write's count"
+    await write
+
+
+async def test_drain_key_waits_for_the_admitted_worker_and_survives_a_second_cancel(pool):
+    from app.core.blocking import drain_key
+
+    with pytest.raises(BlockingTimeout):
+        await run_blocking(
+            time.sleep,
+            0.3,
+            timeout=0.05,
+            label="timed out write",
+            executor=pool,
+            max_in_flight=2,
+            concurrency_key="cluster-a",
+            max_in_flight_per_key=1,
+        )
+    assert in_flight_for_key(pool, "cluster-a") == 1
+
+    drain = asyncio.create_task(drain_key(pool, "cluster-a"))
+    await asyncio.sleep(0.05)
+    drain.cancel()  # a cancelled request must still not leave before the worker does
+    await asyncio.sleep(0.05)
+    assert not drain.done()
+
+    # The cancellation is held until the worker has stopped, then raised: the caller does not
+    # carry on as if nothing happened, and it does not leave early either.
+    started = time.monotonic()
+    with pytest.raises(asyncio.CancelledError):
+        await drain
+    assert in_flight_for_key(pool, "cluster-a") == 0
+    assert time.monotonic() - started < 1.0

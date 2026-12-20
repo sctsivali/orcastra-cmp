@@ -32,10 +32,13 @@ from app.core.database import get_db
 from app.core.blocking import (
     BlockingPoolFull,
     BlockingTimeout,
-    in_flight_for_key,
+    drain_key,
     run_blocking,
+    run_peer_read,
+    settle_late_write,
 )
 from app.core.host_detail import profile_for_tier, profile_list_for_tier
+from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
 from app.core.task_scope import caller_tier
 from app.core.org_scope import (
     get_scope_cache_key,
@@ -169,6 +172,12 @@ def _policy_refusal(exc: InstanceSecurityPolicyViolation) -> HTTPException:
 
 
 def _profile_blocking_refusal(exc: Exception) -> HTTPException:
+    if isinstance(exc, BlockingPoolFull):
+        # Shed before it started: nothing reached the daemon.
+        return HTTPException(
+            status_code=503,
+            detail="Too many profile operations are running; nothing was changed. Retry shortly.",
+        )
     return HTTPException(
         status_code=503,
         detail=(
@@ -259,6 +268,13 @@ async def _run_profile_blocking(
     timeout: float,
     **kwargs: Any,
 ) -> Any:
+    """One bounded profile call, one per cluster, under the caller's cluster-configuration lock.
+
+    important: it answers only once its worker has stopped. A timeout or cancellation cannot stop
+    the thread, and the caller must keep the lock until the worker can no longer submit a write
+    under the policy decision that preceded it. A call past its wall clock then answers with its
+    real outcome (core/blocking.py settle_late_write).
+    """
     try:
         return await run_blocking(
             function,
@@ -271,18 +287,18 @@ async def _run_profile_blocking(
             max_in_flight_per_key=_PROFILE_MAX_IN_FLIGHT_PER_CLUSTER,
             **kwargs,
         )
-    except (BlockingTimeout, asyncio.CancelledError):
-        # important: a timeout or cancellation cannot stop the worker thread. The caller holds
-        # the cluster-configuration lock, so retain it until this admitted worker can no longer
-        # submit a write under the policy decision that preceded it.
-        while in_flight_for_key(_executor, host):
-            try:
-                await asyncio.shield(asyncio.sleep(0.05))
-            except asyncio.CancelledError:
-                # A second cancellation must not reopen the ownership race. Socket timeouts on
-                # every daemon request provide the upper bound for this drain.
-                continue
+    except BlockingTimeout as exc:
+        return await settle_late_write(exc, _executor, host)
+    except asyncio.CancelledError:
+        await drain_key(_executor, host)
+        # The worker ran to its end before the cancellation went on: a profile may have changed.
+        get_cache_manager().invalidate_resource_cache("profiles")
         raise
+
+
+async def _run_profile_read(function: Any, *args: Any, host: str, label: str) -> Any:
+    """One bounded profile read off the event loop, on the shared read pool (core/blocking.py)."""
+    return await run_peer_read(function, *args, peer=host, label=label)
 
 
 def _detail_of(profile_name: str, data: Dict[str, Any], host: str,
@@ -530,7 +546,8 @@ async def get_profile(
     """Get details for a specific profile."""
     verify_cluster_access(host)
     _check_path_name(profile_name)
-    try:
+
+    def _read() -> tuple[str, Dict[str, Any], Optional[str]]:
         client = lxd_service.get_client_with_reconnect(host)
         if client is None:
             raise HTTPException(
@@ -540,7 +557,11 @@ async def get_profile(
         owner = resolve_owner(client, "profiles", project)
         if not project_is_visible(host, owner):
             raise HTTPException(status_code=403, detail="Access denied to this profile")
-        data, etag = await asyncio.to_thread(read_profile_sync, client, profile_name, owner)
+        data, etag = read_profile_sync(client, profile_name, owner)
+        return owner, data, etag
+
+    try:
+        owner, data, etag = await _run_profile_read(_read, host=host, label=f"profile.read[{host}]")
         used_by = filter_visible_lxd_references(host, data.get("used_by") or [])
         if tenant_acl_active() and not used_by:
             raise HTTPException(status_code=403, detail="Access denied to this profile")
@@ -552,9 +573,24 @@ async def get_profile(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    # important: a slow or unreachable cluster is not a missing profile. The broad handler below
+    # answers 404, which tells the operator the profile is gone.
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Profile read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reading the profile")
+    except LXDConnectionError as e:
+        logger.warning(f"Could not connect to {host} for a profile read: {e}")
+        raise HTTPException(status_code=503, detail=f"Could not connect to cluster '{host}'")
+    except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+        logger.warning(f"Profile read on {host} failed in transit: {e}")
+        raise lxd_transport_error(e, host, "reading the profile")
+    except LXDAPIException as e:
+        # The daemon's own answer: 404 only when it says the profile is not there. A daemon
+        # fault answered as "not found" invites the operator to recreate a profile that exists.
+        raise lxd_http_error(e, "Profile", profile_name)
     except Exception as e:
-        logger.error(f"Error getting profile {profile_name}: {e}")
-        raise HTTPException(status_code=404, detail=f"Profile {profile_name} not found")
+        logger.error(f"Error getting profile {profile_name}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Could not read profile {profile_name}")
 
 
 @router.post(
@@ -841,15 +877,24 @@ async def delete_profile(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this profile")
+
+    def _resolve_delete_target() -> tuple[Any, str]:
+        client = lxd_service.get_client_with_reconnect(host)
+        if client is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not connect to cluster '{host}'",
+            )
+        return client, resolve_owner(client, "profiles", project)
+
     try:
         async with serialize_cluster_configuration(db, host):
-            client = lxd_service.get_client_with_reconnect(host)
-            if client is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Could not connect to cluster '{host}'",
-                )
-            owner = resolve_owner(client, "profiles", project)
+            client, owner = await _run_profile_blocking(
+                _resolve_delete_target,
+                host=host,
+                label="delete-scope",
+                timeout=_PROFILE_CONTEXT_WALL_SECONDS,
+            )
             if not project_is_visible(host, owner):
                 raise HTTPException(status_code=403, detail="Access denied to this profile")
             refuse_default_operation(host, owner)
@@ -903,15 +948,30 @@ async def delete_profile(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
-    except Exception as e:
-        logger.error(f"Error deleting profile {profile_name}: {e}")
+    except (BlockingTimeout, BlockingPoolFull) as exc:
+        logger.warning(f"Profile delete on {host} did not finish: {exc}")
         activity_logger.log_activity(
             action="profile.delete",
             target_type="profile",
             target_id=profile_name,
             target_host=host,
             result="failure",
-            error_code=type(e).__name__,
+            error_code=audit_error_code(exc),
+            error_message=str(exc),
+        )
+        if isinstance(exc, BlockingTimeout):
+            # The delete may still land after this answer; clear the list once the worker ends.
+            exc.when_finished(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
+        raise _profile_blocking_refusal(exc) from exc
+    except Exception as e:
+        log_lxd_failure(logger, f"Profile delete of {profile_name} on {host}", e)
+        activity_logger.log_activity(
+            action="profile.delete",
+            target_type="profile",
+            target_id=profile_name,
+            target_host=host,
+            result="failure",
+            error_code=audit_error_code(e),
             error_message=str(e)
         )
         raise _write_failure(e, profile_name, host)

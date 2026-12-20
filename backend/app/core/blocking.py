@@ -21,6 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, Callable, Dict, Optional, TypeVar
 
+import anyio
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -83,6 +85,33 @@ def in_flight_for_key(executor: ThreadPoolExecutor, concurrency_key: str) -> int
     """Tracked in-flight count for one bounded peer such as an LXD cluster."""
     with _counter_lock:
         return _in_flight_by_key.get((id(executor), concurrency_key), 0)
+
+
+async def drain_key(executor: ThreadPoolExecutor, concurrency_key: str) -> None:
+    """Return once no admitted call for `concurrency_key` is still running on `executor`.
+
+    A write route that timed out or was cancelled calls this before it leaves the lock it holds
+    (a cluster-configuration or ownership lock), so a worker that is still talking to the daemon
+    cannot outlive the decision that admitted it. Only keys admitted with
+    `max_in_flight_per_key` are counted. The wait is bounded by the socket timeouts of the
+    running call, which run_blocking requires.
+
+    A cancellation that arrives during the wait is held until the worker has stopped, then
+    raised. Requests run inside anyio task groups (Starlette's middleware), and anyio delivers a
+    cancel again on every loop tick: the shielded scope keeps those away, where a plain retry
+    loop would spin the CPU for the whole wait.
+    """
+    interrupted = False
+    with anyio.CancelScope(shield=True):
+        while in_flight_for_key(executor, concurrency_key):
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                # important: a cancellation must not end the wait, or the lock is released while
+                # the worker can still submit a write.
+                interrupted = True
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 def _acquire(
@@ -175,6 +204,10 @@ async def run_blocking(
         concurrency_key,
         max_in_flight_per_key,
     )
+    # important: release only the peer count that _acquire took. A key passed without a per-key
+    # bound is never counted, and releasing it would decrement another call's count for the same
+    # peer, so drain_key would return while that call is still running.
+    counted_key = concurrency_key if max_in_flight_per_key is not None else None
     loop = asyncio.get_running_loop()
     started = time.monotonic()
 
@@ -194,14 +227,14 @@ async def run_blocking(
         future = loop.run_in_executor(executor, call)
     except Exception:
         if tracked:
-            _release(executor, concurrency_key)
+            _release(executor, counted_key)
         raise
 
     if tracked:
         # The shield below keeps `future` pending until the thread finishes, so this callback
         # fires then and not at cancellation. The in-flight count therefore shows how much of
         # the pool a dead peer still holds.
-        future.add_done_callback(lambda f: _on_done(executor, concurrency_key, f))
+        future.add_done_callback(lambda f: _on_done(executor, counted_key, f))
 
     try:
         return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
@@ -218,4 +251,86 @@ async def run_blocking(
         logger.debug(
             "blocking call %s failed after %.2fs", label, time.monotonic() - started
         )
+        raise
+
+
+# A detail read of one peer. Below the console's 45 s request budget (frontend lib/api.ts), so the
+# operator reads this answer rather than the browser's own timeout. A cold connect (a Vault read,
+# a TLS handshake and a probe) plus a few (3, 8) daemon reads fit inside it.
+PEER_READ_TIMEOUT: float = 35.0
+# Reads of one peer that may run at once. Writes keep their own key, cap and pool.
+PEER_READ_MAX_IN_FLIGHT: int = 4
+# important: reads have a pool of their own. A detail read is open to a Tenant, and on a write
+# route's pool a burst of slow reads would queue or shed a Partner's or Administrator's write.
+PEER_READ_THREADS: int = 16
+_peer_read_executor = ThreadPoolExecutor(max_workers=PEER_READ_THREADS, thread_name_prefix="peer_read")
+
+
+async def run_peer_read(
+    fn: Callable[..., T],
+    *args: Any,
+    peer: str,
+    label: str,
+    timeout: float = PEER_READ_TIMEOUT,
+    **kwargs: Any,
+) -> T:
+    """`run_blocking` for a read of one peer, on the shared read pool.
+
+    Bounded per peer (`read:<peer>`, so a dead cluster holds at most PEER_READ_MAX_IN_FLIGHT
+    threads) and in total (the pool size, so a burst is shed with BlockingPoolFull instead of
+    queueing past its wall clock). A read needs no drain: nothing it decided outlives it.
+    """
+    return await run_blocking(
+        fn,
+        *args,
+        timeout=timeout,
+        label=label,
+        executor=_peer_read_executor,
+        max_in_flight=PEER_READ_THREADS,
+        concurrency_key=f"read:{peer}",
+        max_in_flight_per_key=PEER_READ_MAX_IN_FLIGHT,
+        **kwargs,
+    )
+
+
+async def settle_late_write(exc: BlockingTimeout, executor: ThreadPoolExecutor, key: str) -> Any:
+    """The answer for a per-peer write (admitted with `max_in_flight_per_key=1`) past its wall clock.
+
+    The caller holds a lock (cluster configuration, a migration fence decision) that must outlive
+    the write, so it cannot answer before the worker stops: this drains it first. By then the
+    outcome is known, and that is the answer: a write that finished late returns its result, and
+    one that failed raises its own error for the route to map. Only when the outcome is unknown
+    (no pending call, or one that was cancelled) does the BlockingTimeout itself propagate.
+    """
+    await drain_key(executor, key)
+    late = exc.pending
+    if late is None or not late.done() or late.cancelled():
+        raise exc
+    failure = late.exception()
+    if failure is not None:
+        logger.warning("%s failed after its %.0fs wall clock: %s", exc.label, exc.timeout, type(failure).__name__)
+        raise failure from exc
+    logger.warning("%s finished after its %.0fs wall clock", exc.label, exc.timeout)
+    return late.result()
+
+
+async def run_to_completion(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """`asyncio.to_thread`, except that a cancelled caller waits for the thread before re-raising.
+
+    For a daemon write made inside a guard or lock the caller is about to leave: without the
+    wait, a cancelled request would release the guard while the write is still running.
+    """
+    future = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        with anyio.CancelScope(shield=True):
+            while not future.done():
+                try:
+                    await asyncio.wait({future})
+                except asyncio.CancelledError:
+                    continue
+        if not future.cancelled() and future.exception() is not None:
+            logger.warning("a write outlived its cancelled request and failed: %s",
+                           type(future.exception()).__name__)
         raise

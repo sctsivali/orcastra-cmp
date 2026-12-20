@@ -42,7 +42,9 @@ from app.core.single_flight import single_flight
 from app.core import swr
 from app.core.swr import Built
 from app.core.registry_guard import require_known_registry
-from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_to_completion
+from app.services.lxd.availability import require_client
+from app.services.lxd.lazy_client import client_for
 from app.core.database import get_db
 from app.core.error_sanitizer import sanitize_error
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
@@ -1507,12 +1509,11 @@ async def set_instance_nic_address(
             project=project,
             instance_name=instance_name,
         ):
-            client = lxd_service.get_client_with_reconnect(request.host)
-            if client is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Could not connect to cluster '{request.host}'",
-                )
+            # The bounded connect pool, off the loop: a cold worker reads Vault and opens TLS here.
+            client = require_client(
+                await client_for(lxd_service, request.host, label="instance.nic.address"),
+                request.host,
+            )
             current, _inherited = await asyncio.to_thread(
                 _read_instance_device, client, instance_name, project, device_name
             )
@@ -1526,7 +1527,9 @@ async def set_instance_nic_address(
                 nic_network_of(current),
                 request.ipv4_address or "",
             )
-            written = await asyncio.to_thread(
+            # important: run to completion. A cancelled request must not leave the migration
+            # guard while this PATCH is still running on the daemon.
+            written = await run_to_completion(
                 set_nic_address_sync,
                 client,
                 instance_name,

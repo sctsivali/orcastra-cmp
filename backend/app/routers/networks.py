@@ -44,8 +44,10 @@ from app.core.task_scope import caller_tier
 from app.core.blocking import (
     BlockingPoolFull,
     BlockingTimeout,
-    in_flight_for_key,
+    drain_key,
     run_blocking,
+    run_peer_read,
+    settle_late_write,
 )
 from pydantic import BaseModel, Field
 from app.services.network_config import (
@@ -120,10 +122,11 @@ async def _run_network_blocking(
     host: str,
     label: str,
 ):
-    """Run one bounded network call.
+    """Run one bounded network call, one per cluster, under the caller's cluster lock.
 
-    On timeout or cancellation, wait for the admitted worker to stop before raising, so the
-    caller keeps the cluster lock until it has.
+    It answers only once its worker has stopped, so the caller keeps the lock and the migration
+    admission until then; a call past its wall clock answers with its real outcome
+    (core/blocking.py settle_late_write).
     """
     try:
         return await run_blocking(
@@ -136,16 +139,19 @@ async def _run_network_blocking(
             concurrency_key=host,
             max_in_flight_per_key=NETWORK_MAX_IN_FLIGHT_PER_CLUSTER,
         )
-    except (BlockingTimeout, asyncio.CancelledError):
-        # A timeout or task cancellation cannot stop a worker thread. The daemon calls have
-        # bounded socket timeouts, so drain the one per-cluster worker before the caller may
-        # release migration admission and allow a fence to be created.
-        while in_flight_for_key(_executor, host):
-            try:
-                await asyncio.shield(asyncio.sleep(0.05))
-            except asyncio.CancelledError:
-                continue
+    except BlockingTimeout as exc:
+        return await settle_late_write(exc, _executor, host)
+    except asyncio.CancelledError:
+        await drain_key(_executor, host)
+        # The request went away, but the worker ran to its end first and may have changed the
+        # network: clear the lists so the next read asks the daemon.
+        _invalidate_network_lists()
         raise
+
+
+async def _run_network_read(function, *args, host: str, label: str):
+    """One bounded network read off the event loop, on the shared read pool (core/blocking.py)."""
+    return await run_peer_read(function, *args, peer=host, label=label)
 
 
 class NetworkInfo(BaseModel):
@@ -284,7 +290,7 @@ def validate_uplink(
 # Maps a daemon error onto a status and strips URLs and filesystem paths out of the text
 # before it reaches the client. Shared through app/core, so the global 5xx handler and the
 # image and storage-volume delete paths use one definition.
-from app.core.lxd_errors import lxd_http_error, lxd_transport_error  # noqa: E402
+from app.core.lxd_errors import log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error  # noqa: E402
 
 
 # Module-level aliases rather than direct imports at the call sites: create_network resolves
@@ -530,12 +536,15 @@ async def get_network_creation_capabilities(
         return network_capabilities(client)
 
     try:
-        return await _run_network_blocking(_read, host=host, label="network_creation_capabilities")
-    except BlockingTimeout:
-        raise HTTPException(status_code=504, detail="Network capability read timed out") from None
-    except BlockingPoolFull:
-        raise HTTPException(status_code=503, detail="Network operations saturated; please retry shortly") from None
-    except (LXDAPIException, ClientConnectionFailed, LXDConnectionError, requests.RequestException):
+        return await _run_network_read(_read, host=host, label=f"network.capabilities[{host}]")
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Network capability read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reading the network capabilities") from None
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Network capability read on {host} failed in transit: {e}")
+        raise lxd_transport_error(e, host, "reading the network capabilities") from None
+    except (LXDAPIException, ClientConnectionFailed, LXDConnectionError, requests.RequestException) as e:
+        logger.warning(f"Could not read the network capabilities of {host}: {e}")
         raise HTTPException(status_code=503, detail="Could not read hypervisor network capabilities") from None
 
 
@@ -566,7 +575,8 @@ async def get_network(
 ):
     """Get details for a specific network."""
     verify_cluster_access(host)
-    try:
+
+    def _read() -> tuple[str, Dict]:
         client = lxd_service.get_client_with_reconnect(host)
         if client is None:
             raise HTTPException(
@@ -579,6 +589,10 @@ async def get_network(
         data = client.api.networks[safe_segment(network_name)].get(
             params=project_params(owner)
         ).json().get("metadata") or {}
+        return owner, data
+
+    try:
+        owner, data = await _run_network_read(_read, host=host, label=f"network.read[{host}]")
         used_by = filter_visible_lxd_references(host, data.get("used_by") or [])
         if tenant_acl_active() and not used_by:
             raise HTTPException(status_code=403, detail="Access denied to this network")
@@ -598,8 +612,11 @@ async def get_network(
         # 503 (unreachable) and 403 (tenant denied) must survive; the generic
         # handler below would turn them into a 500.
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Network read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reading the network")
     except (LXDAPIException, ClientConnectionFailed) as e:
-        logger.error(f"LXD error getting network {network_name} on {host}: {e}")
+        log_lxd_failure(logger, f"Network read of {network_name} on {host}", e)
         raise _lxd_http_error(e, network_name)
     except LXDConnectionError as e:
         logger.warning(f"LXD connection error getting network {network_name}: {e}")
@@ -1014,16 +1031,34 @@ async def delete_network(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this network")
+
+    def _resolve_delete_target():
+        client = lxd_service.get_client_with_reconnect(host)
+        if client is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not connect to cluster '{host}'",
+            )
+        return client, resolve_owner(client, "networks", project)
+
+    def _delete_blocking(client, owner):
+        # `project` names the project the operation runs in: the pooled client has none of its
+        # own, and a network operation in another project is not visible to an unscoped wait.
+        wait_for_lxd_operation(
+            client,
+            client.api.networks[safe_segment(network_name)].delete(
+                params=project_params(owner), timeout=write_timeout(NETWORK_WRITE_WAIT_SECONDS)
+            ),
+            timeout=NETWORK_WRITE_WAIT_SECONDS,
+            project=owner,
+        )
+
     submitted = False
     try:
         async with serialize_cluster_configuration(db, host):
-            client = lxd_service.get_client_with_reconnect(host)
-            if client is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Could not connect to cluster '{host}'",
-                )
-            owner = resolve_owner(client, "networks", project)
+            client, owner = await _run_network_blocking(
+                _resolve_delete_target, host=host, label=f"network.delete.scope[{host}]",
+            )
             if not project_is_visible(host, owner):
                 raise HTTPException(status_code=403, detail="Access denied to this network")
             await verify_default_project_write(host, owner, db, _rbac)
@@ -1038,12 +1073,8 @@ async def delete_network(
             except MigrationFenceConflict as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from exc
             submitted = True
-            wait_for_lxd_operation(
-                client,
-                client.api.networks[safe_segment(network_name)].delete(
-                    params=project_params(owner), timeout=write_timeout(NETWORK_WRITE_WAIT_SECONDS)
-                ),
-                timeout=NETWORK_WRITE_WAIT_SECONDS,
+            await _run_network_blocking(
+                _delete_blocking, client, owner, host=host, label=f"network.delete[{host}]",
             )
 
         _invalidate_network_lists()
@@ -1063,8 +1094,38 @@ async def delete_network(
         }
     except HTTPException:
         raise
+    except BlockingTimeout as timeout_error:
+        logger.warning(f"Network delete on {host} did not finish in time: {timeout_error}")
+        activity_logger.log_activity(
+            action="network.delete",
+            target_type="network",
+            target_id=network_name,
+            target_host=host,
+            result="failure",
+            error_code="LXD_TIMEOUT",
+            error_message=str(timeout_error),
+        )
+        if submitted:
+            # The daemon may finish the delete after this answer; clear the lists once it does.
+            timeout_error.when_finished(_invalidate_network_lists)
+        detail = (
+            "Network delete timed out and may still be applied; re-check the network list before retrying"
+            if submitted else "Network target resolution timed out; nothing was deleted"
+        )
+        raise HTTPException(status_code=504, detail=detail) from None
+    except BlockingPoolFull as e:
+        activity_logger.log_activity(
+            action="network.delete",
+            target_type="network",
+            target_id=network_name,
+            target_host=host,
+            result="failure",
+            error_code="BUSY",
+            error_message=str(e),
+        )
+        raise HTTPException(status_code=503, detail="Network operations saturated; please retry shortly") from None
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
-        logger.error(f"LXD error deleting network {network_name} on {host}: {e}")
+        log_lxd_failure(logger, f"Network delete of {network_name} on {host}", e)
         activity_logger.log_activity(
             action="network.delete",
             target_type="network",
@@ -1115,7 +1176,8 @@ async def get_network_state(
 ):
     """Get network state."""
     verify_cluster_access(host)
-    try:
+
+    def _read() -> Dict:
         client = lxd_service.get_client_with_reconnect(host)
         if client is None:
             raise HTTPException(
@@ -1131,17 +1193,21 @@ async def get_network_state(
         ) or {}
 
         # Same tenant-visibility gate as get_network: without this a Tenant on a
-        # shared cluster could read the state of networks that aren't theirs.
+        # shared cluster could read the state of networks that aren't theirs. It runs before the
+        # state read, so a refused caller never costs the daemon a second request.
         used_by = filter_visible_lxd_references(host, data.get("used_by") or [])
         if tenant_acl_active() and not used_by:
             raise HTTPException(status_code=403, detail="Access denied to this network")
 
+        return client.api.networks[safe_segment(network_name)].state.get(params=scope).json().get(
+            "metadata"
+        ) or {}
+
+    try:
+        state = await _run_network_read(_read, host=host, label=f"network.state[{host}]")
         # jsonable_lxd rather than the raw object: network.state() returns a pylxd AttributeDict
         # that pydantic cannot serialise, and that failure happens while rendering the response,
         # after this handler has returned, where the except blocks below never see it.
-        state = client.api.networks[safe_segment(network_name)].state.get(params=scope).json().get(
-            "metadata"
-        ) or {}
         return {
             "name": network_name,
             # A Tenant keeps addresses and counters; bridge, bond, vlan and ovn name host
@@ -1150,8 +1216,11 @@ async def get_network_state(
         }
     except HTTPException:
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Network state read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reporting the network state")
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
-        logger.error(f"LXD error getting state for network {network_name} on {host}: {e}")
+        log_lxd_failure(logger, f"Network state read of {network_name} on {host}", e)
         raise _lxd_http_error(e, network_name)
     except (requests.Timeout, requests.ConnectionError) as e:
         # important: a peer that accepted the connection and then stopped answering is not a
