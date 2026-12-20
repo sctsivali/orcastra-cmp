@@ -16,6 +16,7 @@ from typing import Any, Dict, FrozenSet, Optional, Tuple
 from fastapi import HTTPException
 
 from .availability import require_client
+from .lazy_client import connect_or_get_client
 from .proxy_path_params import assert_path_params
 from .guest_exec import exec_instance
 from .guest_files import get_file, put_file
@@ -351,9 +352,10 @@ def _client_for(lxd_service: Any, cluster_id: str, project: str, operation: str)
     and temp certificate paths that ``get_project_client`` reuses, and it is what the
     reconnect logic maintains.
     """
-    client = require_client(
-        lxd_service.connection_manager.get_client(cluster_id), cluster_id
-    )
+    # important: connect from Vault when this worker's pool lost the cluster (a start while Vault
+    # was sealed); the pool alone would answer 503 for a healthy cluster until something else
+    # reconnected it.
+    client = require_client(connect_or_get_client(lxd_service, cluster_id), cluster_id)
     # important: guest access needs a scoped client too. Exec is not in PROXY_WAIT_OPERATIONS, and
     # on the pooled client's 8s read window a command slower than that would fail with a
     # misleading timeout well inside its EXEC_TIMEOUT budget.

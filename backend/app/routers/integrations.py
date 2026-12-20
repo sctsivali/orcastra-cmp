@@ -5148,7 +5148,9 @@ async def raw_proxy(
         # below. Wrapping only the verb call would leave this on the event loop.
         try:
             client = await run_blocking(
-                lxd_service.connection_manager.get_client,
+                # Reconnects from Vault when this worker's pool lost the cluster.
+                connect_or_get_client,
+                lxd_service,
                 request.cluster_id,
                 timeout=PROXY_CONNECT_TIMEOUT,
                 label=f"get_client[{request.cluster_id}]",
@@ -5902,7 +5904,8 @@ async def proxy_operation(
         ):
             isolation_client = require_client(
                 await run_blocking(
-                    lxd_service.connection_manager.get_client,
+                    connect_or_get_client,
+                    lxd_service,
                     request.cluster_id,
                     timeout=PROXY_CONNECT_TIMEOUT,
                     label=f"get_client[{request.cluster_id}]",
@@ -6075,7 +6078,7 @@ async def proxy_operation(
                     # once LXD settles it.
                     invalidate_when_settled(
                         # Runs on the waiter's threads, never on the loop.
-                        partial(lxd_service.connection_manager.get_client, request.cluster_id),
+                        partial(connect_or_get_client, lxd_service, request.cluster_id),
                         str(pending_operation),
                         request.project,
                         get_cache_manager().invalidate_after_external_write,

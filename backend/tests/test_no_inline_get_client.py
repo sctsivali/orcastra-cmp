@@ -5,8 +5,9 @@ on failure, rebuilds the pylxd client with a TLS handshake and a verifying GET. 
 cluster that accepts TCP and then goes silent, that is seconds of wall clock per call on the
 loop thread, with nothing else served.
 
-Inside an `async def`, a call to `.get_client(...)` must be an argument to `run_blocking`,
-never a call in its own right.
+Inside an `async def`, a call to `.get_client(...)`, or to one of the reconnecting forms
+(`connect_or_get_client`, `get_client_with_reconnect`, `ensure_connection`), must be an argument
+to `run_blocking`, never a call in its own right.
 """
 
 import ast
@@ -15,6 +16,11 @@ from pathlib import Path
 from typing import List
 
 APP = Path(__file__).resolve().parents[1] / "app"
+
+# Every blocking way to obtain a client: the pooled read and the ones that reconnect from Vault
+# (a Vault read, a TLS handshake and a probe), which block longer still.
+BLOCKING_CONNECT_ATTRS = {"get_client", "get_client_with_reconnect", "ensure_connection"}
+BLOCKING_CONNECT_NAMES = {"connect_or_get_client"}
 
 
 def _offending_calls(tree: ast.AST) -> List[int]:
@@ -49,10 +55,9 @@ def _offending_calls(tree: ast.AST) -> List[int]:
                 for kw in node.keywords:
                     self.visit(kw.value)
                 return
-            if (
-                self.async_depth > 0
-                and isinstance(func, ast.Attribute)
-                and func.attr == "get_client"
+            if self.async_depth > 0 and (
+                (isinstance(func, ast.Attribute) and func.attr in BLOCKING_CONNECT_ATTRS)
+                or (isinstance(func, ast.Name) and func.id in BLOCKING_CONNECT_NAMES)
             ):
                 offenders.append(node.lineno)
             self.generic_visit(node)
@@ -77,6 +82,12 @@ BASELINE = {
     "app/routers/my_keys.py": 1,
     "app/services/lxd/lxd_service.py": 0,
     "app/services/tag_service.py": 6,
+    # get_client_with_reconnect on the loop, counted since the guard learned the reconnecting
+    # forms. Each is a Vault read plus a TLS handshake on a cold worker.
+    "app/routers/instances.py": 1,
+    "app/routers/networks.py": 3,
+    "app/routers/profiles.py": 2,
+    "app/routers/storage_pools.py": 5,
 }
 
 

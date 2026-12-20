@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.services.lxd.availability import require_client
+from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.lxd.project_scope import resolve_owner
 from app.core.cache import get_cache_manager
 from app.core.database import get_db, async_session_maker
@@ -519,7 +520,7 @@ async def _image_store_project(cluster_id: str, project: str) -> List[str]:
         return ["default"]
     svc = get_lxd_service()
     client = await run_blocking(
-        svc.connection_manager.get_client, cluster_id,
+        connect_or_get_client, svc, cluster_id,
         timeout=RECOVERY_CONNECT_TIMEOUT, label=f"image_store_connect[{cluster_id}]", executor=_executor,
     )
     client = require_client(client, cluster_id)
@@ -534,8 +535,8 @@ def _resolve_alias_sync(cluster_id: str, alias: str, project: str) -> Optional[D
     """Return {fingerprint, size} if the alias already resolves to an image on the cluster, else None."""
     if is_dot_segment(alias):
         return None
-    svc = get_lxd_service()
-    client = svc.connection_manager.get_client(cluster_id)
+    # Reconnects from Vault when this worker's pool lost the cluster (a start while Vault was sealed).
+    client = connect_or_get_client(get_lxd_service(), cluster_id)
     if client is None:
         return None
     endpoint = client.api._api_endpoint
@@ -560,8 +561,10 @@ def _lxd_import_sync(cluster_id: str, path: str, alias: str, project: str, descr
     publish-from-instance images (provisioning resolves the alias unchanged). Idempotent: if the image
     is already present (recovery, or an identical re-upload) the multi-GB stream is skipped.
     """
-    svc = get_lxd_service()
-    client = svc.connection_manager.get_client(cluster_id)
+    # important: reconnect from Vault rather than read the pool alone. A backend that started while
+    # Vault was sealed holds no connection details, and an Off-Site restore would fail a healthy
+    # cluster until something else reconnected it.
+    client = connect_or_get_client(get_lxd_service(), cluster_id)
     if client is None:
         raise RuntimeError(f"Cluster {cluster_id} is not connected")
 
@@ -826,7 +829,8 @@ async def _recover_orphaned_imports() -> None:
         svc = get_lxd_service()
         try:
             client = await run_blocking(
-                svc.connection_manager.get_client,
+                connect_or_get_client,
+                svc,
                 cluster_id,
                 timeout=RECOVERY_CONNECT_TIMEOUT,
                 label=f"image_recovery_connect[{cluster_id}]",
