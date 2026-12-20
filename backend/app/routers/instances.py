@@ -66,7 +66,7 @@ from app.core.org_scope import (
 from app.core.config import get_settings
 from app.services.orcahub_webhook import schedule_orcahub_event
 from app.core.cache import clear_instance_lists_after_failure, get_cache_manager
-from app.core.lxd_errors import lxd_http_error
+from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_http_error
 from app.services import instance_grants
 from app.services.activity_logger import get_activity_logger
 from app.services.instance_operation_audit import drain_instance_operation_audits
@@ -1549,7 +1549,7 @@ async def set_instance_nic_address(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (LXDAPIException, ClientConnectionFailed) as exc:
-        logger.error(f"LXD refused the device write on {instance_name}: {exc}")
+        log_lxd_failure(logger, f"NIC address write on {instance_name}", exc)
         activity_logger.log_activity(
             action="instance.nic.address",
             target_type="instance",
@@ -1557,8 +1557,17 @@ async def set_instance_nic_address(
             target_host=request.host,
             target_project=project,
             result="failure",
+            error_code=audit_error_code(exc),
             error_message=str(exc),
         )
+        # A refusal can come after the daemon stored the device (ex; it saved the address, then
+        # failed writing the instance's backup file), so the console re-reads either way.
+        get_cache_manager().invalidate_instance_cache()
+        if isinstance(exc, ClientConnectionFailed):
+            raise HTTPException(
+                status_code=503,
+                detail=f"Lost the connection to {request.host}; refresh the instance before retrying.",
+            ) from None
         raise HTTPException(
             status_code=400, detail=f"The cluster refused the change: {exc}"
         ) from None
