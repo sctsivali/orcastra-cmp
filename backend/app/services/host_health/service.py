@@ -10,9 +10,11 @@ import asyncio
 import logging
 import random
 import time
+from functools import partial
 from typing import List, Optional
 
 from app.core.config import get_settings
+from app.core import encryption
 from app.core.error_sanitizer import sanitize_error
 from app.services.collector_leadership import CollectorLease
 from app.services.host_health.context import CheckContext
@@ -138,6 +140,12 @@ async def mark_vault_unsealed() -> None:
 def refresh_soon() -> None:
     """After an unseal: re-collect now so the stored report and the transition follow at once."""
     async def _run() -> None:
+        try:
+            # This worker's Redis key first, so the pass that follows already reads it from Vault;
+            # the other workers switch on their next connection sweep.
+            await run_in_pool(partial(encryption.refresh_vault_key, force=True), label="host_health.redis_key")
+        except Exception:  # noqa: BLE001 - the sweep retries; the report must still refresh
+            logger.debug("Redis key refresh after unseal failed", exc_info=True)
         try:
             async with _live_lock:
                 await collect(source="live")

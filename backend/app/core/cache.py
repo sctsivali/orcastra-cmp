@@ -75,6 +75,10 @@ def get_resource_list_generation(cache: Any, kind: str) -> Optional[str]:
     return getter(kind)
 
 
+class _UnreadableEntry(Exception):
+    """A cached sensitive value this worker's key cannot open."""
+
+
 # Imported lazily to avoid a circular import.
 _encryption_module = None
 
@@ -248,28 +252,42 @@ class CacheManager:
             return data
     
     def _decrypt_data(self, data: Any) -> Any:
-        """Decrypt sensitive data after retrieval."""
+        """Decrypt sensitive data after retrieval.
+
+        Raises _UnreadableEntry for a value sealed under a key this worker does not hold (a sibling
+        on another key, or a key that changed): handing the ciphertext back as the value would serve
+        it as a fingerprint or a certificate. The reader treats it as a miss and reads the source.
+        """
         encryption = get_encryption()
         if not encryption:
             return data
-        
+
+        def _open(value: str) -> str:
+            if encryption.is_encrypted(value):
+                return encryption.decrypt(value)
+            if encryption.looks_encrypted(value):
+                raise _UnreadableEntry()
+            return value
+
         try:
             if isinstance(data, dict):
                 decrypted_data = {}
                 for key, value in data.items():
-                    if isinstance(value, str) and self._is_sensitive_field(key) and encryption.is_encrypted(value):
-                        decrypted_data[key] = encryption.decrypt(value)
+                    if isinstance(value, str) and self._is_sensitive_field(key):
+                        decrypted_data[key] = _open(value)
                     elif isinstance(value, dict):
                         decrypted_data[key] = self._decrypt_data(value)
                     else:
                         decrypted_data[key] = value
                 return decrypted_data
-            elif isinstance(data, str) and encryption.is_encrypted(data):
-                return encryption.decrypt(data)
+            elif isinstance(data, str):
+                return _open(data)
             return data
+        except _UnreadableEntry:
+            raise
         except Exception as e:
             logger.warning(f"Failed to decrypt data: {e}")
-            return data
+            raise _UnreadableEntry() from None
     
     def _is_sensitive_field(self, field_name: str) -> bool:
         """Check if a field name indicates sensitive data."""
@@ -313,7 +331,13 @@ class CacheManager:
                     logger.debug(f"Redis cache HIT: {cache_key}")
                     data = json.loads(value)
                     if should_decrypt:
-                        data = self._decrypt_data(data)
+                        try:
+                            data = self._decrypt_data(data)
+                        except _UnreadableEntry:
+                            # A miss: the source is read and the entry rewritten under this worker's
+                            # key. Left in place for the sibling that can read it.
+                            logger.debug(f"Cache entry sealed under another key, read as a miss: {cache_key}")
+                            return None, True
                     return data, True
             except RedisSkipped:
                 pass  # the guard logged the outage once; memory serves until it closes
@@ -342,7 +366,11 @@ class CacheManager:
             if time.time() < expiry:
                 logger.debug(f"Memory cache HIT: {cache_key}")
                 if should_decrypt:
-                    value = self._decrypt_data(value)
+                    try:
+                        value = self._decrypt_data(value)
+                    except _UnreadableEntry:
+                        self.memory_cache.delete(cache_key)
+                        return None, authoritative
                 return value, authoritative
             else:
                 self.memory_cache.delete(cache_key)
