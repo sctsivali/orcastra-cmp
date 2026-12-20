@@ -290,7 +290,13 @@ def validate_uplink(
 # Maps a daemon error onto a status and strips URLs and filesystem paths out of the text
 # before it reaches the client. Shared through app/core, so the global 5xx handler and the
 # image and storage-volume delete paths use one definition.
-from app.core.lxd_errors import log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error  # noqa: E402
+from app.core.lxd_errors import (  # noqa: E402
+    audit_error_code,
+    log_lxd_failure,
+    lxd_http_error,
+    lxd_offload_error,
+    lxd_transport_error,
+)
 
 
 # Module-level aliases rather than direct imports at the call sites: create_network resolves
@@ -629,6 +635,19 @@ async def get_network(
         raise HTTPException(status_code=500, detail="Could not get network")
 
 
+def _audit_network_failure(action: str, network_name: str, host: str, project: str, exc: BaseException) -> None:
+    activity_logger.log_activity(
+        action=action,
+        target_type="network",
+        target_id=network_name,
+        target_host=host,
+        target_project=project,
+        result="failure",
+        error_code=audit_error_code(exc),
+        error_message=str(exc),
+    )
+
+
 @router.post(
     "",
     response_model=dict,
@@ -750,6 +769,7 @@ async def create_network(
         return require_network_readback(created, request.name, request.type, owner)
 
     submission_started = False
+    audited_project = requested_project
     try:
         try:
             async with serialize_cluster_configuration(db, host):
@@ -762,6 +782,7 @@ async def create_network(
                     host=host,
                     label=f"resolve_network_owner[{host}/{request.name}]",
                 )
+                audited_project = owner
                 if not project_is_visible(host, owner):
                     raise HTTPException(status_code=403, detail="Access denied to this project")
                 await verify_default_project_write(host, owner, db, _rbac)
@@ -785,6 +806,7 @@ async def create_network(
                 )
         except BlockingTimeout as timeout_error:
             logger.error(f"create_network timed out on {host} for {request.name}")
+            _audit_network_failure("network.create", request.name, host, audited_project, timeout_error)
             if submission_started:
                 # The create goes on in its worker thread; clear the lists when it ends.
                 timeout_error.when_finished(_invalidate_network_lists)
@@ -805,7 +827,8 @@ async def create_network(
                     "be partially applied; re-check the network list before retrying"
                 ),
             ) from None
-        except BlockingPoolFull:
+        except BlockingPoolFull as busy:
+            _audit_network_failure("network.create", request.name, host, audited_project, busy)
             raise HTTPException(
                 status_code=503, detail="Network operations saturated; please retry shortly"
             ) from None
@@ -816,6 +839,7 @@ async def create_network(
             target_type="network",
             target_id=request.name,
             target_host=host,
+            target_project=audited_project,
             result="success",
             details={"type": request.type, "description": request.description}
         )
@@ -843,36 +867,15 @@ async def create_network(
         raise  # 503 (unreachable) must not be re-raised as a 500
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
         logger.error(f"LXD error creating network {request.name} on {host}: {e}")
-        activity_logger.log_activity(
-            action="network.create",
-            target_type="network",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.create", request.name, host, audited_project, e)
         raise _lxd_http_error(e, request.name)
     except _TRANSPORT_ERRORS as e:
         logger.warning(f"Transport failure creating network {request.name} on {host}: {e}")
-        activity_logger.log_activity(
-            action="network.create",
-            target_type="network",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.create", request.name, host, audited_project, e)
         raise _write_transport_error(e, host, f"creating network {request.name}", submission_started)
     except Exception as e:
         logger.error(f"Unexpected error creating network {request.name}: {e}", exc_info=True)
-        activity_logger.log_activity(
-            action="network.create",
-            target_type="network",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.create", request.name, host, audited_project, e)
         # Generic message: raw daemon strings can leak internal paths/hostnames.
         raise HTTPException(status_code=500, detail="Could not create network")
 
@@ -959,6 +962,7 @@ async def update_network(
         _invalidate_network_lists()
 
     submission_started = False
+    audited_project = requested_project
     try:
         async with serialize_cluster_configuration(db, host):
             try:
@@ -966,6 +970,7 @@ async def update_network(
                 client, owner = await _run_network_blocking(
                     _resolve_update_target, host=host, label=f"resolve_network_update_owner[{host}/{network_name}]",
                 )
+                audited_project = owner
                 if not project_is_visible(host, owner):
                     raise HTTPException(status_code=403, detail="Access denied to this network")
                 await verify_default_project_write(host, owner, db, _rbac)
@@ -982,11 +987,20 @@ async def update_network(
                 _update_blocking, client, owner, host=host, label=f"update_network[{host}/{network_name}]",
             )
 
+        activity_logger.log_activity(
+            action="network.update",
+            target_type="network",
+            target_id=network_name,
+            target_host=host,
+            target_project=audited_project,
+            result="success",
+        )
         return {
             "success": True,
             "message": f"Network {network_name} updated successfully"
         }
     except BlockingTimeout as timeout_error:
+        _audit_network_failure("network.update", network_name, host, audited_project, timeout_error)
         if submission_started:
             timeout_error.when_finished(_invalidate_network_lists)
         detail = (
@@ -994,18 +1008,22 @@ async def update_network(
             if submission_started else "Network target resolution timed out; no update was submitted"
         )
         raise HTTPException(status_code=504, detail=detail) from None
-    except BlockingPoolFull:
+    except BlockingPoolFull as e:
+        _audit_network_failure("network.update", network_name, host, audited_project, e)
         raise HTTPException(status_code=503, detail="Network operations saturated; please retry shortly") from None
     except HTTPException:
         raise
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
-        logger.error(f"LXD error updating network {network_name} on {host}: {e}")
+        log_lxd_failure(logger, f"Network update of {network_name} on {host}", e)
+        _audit_network_failure("network.update", network_name, host, audited_project, e)
         raise _lxd_http_error(e, network_name)
     except _TRANSPORT_ERRORS as e:
         logger.warning(f"Transport failure updating network {network_name} on {host}: {e}")
+        _audit_network_failure("network.update", network_name, host, audited_project, e)
         raise _write_transport_error(e, host, f"updating network {network_name}", submission_started)
     except Exception as e:
         logger.error(f"Unexpected error updating network {network_name}: {e}", exc_info=True)
+        _audit_network_failure("network.update", network_name, host, audited_project, e)
         raise HTTPException(status_code=500, detail="Could not update network")
 
 
@@ -1054,11 +1072,13 @@ async def delete_network(
         )
 
     submitted = False
+    audited_project = requested_project
     try:
         async with serialize_cluster_configuration(db, host):
             client, owner = await _run_network_blocking(
                 _resolve_delete_target, host=host, label=f"network.delete.scope[{host}]",
             )
+            audited_project = owner
             if not project_is_visible(host, owner):
                 raise HTTPException(status_code=403, detail="Access denied to this network")
             await verify_default_project_write(host, owner, db, _rbac)
@@ -1085,6 +1105,7 @@ async def delete_network(
             target_type="network",
             target_id=network_name,
             target_host=host,
+            target_project=audited_project,
             result="success"
         )
         
@@ -1096,15 +1117,7 @@ async def delete_network(
         raise
     except BlockingTimeout as timeout_error:
         logger.warning(f"Network delete on {host} did not finish in time: {timeout_error}")
-        activity_logger.log_activity(
-            action="network.delete",
-            target_type="network",
-            target_id=network_name,
-            target_host=host,
-            result="failure",
-            error_code="LXD_TIMEOUT",
-            error_message=str(timeout_error),
-        )
+        _audit_network_failure("network.delete", network_name, host, audited_project, timeout_error)
         if submitted:
             # The daemon may finish the delete after this answer; clear the lists once it does.
             timeout_error.when_finished(_invalidate_network_lists)
@@ -1114,49 +1127,20 @@ async def delete_network(
         )
         raise HTTPException(status_code=504, detail=detail) from None
     except BlockingPoolFull as e:
-        activity_logger.log_activity(
-            action="network.delete",
-            target_type="network",
-            target_id=network_name,
-            target_host=host,
-            result="failure",
-            error_code="BUSY",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.delete", network_name, host, audited_project, e)
         raise HTTPException(status_code=503, detail="Network operations saturated; please retry shortly") from None
     except (LXDAPIException, ClientConnectionFailed, LXDConnectionError) as e:
         log_lxd_failure(logger, f"Network delete of {network_name} on {host}", e)
-        activity_logger.log_activity(
-            action="network.delete",
-            target_type="network",
-            target_id=network_name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.delete", network_name, host, audited_project, e)
         # ex; an unmanaged network, or one still in use: 409/400 rather than 500.
         raise _lxd_http_error(e, network_name)
     except _TRANSPORT_ERRORS as e:
         logger.warning(f"Transport failure deleting network {network_name} on {host}: {e}")
-        activity_logger.log_activity(
-            action="network.delete",
-            target_type="network",
-            target_id=network_name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.delete", network_name, host, audited_project, e)
         raise _write_transport_error(e, host, f"deleting network {network_name}", submitted)
     except Exception as e:
         logger.error(f"Unexpected error deleting network {network_name}: {e}", exc_info=True)
-        activity_logger.log_activity(
-            action="network.delete",
-            target_type="network",
-            target_id=network_name,
-            target_host=host,
-            result="failure",
-            error_message=str(e),
-        )
+        _audit_network_failure("network.delete", network_name, host, audited_project, e)
         raise HTTPException(status_code=500, detail="Could not delete network")
 
 

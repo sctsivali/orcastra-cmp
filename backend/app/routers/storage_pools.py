@@ -190,6 +190,18 @@ def _log_pool_write_failure(action: str, pool_name: str, host: str, exc: Excepti
     log_lxd_failure(logger, f"Storage pool {action} of {pool_name} on {host}", exc)
 
 
+def _audit_pool_failure(action: str, pool_name: str, host: str, exc: BaseException) -> None:
+    activity_logger.log_activity(
+        action=action,
+        target_type="storage_pool",
+        target_id=pool_name,
+        target_host=host,
+        result="failure",
+        error_code=audit_error_code(exc),
+        error_message=str(exc),
+    )
+
+
 class StoragePoolCreateRequest(BaseModel):
     """Request body for creating a storage pool."""
     name: str = Field(..., description="Pool name")
@@ -630,29 +642,13 @@ async def create_storage_pool(
         raise
     except (BlockingTimeout, BlockingPoolFull) as e:
         _log_pool_write_failure("create", request.name, host, e)
-        activity_logger.log_activity(
-            action="storage.pool.create",
-            target_type="storage_pool",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(e),
-            error_message=str(e),
-        )
+        _audit_pool_failure("storage.pool.create", request.name, host, e)
         if not submitted:
             raise lxd_offload_error(e, host, "preparing the storage pool create")
         raise _pool_offload_write_error(e, host, "creating the storage pool")
     except Exception as e:
         _log_pool_write_failure("create", request.name, host, e)
-        activity_logger.log_activity(
-            action="storage.pool.create",
-            target_type="storage_pool",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(e),
-            error_message=str(e)
-        )
+        _audit_pool_failure("storage.pool.create", request.name, host, e)
         raise _pool_write_error(e, request.name, host, submitted=submitted)
 
 
@@ -700,6 +696,13 @@ async def update_storage_pool(
             await _run_pool_blocking(_update_blocking, host=host, label=f"storage_pool.update[{host}]")
 
         _invalidate_pool_lists()
+        activity_logger.log_activity(
+            action="storage.pool.update",
+            target_type="storage_pool",
+            target_id=pool_name,
+            target_host=host,
+            result="success",
+        )
         return {
             "success": True,
             "message": f"Storage pool {pool_name} updated successfully"
@@ -711,9 +714,11 @@ async def update_storage_pool(
         raise
     except (BlockingTimeout, BlockingPoolFull) as e:
         _log_pool_write_failure("update", pool_name, host, e)
+        _audit_pool_failure("storage.pool.update", pool_name, host, e)
         raise _pool_offload_write_error(e, host, "updating the storage pool")
     except Exception as e:
         _log_pool_write_failure("update", pool_name, host, e)
+        _audit_pool_failure("storage.pool.update", pool_name, host, e)
         raise _pool_write_error(e, pool_name, host)
 
 
@@ -772,27 +777,11 @@ async def delete_storage_pool(
         raise
     except (BlockingTimeout, BlockingPoolFull) as e:
         _log_pool_write_failure("delete", pool_name, host, e)
-        activity_logger.log_activity(
-            action="storage.pool.delete",
-            target_type="storage_pool",
-            target_id=pool_name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(e),
-            error_message=str(e),
-        )
+        _audit_pool_failure("storage.pool.delete", pool_name, host, e)
         raise _pool_offload_write_error(e, host, "deleting the storage pool")
     except Exception as e:
         _log_pool_write_failure("delete", pool_name, host, e)
-        activity_logger.log_activity(
-            action="storage.pool.delete",
-            target_type="storage_pool",
-            target_id=pool_name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(e),
-            error_message=str(e)
-        )
+        _audit_pool_failure("storage.pool.delete", pool_name, host, e)
         raise _pool_write_error(e, pool_name, host)
 
 
