@@ -9,7 +9,7 @@ const { authenticate, expectCleanHarness, installApiFixtures, namesActor } = req
 const HOST = "cluster-a";
 const NETWORK = {
   name: "qa-net", description: "", type: "bridge", managed: true, status: "Created",
-  config: { "ipv4.address": "10.42.0.1/24" }, used_by: [], node: HOST, project: "default",
+  config: { "ipv4.address": "10.0.0.1/24" }, used_by: [], node: HOST, project: "default",
 };
 const PROFILE = {
   name: "qa-prof", description: "QA profile", config: {}, devices: {}, used_by: [], node: HOST, project: "default",
@@ -158,7 +158,7 @@ for (const status of [504, 409]) {
       patches.push({ body: request.postDataJSON(), at: Date.now() });
       const detail = status === 504
         ? "cluster-a did not finish the change to eth0 in time. It may still be applied; refresh the instance before retrying"
-        : "The address 10.10.0.250 is already reserved by another instance";
+        : "The address 10.0.0.250 is already reserved by another instance";
       return route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ detail }) });
     });
     await page.goto("/inventory/instances");
@@ -166,11 +166,11 @@ for (const status of [504, 409]) {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("tab", { name: "Devices", exact: true }).click();
     await dialog.getByRole("button", { name: "Reserve an address", exact: true }).click();
-    await dialog.locator("#nic-addr-eth0").fill("10.10.0.250");
+    await dialog.locator("#nic-addr-eth0").fill("10.0.0.250");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect.poll(() => patches.length).toBe(1);
-    expect(patches[0].body).toMatchObject({ host: "cluster-a", project: "tenant-a", ipv4_address: "10.10.0.250" });
+    expect(patches[0].body).toMatchObject({ host: "cluster-a", project: "tenant-a", ipv4_address: "10.0.0.250" });
     // A CSS locator: the open dialog hides everything outside it, the toast viewport included,
     // from the accessibility tree.
     const notice = page.locator("li").filter({ hasText: status === 504 ? "Still changing address" : "Could not change address" });
