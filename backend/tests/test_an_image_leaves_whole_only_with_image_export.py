@@ -392,6 +392,8 @@ def assert_cut_on_purpose(w: World) -> None:
 
     raised = w.raised  # type: ignore[attr-defined]
     assert isinstance(raised, DeliberateStreamCut), repr(raised)
+    levels = [r.levelno for r in w.cut_logs]  # type: ignore[attr-defined]
+    assert levels == [logging.INFO], f"an expected end is one INFO line, got {levels}"
     install_query_secret_filter()
     server_log = logging.getLogger("uvicorn.error")
     record = server_log.makeRecord(
@@ -454,11 +456,25 @@ def _drive(w: World, spec_version: str, *, disconnect_after: Optional[int] = Non
                 cut.set()
             await asyncio.sleep(0.02)
 
+        import logging
+
         w.raised = None  # type: ignore[attr-defined]
+        w.cut_logs = []  # type: ignore[attr-defined]
+
+        class _Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                w.cut_logs.append(record)  # type: ignore[attr-defined]
+
+        keep, guard_log = _Keep(), logging.getLogger("app.middleware.stream_cut")
+        guard_log.addHandler(keep)
+        level, guard_log.level = guard_log.level, logging.INFO
         try:
             await app(scope, receive, send)
         except Exception as exc:  # noqa: BLE001 - a ClientDisconnect is how the 2.4 path ends
             w.raised = exc  # type: ignore[attr-defined]
+        finally:
+            guard_log.removeHandler(keep)
+            guard_log.level = level
         for _ in range(50):  # let a scheduled close or finaliser run
             await asyncio.sleep(0.01)
 

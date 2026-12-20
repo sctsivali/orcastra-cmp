@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 import anyio
 
+from app.middleware.stream_cut import DeliberateStop
 from app.core.auth import AuthenticatedUser
 from app.services.ws_session_guard import AccessCheck, reauthorize_until
 
@@ -24,7 +25,7 @@ STALL_SECONDS = 60.0
 MAX_STREAM_SECONDS = 6 * 3600.0
 
 
-class StreamCut(Exception):
+class StreamCut(DeliberateStop):
     """The transfer did not complete. `reason` goes to the audit record."""
 
     def __init__(self, reason: str) -> None:

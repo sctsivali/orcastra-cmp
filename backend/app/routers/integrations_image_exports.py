@@ -41,7 +41,7 @@ from app.core.api_key_permissions import assert_cluster_permission
 from app.core.config import get_settings
 from app.core.lxd_names import LXD_NAME_PATTERN
 from app.middleware.security import _shared_allow
-from app.middleware.stream_cut import mark_cut, send_stalled, set_send_deadline
+from app.middleware.stream_cut import DeliberateStop, mark_cut, send_stalled, set_send_deadline
 from app.routers.image_uploads import _image_store_project
 from app.routers import integrations
 from app.routers.integrations import _audit_key_action, require_explicit_capability
@@ -140,7 +140,7 @@ return 1
 """
 
 
-class _Stop(Exception):
+class _Stop(DeliberateStop):
     """Ends a running export on purpose; its message is the audited reason."""
 
 
