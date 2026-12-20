@@ -204,6 +204,31 @@ function reconcile(
   return reconcileMutationImpact(queryClient, impact, { queryKeys });
 }
 
+/**
+ * A write whose answer never arrived: the browser or the proxy route gave up (504, 502), or the
+ * backend answered 504 because the cluster had not finished. The change may still land, so the
+ * caller says it is still running instead of reporting a failure.
+ */
+export function isWriteOutcomeUnknown(error: unknown): boolean {
+  return error instanceof APIError && (error.status === 502 || error.status === 504);
+}
+
+// Past the backend's longest write wall (profile writes, 240 s), so the last read sees the end.
+const UNKNOWN_WRITE_REREADS_MS = [0, 30_000, 120_000, 300_000] as const;
+
+/**
+ * Re-read what a write of unknown outcome touches until the backend can no longer be working on
+ * it, so the lists catch up on their own whichever way it ended. Stops if the account changes.
+ */
+function followUnknownWrite(queryClient: QueryClient, actorScope: string, impact: MutationImpactId) {
+  for (const delay of UNKNOWN_WRITE_REREADS_MS) {
+    setTimeout(() => {
+      if (!isAuthActorSynchronized(actorScope)) return;
+      void reconcile(queryClient, impact).catch(() => undefined);
+    }, delay);
+  }
+}
+
 function removeInstanceDetails(
   queryClient: QueryClient,
   actorScope: string,
@@ -1091,20 +1116,28 @@ export function useStoragePoolResources(name: string, host: string) {
 
 export function useCreateStoragePool() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ data, host }: { data: any; host: string }) => api.storagePools.create(data, host),
     onSuccess: () => reconcile(queryClient, "storage.pool"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "storage.pool");
+    },
   });
 }
 
 export function useDeleteStoragePool() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, host }: { name: string; host: string }) => 
       api.storagePools.delete(name, host),
     onSuccess: () => reconcile(queryClient, "storage.pool"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "storage.pool");
+    },
   });
 }
 
@@ -1181,6 +1214,7 @@ export function useDeleteStorageVolume() {
  */
 export function useSetNicAddress() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
 
   return useMutation({
     mutationFn: ({
@@ -1202,6 +1236,9 @@ export function useSetNicAddress() {
         ipv4_address: ipv4Address,
       }),
     onSuccess: () => reconcile(queryClient, "instance.nic"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "instance.nic");
+    },
   });
 }
 
@@ -1264,11 +1301,15 @@ export function useCreateNetwork() {
 
 export function useDeleteNetwork() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, host, project }: { name: string; host: string; project?: string }) =>
       api.networks.delete(name, host, project),
     onSuccess: () => reconcile(queryClient, "network.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "network.write");
+    },
   });
 }
 
@@ -1424,16 +1465,21 @@ export function useProfileForEdit(
 
 export function useCreateProfile() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ data, host, project }: { data: ProfileCreateRequest; host: string; project?: string }) =>
       api.profiles.create(data, host, project),
     onSuccess: () => reconcile(queryClient, "profile.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "profile.write");
+    },
   });
 }
 
 export function useUpdateProfile() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
 
   return useMutation({
     mutationFn: ({
@@ -1451,16 +1497,23 @@ export function useUpdateProfile() {
       etag?: string | null;
     }) => api.profiles.update(name, host, data, project, etag),
     onSuccess: () => reconcile(queryClient, "profile.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "profile.write");
+    },
   });
 }
 
 export function useDeleteProfile() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, host, project }: { name: string; host: string; project?: string }) =>
       api.profiles.delete(name, host, project),
     onSuccess: () => reconcile(queryClient, "profile.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "profile.write");
+    },
   });
 }
 
@@ -1727,7 +1780,7 @@ export function useRestartInstance() {
  * cluster: the backend waits up to 300 s for LXD, a force stop first can make it longer.
  */
 export function isDeleteOutcomeUnknown(error: unknown): boolean {
-  return error instanceof APIError && (error.status === 502 || error.status === 504);
+  return isWriteOutcomeUnknown(error);
 }
 
 const UNKNOWN_DELETE_FOLLOW_MS = 10 * 60_000;
