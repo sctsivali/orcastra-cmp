@@ -183,6 +183,7 @@ from app.core.raw_proxy_path import assert_server_state_unchanged, canonical_pro
 from app.core.storage_bucket_keys import assert_bucket_keys_unreached
 from app.core.lxd_segment import lxd_segment
 from app.core.lxd_body_names import assert_body_names_addressable
+from app.core.api_key_errors import MISSING_API_KEY_DETAIL
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.url_safety import assert_url_is_fetchable
 from app.core.error_sanitizer import sanitize_error
@@ -2319,8 +2320,10 @@ async def _reconcile_synced_members(
 # ============================================
 
 async def validate_api_key(
-    x_api_key_id: str = Header(..., alias="X-API-Key-ID"),
-    x_api_key_secret: str = Header(..., alias="X-API-Key-Secret"),
+    # Optional so a request without them reaches the 401 below instead of FastAPI's validation
+    # 422; hidden from the schema because the public document names them as its security scheme.
+    x_api_key_id: Optional[str] = Header(None, alias="X-API-Key-ID", include_in_schema=False),
+    x_api_key_secret: Optional[str] = Header(None, alias="X-API-Key-Secret", include_in_schema=False),
     # important: trailing, and defaulted, so the header positions are unchanged. FastAPI injects a
     # Response by annotation wherever it sits, and the tests that call this dependency directly
     # pass the two headers positionally.
@@ -2330,6 +2333,10 @@ async def validate_api_key(
     Dependency to validate API key from headers.
     Returns the API key metadata if valid.
     """
+    if not x_api_key_id or not x_api_key_secret:
+        # Before the cache, the key store and the budget: a request without a credential reads
+        # nothing and spends nothing.
+        raise HTTPException(status_code=401, detail=MISSING_API_KEY_DETAIL)
     digest = _api_key_digest(x_api_key_id, x_api_key_secret)
     metadata = _cached_key_metadata(digest)
 
@@ -3811,7 +3818,7 @@ async def sync_data(
     lxd_service: LXDService = Depends(get_lxd_service),
     db: AsyncSession = Depends(get_db),
     # The secret the dependency above already verified, read again only to bind app_url to it.
-    x_api_key_secret: Optional[str] = Header(None, alias="X-API-Key-Secret"),
+    x_api_key_secret: Optional[str] = Header(None, alias="X-API-Key-Secret", include_in_schema=False),
 ):
     """Sync data to external application."""
     try:

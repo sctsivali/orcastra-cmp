@@ -6,12 +6,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Dict
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.api_key_errors import key_first_validation_handler
 from app.core.error_sanitizer import (
     client_error_body, public_server_detail, redact_database_values, reference_for, sanitize_error,
 )
@@ -1513,6 +1515,9 @@ Ensure your client certificates are properly configured.
             response["docs"] = "/docs"
         return response
     
+    # A request to an API-key route without its key answers 401 even when its body is not JSON.
+    app.add_exception_handler(RequestValidationError, key_first_validation_handler)
+
     @app.exception_handler(StarletteHTTPException)
     async def sanitized_http_exception_handler(request: Request, exc: StarletteHTTPException):
         """Answer server faults with a reference instead of the exception text.

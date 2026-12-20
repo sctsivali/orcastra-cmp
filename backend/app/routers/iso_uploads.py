@@ -187,7 +187,7 @@ async def create_upload(
     body: CreateUploadRequest,
     api_key: Dict[str, Any] = Depends(require_capability("storage.upload")),
     db: AsyncSession = Depends(get_db),
-    x_api_key_id: str = Header(None, alias="X-API-Key-ID"),
+    x_api_key_id: Optional[str] = Header(None, alias="X-API-Key-ID", include_in_schema=False),
 ):
     _assert_cluster_permission(api_key, body.cluster_id, "write")
     # ISO uploads land in `default`, view only for a partner's key where another party holds it.
