@@ -14,8 +14,14 @@ does not take in time ends the response here. It has to be the outermost layer f
 server's send waits on the client with no deadline of its own, and every BaseHTTPMiddleware layer
 holds a chunk on the way, so a deadline further in would end the stream but leave this stack
 waiting on the stalled client for good.
+
+Every deliberate cut leaves here as `DeliberateStreamCut`. uvicorn logs any exception from the app
+at ERROR with a traceback, so this layer writes one INFO line instead and a filter on uvicorn's
+logger (core/logging_config.py) drops the traceback for this class only. A failure that nobody
+marked still leaves as itself and is still logged as a crash.
 """
 
+import logging
 from typing import Any, MutableMapping, Optional
 
 import anyio
@@ -25,6 +31,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 _CUT = "orcastra.stream_cut"
 _DEADLINE = "orcastra.send_deadline"
 _STALLED = "orcastra.send_stalled"
+
+logger = logging.getLogger(__name__)
+
+
+class DeliberateStreamCut(ConnectionAbortedError):
+    """A response the app ended on purpose. Raised to close the connection, never logged as a crash."""
 
 
 def mark_cut(scope: MutableMapping[str, Any]) -> None:
@@ -66,8 +78,21 @@ class StreamCutMiddleware:
                 scope[_CUT] = True
                 raise
 
-        await self.app(scope, receive, guarded_send)
+        try:
+            await self.app(scope, receive, guarded_send)
+        except Exception as exc:
+            if not scope.get(_CUT):
+                raise
+            raise self._cut(scope, type(exc).__name__) from exc
         # A marked stream that returned must still not end cleanly, or the server is told nothing
         # and holds the connection open for keep-alive.
         if scope.get(_CUT):
-            raise ConnectionAbortedError("a marked stream was cut")
+            raise self._cut(scope, "ended by the app")
+
+    @staticmethod
+    def _cut(scope: Scope, cause: str) -> DeliberateStreamCut:
+        why = "the client stopped reading" if scope.get(_STALLED) else cause
+        # The path only: a query string can carry a credential, and the cause's own text can carry
+        # a cluster address. Who and why is in the route's audit record.
+        logger.info("Stream cut on purpose: %s %s (%s)", scope.get("method"), scope.get("path"), why)
+        return DeliberateStreamCut(f"stream cut on purpose ({why})")
