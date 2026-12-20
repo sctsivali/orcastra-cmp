@@ -1223,6 +1223,7 @@ def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True)
     """
     if not is_key_id(key_id):
         raise HTTPException(status_code=404, detail="API key not found")
+    metadata = None
     try:
         metadata = vault_client.vault_read(
             f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata", use_cache=use_cache
@@ -1232,9 +1233,18 @@ def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True)
         )
         return metadata, secret_data.get("hash", "")
     except Exception as e:
-        logger.error(f"Failed to get API key from Vault: {e}")
         if _vault_did_not_answer(e):
+            logger.error(f"Failed to get API key from Vault: {e}")
             raise _key_store_unavailable() from e
+        # important: only a key with no metadata is an unknown id. Metadata without its secret is a
+        # broken key document, an integrity fault that stays at ERROR.
+        if getattr(e, "status_code", None) == 404 and metadata is None:
+            # An unknown or deleted key id: a client mistake answered like a wrong secret, not a
+            # server fault. WARNING keeps a probe visible without paging on every typo. The id
+            # passed is_key_id above, so it is safe to log.
+            logger.warning(f"API key {key_id} is not in Vault")
+        else:
+            logger.error(f"Failed to get API key from Vault: {e}")
         raise HTTPException(status_code=404, detail="API key not found")
 
 
@@ -1297,7 +1307,11 @@ def list_api_keys_from_vault(vault_client) -> List[Dict[str, Any]]:
                 # says so): then every remaining document would fail the same way.
                 if _vault_did_not_answer(e) and status in (None, 403, 503):
                     raise
-                logger.error(f"API key {key_id} could not be read and is left out of the list: {e}")
+                if status == 404:
+                    # Deleted between the LIST and this read: the list is simply one shorter.
+                    logger.warning(f"API key {key_id} went away during the listing and is left out")
+                else:
+                    logger.error(f"API key {key_id} could not be read and is left out of the list: {e}")
                 continue
         
         return all_metadata
