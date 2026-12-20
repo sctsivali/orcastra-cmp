@@ -235,6 +235,20 @@ class DatabaseValueFilter(logging.Filter):
         return True
 
 
+class DeliberateCutFilter(logging.Filter):
+    """Drop uvicorn's "Exception in ASGI application" for a stream the app cut on purpose.
+
+    The cut must reach uvicorn as an exception so it closes the connection without a terminal chunk;
+    StreamCutMiddleware has already logged it as one INFO line, and the route audited who and why.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from app.middleware.stream_cut import DeliberateStreamCut
+
+        exc = record.exc_info[1] if record.exc_info else None
+        return not isinstance(exc, DeliberateStreamCut)
+
+
 QUERY_SECRET_LOGGERS = ("uvicorn.error", "uvicorn.access")
 
 
@@ -245,6 +259,10 @@ def install_query_secret_filter() -> None:
         if not any(isinstance(existing, QuerySecretFilter) for existing in target.filters):
             target.addFilter(QuerySecretFilter())
     uvicorn_error = logging.getLogger("uvicorn.error")
+    if not any(isinstance(existing, DeliberateCutFilter) for existing in uvicorn_error.filters):
+        # important: ahead of DatabaseValueFilter, which renders the traceback text of every record it
+        # sees; a record this filter drops is never rendered at all.
+        uvicorn_error.filters.insert(0, DeliberateCutFilter())
     if not any(isinstance(existing, DatabaseValueFilter) for existing in uvicorn_error.filters):
         uvicorn_error.addFilter(DatabaseValueFilter())
 

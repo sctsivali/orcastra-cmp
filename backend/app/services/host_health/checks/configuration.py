@@ -2,8 +2,9 @@
 
 A placeholder SECRET_KEY is readable by anyone in the public repository and signs API key hashes and
 WebSocket tickets; it is reported, not refused, because rotating it invalidates every API key
-(core/secret_hygiene.py). A worker that could not read its Redis encryption key from Vault at start
-holds a fallback key its siblings may not share. Names only, never a value.
+(core/secret_hygiene.py). A worker that could not read its Redis encryption key from Vault holds a
+fallback key its siblings may not share until Vault answers (core/encryption.py refresh_vault_key).
+Names only, never a value.
 """
 
 from __future__ import annotations
@@ -43,8 +44,12 @@ def check(ctx: CheckContext) -> CheckResult:
         return CheckResult(
             id="configuration", label=LABEL, status="degraded", severity="warning", checked_at=ctx.now,
             facts=facts,
-            summary="This worker could not read the Redis encryption key from Vault at start and uses a fallback key.",
-            remediation="Once Vault answers, restart the backend so every worker reads the same key.",
+            summary="This worker could not read the Redis encryption key from Vault and uses a fallback key.",
+            remediation=(
+                "No restart needed: every worker switches to the Vault key within a minute of Vault "
+                "answering. If this stays, check that the backend's Vault token can read the key at "
+                "VAULT_ENCRYPTION_KEY_PATH (default secret/data/orcastra/encryption-key)."
+            ),
         )
     return CheckResult(id="configuration", label=LABEL, status="ok", checked_at=ctx.now, facts=facts,
                        summary="No secret is a template placeholder or too short.")

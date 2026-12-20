@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 import threading
 
-from app.core import vault_status
+from app.core import encryption, vault_status
 from app.core.blocking import BlockingTimeout, run_blocking
 from app.services.collector_leadership import CollectorLease, DashboardRelay
 from app.services.lxd import breaker_sync, fanout
@@ -264,6 +264,11 @@ class MetricsCollector(CachePrewarm):
             # clear it.
             if vault_status.registry_readable() is not False:
                 self._lxd_service.connection_manager.sync_registered_clusters(cluster_ids)
+            if vault_status.registry_readable() is True:
+                # A worker that needed its Redis key while Vault was sealed holds a fallback; this
+                # sweep runs in every worker, off the loop, so it is where that worker moves to
+                # the Vault key without a restart. A no-op on every other worker.
+                encryption.refresh_vault_key()
 
             reconnected = 0
             manager = self._lxd_service.connection_manager

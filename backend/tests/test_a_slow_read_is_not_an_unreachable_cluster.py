@@ -177,7 +177,11 @@ async def test_a_connect_timeout_still_trips_the_breaker() -> None:
 
 
 async def _call_without_a_client() -> HTTPException:
-    service = SimpleNamespace(connection_manager=SimpleNamespace(get_client=lambda cluster_id: None))
+    # Neither the pool nor a connect from Vault yields a client: the cluster did not answer.
+    service = SimpleNamespace(
+        connection_manager=SimpleNamespace(get_client=lambda cluster_id: None),
+        ensure_connection=lambda cluster_id, **_kw: False,
+    )
     with pytest.raises(HTTPException) as caught:
         await raw_proxy(
             request=RawProxyRequest(cluster_id=CLUSTER_ID, method="GET", path=NETWORKS),

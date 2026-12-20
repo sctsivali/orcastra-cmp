@@ -35,6 +35,7 @@ from app.core.lxd_segment import lxd_segment
 from app.core.upload_stream import UploadStagingUnavailable, append_request_body
 from app.models.db_models import IsoUploadSession
 from app.routers.integrations import require_capability
+from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.lxd_service import get_lxd_service
 from app.services.migration_fence import (
     MigrationFenceConflict,
@@ -187,7 +188,7 @@ async def create_upload(
     body: CreateUploadRequest,
     api_key: Dict[str, Any] = Depends(require_capability("storage.upload")),
     db: AsyncSession = Depends(get_db),
-    x_api_key_id: str = Header(None, alias="X-API-Key-ID"),
+    x_api_key_id: Optional[str] = Header(None, alias="X-API-Key-ID", include_in_schema=False),
 ):
     _assert_cluster_permission(api_key, body.cluster_id, "write")
     # ISO uploads land in `default`, view only for a partner's key where another party holds it.
@@ -451,8 +452,8 @@ def _volume_project_q(project: str) -> str:
 
 def _resolve_volume_sync(cluster_id: str, pool: str, volume_name: str, project: str) -> Optional[Dict[str, Any]]:
     """Return {size} if the named custom volume already exists in the pool, else None."""
-    svc = get_lxd_service()
-    client = svc.connection_manager.get_client(cluster_id)
+    # Reconnects from Vault when this worker's pool lost the cluster (a start while Vault was sealed).
+    client = connect_or_get_client(get_lxd_service(), cluster_id)
     if client is None:
         return None
     endpoint = client.api._api_endpoint
@@ -492,8 +493,9 @@ def _lxd_import_iso_sync(cluster_id: str, path: str, pool: str, volume_name: str
     path therefore runs only on a recovery re-drive, where the volume can only be this session's
     earlier import. On a first import a pre-existing name is a clash, and LXD's refusal fails it.
     """
-    svc = get_lxd_service()
-    client = svc.connection_manager.get_client(cluster_id)
+    # important: reconnect from Vault rather than read the pool alone, as image_uploads.py does: a
+    # backend that started while Vault was sealed holds no connection details for a healthy cluster.
+    client = connect_or_get_client(get_lxd_service(), cluster_id)
     if client is None:
         raise RuntimeError(f"Cluster {cluster_id} is not connected")
 
@@ -731,7 +733,8 @@ async def _recover_orphaned_imports() -> None:
         svc = get_lxd_service()
         try:
             client = await run_blocking(
-                svc.connection_manager.get_client,
+                connect_or_get_client,
+                svc,
                 cluster_id,
                 timeout=RECOVERY_CONNECT_TIMEOUT,
                 label=f"iso_recovery_connect[{cluster_id}]",

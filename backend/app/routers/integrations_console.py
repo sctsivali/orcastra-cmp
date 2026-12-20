@@ -205,7 +205,9 @@ async def create_console_ticket(
     api_key: Dict[str, Any] = Depends(
         require_explicit_capability("console.open", on_refusal=_audit_refused_capability),
     ),
-    x_api_key_secret: str = Header(..., alias="X-API-Key-Secret"),
+    # The dependency above already refused a request without it; optional here so this
+    # parameter can never answer a validation 422 of its own.
+    x_api_key_secret: str = Header("", alias="X-API-Key-Secret", include_in_schema=False),
     _: None = Depends(check_read_only_mode),
 ) -> ConsoleTicketResponse:
     response.headers["Cache-Control"] = "no-store"

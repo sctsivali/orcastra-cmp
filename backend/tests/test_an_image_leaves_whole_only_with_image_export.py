@@ -382,6 +382,27 @@ def test_a_stream_that_breaks_ends_short_and_is_audited_as_a_failure(world: Worl
 # ── a caller that goes away ────────────────────────────────────────────────────────────────
 
 
+def assert_cut_on_purpose(w: World) -> None:
+    """The stream ended on purpose: the server gets one quiet exception, which closes the connection
+    without a terminal chunk and is never logged as a crash."""
+    import logging
+
+    from app.core.logging_config import install_query_secret_filter
+    from app.middleware.stream_cut import DeliberateStreamCut
+
+    raised = w.raised  # type: ignore[attr-defined]
+    assert isinstance(raised, DeliberateStreamCut), repr(raised)
+    levels = [r.levelno for r in w.cut_logs]  # type: ignore[attr-defined]
+    assert levels == [logging.INFO], f"an expected end is one INFO line, got {levels}"
+    install_query_secret_filter()
+    server_log = logging.getLogger("uvicorn.error")
+    record = server_log.makeRecord(
+        server_log.name, logging.ERROR, __file__, 0, "Exception in ASGI application\n", (),
+        (type(raised), raised, raised.__traceback__),
+    )
+    assert server_log.filter(record) is False, "a deliberate cut is not logged as a crash"
+
+
 def _drive(w: World, spec_version: str, *, disconnect_after: Optional[int] = None,
            send_fails_after: Optional[int] = None, accept_encoding: Optional[str] = None) -> List[Dict[str, Any]]:
     """One export through the raw ASGI interface, as uvicorn calls it, cut short by the caller."""
@@ -435,10 +456,25 @@ def _drive(w: World, spec_version: str, *, disconnect_after: Optional[int] = Non
                 cut.set()
             await asyncio.sleep(0.02)
 
+        import logging
+
+        w.raised = None  # type: ignore[attr-defined]
+        w.cut_logs = []  # type: ignore[attr-defined]
+
+        class _Keep(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                w.cut_logs.append(record)  # type: ignore[attr-defined]
+
+        keep, guard_log = _Keep(), logging.getLogger("app.middleware.stream_cut")
+        guard_log.addHandler(keep)
+        level, guard_log.level = guard_log.level, logging.INFO
         try:
             await app(scope, receive, send)
-        except Exception:  # noqa: BLE001 - a ClientDisconnect is how the 2.4 path ends
-            pass
+        except Exception as exc:  # noqa: BLE001 - a ClientDisconnect is how the 2.4 path ends
+            w.raised = exc  # type: ignore[attr-defined]
+        finally:
+            guard_log.removeHandler(keep)
+            guard_log.level = level
         for _ in range(50):  # let a scheduled close or finaliser run
             await asyncio.sleep(0.01)
 
@@ -461,6 +497,7 @@ def test_a_caller_that_goes_away_frees_the_slot_and_is_audited(world: World, spe
     assert "went away" in record["error_message"]
     assert 0 < record["details"]["bytes"] < len(IMAGE)
     assert all(stream.closed for stream in world.streams), "the cluster stream is closed"
+    assert_cut_on_purpose(world)
 
 
 def test_a_finished_export_is_audited_once(world: World) -> None:
@@ -468,6 +505,7 @@ def test_a_finished_export_is_audited_once(world: World) -> None:
     assert exports._active == 0
     [record] = world.actions()
     assert record["result"] == "success" and record["details"]["bytes"] == len(IMAGE)
+    assert world.raised is None  # type: ignore[attr-defined]
 
 
 def test_an_image_in_a_project_that_shares_the_default_store_needs_default(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -548,6 +586,7 @@ def test_a_caller_that_stops_reading_is_cut_off(world: World, monkeypatch: pytes
     stalled(world)
     record = world.actions()[-1]
     assert record["result"] == "failure" and "stopped reading" in record["error_message"]
+    assert_cut_on_purpose(world)
     assert record["details"]["bytes"] < len(IMAGE)
     assert exports._active == 0 and world.leases.get(KEY_ID) == []
 
@@ -558,6 +597,7 @@ def test_a_key_revoked_mid_export_is_cut_off(world: World, monkeypatch: pytest.M
     _drive(world, "2.3")
     record = world.actions()[-1]
     assert record["result"] == "failure" and "revoked" in record["error_message"]
+    assert_cut_on_purpose(world)
     assert 0 < record["details"]["bytes"] < len(IMAGE)
     assert exports._active == 0
 
@@ -568,6 +608,7 @@ def test_bytes_past_the_ceiling_stop_the_export_whatever_the_cluster_said(world:
     _drive(world, "2.3")
     record = world.actions()[-1]
     assert record["result"] == "failure" and "ceiling" in record["error_message"]
+    assert_cut_on_purpose(world)
     assert record["details"]["bytes"] <= 3 * exports.CHUNK_BYTES
 
 
@@ -605,6 +646,7 @@ def test_a_key_that_loses_its_grant_mid_export_is_cut_off(world: World, monkeypa
     _drive(world, "2.3")
     record = world.actions()[-1]
     assert record["result"] == "failure" and "no longer" in record["error_message"]
+    assert_cut_on_purpose(world)
     assert exports._active == 0
 
 
@@ -629,6 +671,7 @@ def test_an_export_whose_share_lapsed_stops(world: World, monkeypatch: pytest.Mo
     _drive(world, "2.3")
     record = world.actions()[-1]
     assert record["result"] == "failure" and "share" in record["error_message"]
+    assert_cut_on_purpose(world)
 
 
 def test_the_lease_outlives_every_wait_inside_an_export() -> None:
@@ -647,6 +690,7 @@ def test_a_caller_gone_before_the_last_message_is_not_a_success(world: World) ->
     _drive(world, "2.4", send_fails_after=chunks)  # every byte sent, the closing message fails
     record = world.actions()[-1]
     assert record["result"] == "failure" and "went away" in record["error_message"]
+    assert_cut_on_purpose(world)
 
 
 def test_a_stalled_caller_unwinds_the_whole_stack(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -664,6 +708,7 @@ def test_a_stalled_caller_unwinds_the_whole_stack(world: World, monkeypatch: pyt
     monkeypatch.setattr(asyncio, "sleep", original)
     record = world.actions()[-1]
     assert record["result"] == "failure" and "stopped reading" in record["error_message"]
+    assert_cut_on_purpose(world)
     assert exports._active == 0 and world.leases.get(KEY_ID) == []
 
 

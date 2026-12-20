@@ -4,8 +4,9 @@
 dereference raises ``AttributeError`` into a broad ``except Exception``: a 500, or a false 404.
 Two rules, because either alone passes while the endpoint stays broken:
 
-  1. every ``get_client`` result is guarded by ``require_client`` or by
-     ``if client is None: raise HTTPException(503, ...)``
+  1. every ``get_client`` result (or a reconnecting form's) is guarded by ``require_client``, by
+     ``if client is None: raise HTTPException(503, ...)`` or by raising ``LXDConnectionError``,
+     which main.py answers 503
   2. every ``try`` that raises ``HTTPException`` and also catches ``Exception`` carries
      ``except HTTPException: raise``, or the broad handler turns the 503 into a 500
 
@@ -18,6 +19,10 @@ import unittest
 
 
 ROUTERS = pathlib.Path(__file__).resolve().parents[1] / "app" / "routers"
+
+# Every call that hands back a client or None: the pooled read and the reconnecting forms.
+CLIENT_GETTER_ATTRS = {"get_client", "get_client_with_reconnect"}
+CLIENT_GETTER_NAMES = {"connect_or_get_client"}
 
 
 # Handlers that tolerate a None client, each with its reason. Anything not listed must be
@@ -62,6 +67,9 @@ TOLERATES_NONE = {
     # tell "never registered" from "offline"; changing that status needs its own review,
     # since verify_cluster_access does not run on this path.
     ("my_keys.py", "create_key"),
+    # Fan-out helpers that skip an unreachable node and let the caller name it.
+    ("networks.py", "_fetch_networks_for_node"),
+    ("storage_pools.py", "_fetch_node_pool_resources"),
 }
 
 
@@ -85,6 +93,8 @@ def _raises_503(node: ast.If) -> bool:
         exc = stmt.exc
         if not isinstance(exc, ast.Call):
             continue
+        if getattr(exc.func, "id", None) == "LXDConnectionError":
+            return True  # main.py answers it 503, and callers may map it to their own 503
         if getattr(exc.func, "id", None) != "HTTPException":
             continue
         for kw in exc.keywords:
@@ -123,7 +133,10 @@ class RouterClientDerefTests(unittest.TestCase):
                     call = node.value
                     if getattr(call.func, "id", None) == "require_client":
                         continue
-                    if getattr(call.func, "attr", None) != "get_client":
+                    if (
+                        getattr(call.func, "attr", None) not in CLIENT_GETTER_ATTRS
+                        and getattr(call.func, "id", None) not in CLIENT_GETTER_NAMES
+                    ):
                         continue
                     hand_guarded = any(
                         isinstance(n, ast.If) and _is_client_none_check(n.test) and _raises_503(n)
