@@ -300,10 +300,13 @@ def refresh_vault_key(*, force: bool = False) -> bool:
     with _refresh_lock:
         if not instance.vault_unreadable:
             return False  # another thread switched it while this one waited
-        now = time.monotonic()
-        if not force and now - _last_refresh < REFRESH_INTERVAL_SECONDS:
-            return False
-        _last_refresh = now
+        if not force:
+            now = time.monotonic()
+            if now - _last_refresh < REFRESH_INTERVAL_SECONDS:
+                return False
+            # A forced attempt (right after an unseal, Vault possibly still finishing its own
+            # setup) leaves the interval alone, so a miss there never delays the next sweep's try.
+            _last_refresh = now
         return instance.adopt_vault_key()
 
 

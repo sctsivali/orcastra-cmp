@@ -137,13 +137,29 @@ async def mark_vault_unsealed() -> None:
     await run_in_pool(store.write_report, report.model_dump(mode="json"), _interval() * 3)
 
 
+# Vault answers the unseal before it has finished its own post-unseal setup, so the first key read
+# can still fail; the worker that served the unseal tries again this often, for up to 10 attempts.
+UNSEAL_KEY_RETRY_SECONDS = 1.0
+UNSEAL_KEY_ATTEMPTS = 10
+
+
+async def _adopt_vault_key_after_unseal() -> None:
+    """This worker's Redis key first, so the pass that follows already reads it from Vault; the other
+    workers switch on their next connection sweep."""
+    for attempt in range(UNSEAL_KEY_ATTEMPTS):
+        state = encryption.encryption_state()
+        if state is None or not state["vault_unreadable"]:
+            return
+        if await run_in_pool(partial(encryption.refresh_vault_key, force=True), label="host_health.redis_key"):
+            return
+        await asyncio.sleep(UNSEAL_KEY_RETRY_SECONDS)
+
+
 def refresh_soon() -> None:
     """After an unseal: re-collect now so the stored report and the transition follow at once."""
     async def _run() -> None:
         try:
-            # This worker's Redis key first, so the pass that follows already reads it from Vault;
-            # the other workers switch on their next connection sweep.
-            await run_in_pool(partial(encryption.refresh_vault_key, force=True), label="host_health.redis_key")
+            await _adopt_vault_key_after_unseal()
         except Exception:  # noqa: BLE001 - the sweep retries; the report must still refresh
             logger.debug("Redis key refresh after unseal failed", exc_info=True)
         try:

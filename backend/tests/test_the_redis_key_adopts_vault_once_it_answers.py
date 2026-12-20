@@ -267,11 +267,12 @@ def test_every_workers_sweep_refreshes_the_key_after_a_readable_registry(monkeyp
         vault_status.reset()
 
 
-async def test_the_refresh_after_an_unseal_asks_for_the_key_first(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_refresh_after_an_unseal_asks_for_the_key_first(vault: FakeVault, monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
     from app.services.host_health import service
 
+    encryption.get_encryption()  # a worker that fell back while Vault was sealed
     order: List[str] = []
     monkeypatch.setattr(encryption, "refresh_vault_key", lambda **k: order.append(f"key force={k.get('force')}") or True)
 
@@ -285,3 +286,44 @@ async def test_the_refresh_after_an_unseal_asks_for_the_key_first(monkeypatch: p
         if len(order) == 2:
             break
     assert order == ["key force=True", "collect live"]
+
+
+def test_a_forced_refresh_that_fails_does_not_hold_back_the_sweep(vault: FakeVault) -> None:
+    """Right after an unseal Vault may still be finishing its own setup; a forced attempt that
+    meets that must not cost the worker its next regular attempt."""
+    encryption.get_encryption()
+    assert encryption.refresh_vault_key(force=True) is False  # still sealed
+    vault.state = "open"
+    assert encryption.refresh_vault_key() is True
+
+
+async def test_the_unseal_refresh_retries_until_vault_serves_the_key(vault: FakeVault, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from app.services.host_health import service
+
+    encryption.get_encryption()
+    attempts: List[str] = []
+    real = encryption.refresh_vault_key
+
+    def refresh(**kw: Any) -> bool:
+        attempts.append("try")
+        if len(attempts) == 3:
+            vault.state = "open"  # Vault finished its post-unseal setup
+        return real(**kw)
+
+    monkeypatch.setattr(encryption, "refresh_vault_key", refresh)
+    monkeypatch.setattr(service, "UNSEAL_KEY_RETRY_SECONDS", 0.01)
+    collected: List[str] = []
+
+    async def collect(source: str) -> None:
+        collected.append(source)
+
+    monkeypatch.setattr(service, "collect", collect)
+    service.refresh_soon()
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if collected:
+            break
+    assert encryption.encryption_state() == {"key_source": "vault", "vault_unreadable": False}
+    assert len(attempts) == 3 and collected == ["live"]
