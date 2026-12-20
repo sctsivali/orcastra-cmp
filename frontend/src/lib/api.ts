@@ -665,6 +665,18 @@ export interface InstanceListOptions extends ReadOptions {
   project?: string;
 }
 
+// important: a cluster write's budget outlasts the backend's own wall clock, so the operator
+// reads the backend's answer (the real result, or a 504 saying the change may still land) rather
+// than the browser giving up first. POST, PUT and PATCH also meet the proxy route's 100 s header
+// deadline (app/api/v1/[[...path]]/route.ts answers 502 there); a DELETE may run to its 300 s.
+// Backend walls: network write 90 s, storage pool write 180 s, profile write 240 s.
+const NETWORK_WRITE_TIMEOUT_MS = 100_000;
+const POOL_WRITE_TIMEOUT_MS = 105_000;
+const POOL_DELETE_TIMEOUT_MS = 190_000;
+const PROFILE_WRITE_TIMEOUT_MS = 105_000;
+const PROFILE_DELETE_TIMEOUT_MS = 250_000;
+const NIC_ADDRESS_TIMEOUT_MS = 105_000;
+
 // Endpoints that fan out across every cluster. Cached they are fast; forced
 // fresh they are slow (/regions takes 15 to 45 s cold), and the default 45 s
 // budget would often end in a false timeout.
@@ -1687,7 +1699,7 @@ export const profileAPI = {
     return fetchAPI<ProfileWriteResponse>(withQuery("/profiles", { host, project }), {
       method: "POST",
       body: JSON.stringify(data),
-    });
+    }, PROFILE_WRITE_TIMEOUT_MS);
   },
 
   /** `etag` is what the single read answered; with it the write is refused (412) if the profile changed since. */
@@ -1696,13 +1708,13 @@ export const profileAPI = {
       method: "PUT",
       body: JSON.stringify(data),
       ...(etag ? { headers: { "If-Match": etag } } : {}),
-    });
+    }, PROFILE_WRITE_TIMEOUT_MS);
   },
 
   delete: async (name: string, host: string, project?: string) => {
     return fetchAPI(withQuery(`/profiles/${encodeURIComponent(name)}`, { host, project }), {
       method: "DELETE",
-    });
+    }, PROFILE_DELETE_TIMEOUT_MS);
   },
 };
 
@@ -1722,6 +1734,7 @@ export const instanceDeviceAPI = {
         deviceName,
       )}/address`,
       { method: "PATCH", body: JSON.stringify(body) },
+      NIC_ADDRESS_TIMEOUT_MS,
     );
   },
 };
@@ -1751,13 +1764,13 @@ export const networkAPI = {
     return fetchAPI(withQuery(`/networks/${name}`, { host, project }), {
       method: "PUT",
       body: JSON.stringify(data),
-    });
+    }, NETWORK_WRITE_TIMEOUT_MS);
   },
 
   delete: async (name: string, host: string, project?: string) => {
     return fetchAPI(withQuery(`/networks/${name}`, { host, project }), {
       method: "DELETE",
-    });
+    }, NETWORK_WRITE_TIMEOUT_MS);
   },
 };
 
@@ -1818,20 +1831,20 @@ export const storagePoolAPI = {
     return fetchAPI(`/storage/pools?host=${encodeURIComponent(host)}`, {
       method: "POST",
       body: JSON.stringify(data),
-    });
+    }, POOL_WRITE_TIMEOUT_MS);
   },
 
   update: async (name: string, host: string, data: any) => {
     return fetchAPI(`/storage/pools/${name}?host=${encodeURIComponent(host)}`, {
       method: "PUT",
       body: JSON.stringify(data),
-    });
+    }, POOL_WRITE_TIMEOUT_MS);
   },
 
   delete: async (name: string, host: string) => {
     return fetchAPI(`/storage/pools/${name}?host=${encodeURIComponent(host)}`, {
       method: "DELETE",
-    });
+    }, POOL_DELETE_TIMEOUT_MS);
   },
 };
 

@@ -247,7 +247,7 @@ def test_worker_timeout_and_saturation_are_explicit(monkeypatch, phase, error, s
         assert ("no update was submitted" if phase == 1 else "may be partially applied") in response.value.detail
 
 
-def test_timeout_does_not_release_the_lock_until_the_admitted_worker_finishes(monkeypatch):
+def test_a_write_past_its_wall_clock_keeps_the_lock_and_answers_with_its_real_outcome(monkeypatch):
     state, service = update_fixture(monkeypatch)
     state.block = entered, release = threading.Event(), threading.Event()
     actual_run = networks.run_blocking
@@ -272,13 +272,12 @@ def test_timeout_does_not_release_the_lock_until_the_admitted_worker_finishes(mo
             assert not task.done(), "Timeout released migration admission while the write was still active"
         finally:
             release.set()
-            with pytest.raises(HTTPException) as error:
-                await asyncio.wait_for(task, 2)
-        return error.value
+        return await asyncio.wait_for(task, 2)
 
-    error = asyncio.run(scenario())
-    assert error.status_code == 504
-    assert "may be partially applied" in error.detail
+    # The lock was held until the worker ended, and by then the write had landed: that is the
+    # answer, not a 504 that sends the operator to re-check a change the dashboard saw finish.
+    result = asyncio.run(scenario())
+    assert result["success"] is True
     assert state.waits and set(state.invalidations) == {"networks", "ipam"}
     assert state.events[-1] == "unlock"
     assert not state.lock

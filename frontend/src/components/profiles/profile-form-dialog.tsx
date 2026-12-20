@@ -38,6 +38,7 @@ import {
   useCreateProfile,
   useProfileForEdit,
   useProjects,
+  isWriteOutcomeUnknown,
   useUpdateProfile,
 } from "@/hooks/use-lxd";
 import { useNodePickerOptions } from "@/hooks/use-node-picker-options";
@@ -251,6 +252,12 @@ function ProfileFormBody({ existing, onBusyChange, onDone, onCancel }: ProfileFo
         // Someone saved this profile after it was read. The edits stay on screen until the
         // operator chooses Reload, so nothing is lost silently either way.
         setStale(true);
+      } else if (isWriteOutcomeUnknown(e)) {
+        // The edits stay on screen: if the save did not land, nothing is lost.
+        setError(
+          `${isEdit ? existing!.node : node} has not confirmed the save yet, so it may still be applying. ` +
+            "The profile list refreshes on its own; check it before saving again.",
+        );
       } else {
         setError(e instanceof Error ? e.message : "Failed to save the profile");
       }

@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
+import requests
+
 from app.services.lxd_service import (
     LXDConnectionError,
     LXDService,
@@ -29,7 +31,15 @@ from app.core.cache import get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, Field
 from pylxd.exceptions import LXDAPIException
 from app.services.activity_logger import get_activity_logger
-from app.core.lxd_errors import lxd_http_error
+from app.core.blocking import (
+    BlockingPoolFull,
+    BlockingTimeout,
+    drain_key,
+    run_blocking,
+    run_peer_read,
+    settle_late_write,
+)
+from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
 from app.core.lxd_path import safe_segment
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.services.lxd.cluster_topology import cluster_member_names, is_clustered
@@ -87,6 +97,62 @@ _executor = ThreadPoolExecutor(max_workers=5)
 _resources_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="pool_resources")
 # A pool write on LXD 6.9 is an operation; see NETWORK_WRITE_WAIT_SECONDS in networks.py.
 POOL_WRITE_WAIT_SECONDS = 120
+# Pool writes, on a pool of their own: a list fan-out stuck on a silent cluster never queues a
+# write behind it, and detail reads use the shared read pool (core/blocking.py run_peer_read).
+_write_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pool_write")
+POOL_WRITE_MAX_IN_FLIGHT = 8
+POOL_WRITE_MAX_IN_FLIGHT_PER_CLUSTER = 1
+# Connect, read, then one write that waits up to POOL_WRITE_WAIT_SECONDS for its operation.
+POOL_WRITE_WALL_SECONDS = 180.0
+_TRANSPORT_ERRORS = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
+
+
+async def _run_pool_read(function, *args, host: str, label: str):
+    """One bounded pool read off the event loop, on the shared read pool (core/blocking.py)."""
+    return await run_peer_read(function, *args, peer=host, label=label)
+
+
+async def _run_pool_blocking(function, *args, host: str, label: str, timeout: float = POOL_WRITE_WALL_SECONDS):
+    """One bounded pool write, one per cluster, under the caller's cluster-configuration lock.
+
+    It answers only once its worker has stopped: the caller holds the lock and the migration
+    fence decision, and a worker still talking to the daemon must not outlive them. A write past
+    its wall clock answers with its real outcome (core/blocking.py settle_late_write).
+    """
+    try:
+        return await run_blocking(
+            function,
+            *args,
+            timeout=timeout,
+            label=label,
+            executor=_write_executor,
+            max_in_flight=POOL_WRITE_MAX_IN_FLIGHT,
+            concurrency_key=host,
+            max_in_flight_per_key=POOL_WRITE_MAX_IN_FLIGHT_PER_CLUSTER,
+        )
+    except BlockingTimeout as exc:
+        return await settle_late_write(exc, _write_executor, host)
+    except asyncio.CancelledError:
+        await drain_key(_write_executor, host)
+        # The worker ran to its end before the cancellation went on: a pool may have changed.
+        _invalidate_pool_lists()
+        raise
+
+
+def _invalidate_pool_lists() -> None:
+    # Readers hold a cached list; without this a change is invisible until the TTL.
+    get_cache_manager().invalidate_resource_cache("storage_pools", "storage_pool_resources")
+
+
+def _pool_offload_write_error(exc: Exception, host: str, action: str) -> HTTPException:
+    """A pool write the offload did not finish: it may still land, so the lists are cleared."""
+    if isinstance(exc, BlockingTimeout):
+        exc.when_finished(_invalidate_pool_lists)
+        return HTTPException(
+            status_code=504,
+            detail=f"{host} did not finish {action} in time. It may still be applied; re-check the pool list before retrying",
+        )
+    return lxd_offload_error(exc, host, action)
 
 
 class StoragePoolInfo(BaseModel):
@@ -100,11 +166,40 @@ class StoragePoolInfo(BaseModel):
     node: str = Field("", description="Cluster where the pool is defined")
 
 
-def _pool_write_error(exc: Exception, pool_name: str) -> HTTPException:
-    """The daemon's refusal as its real status. Anything else is a server fault."""
+def _pool_write_error(exc: Exception, pool_name: str, host: str = "", *, submitted: bool = True) -> HTTPException:
+    """The daemon's refusal as its real status, a slow or lost cluster as 504/503, else a fault.
+
+    A transport failure after the write was sent may still land, so the lists are cleared and the
+    operator is told to look before retrying. A cluster that could not be connected to never
+    received the write.
+    """
     if isinstance(exc, LXDAPIException):
         return lxd_http_error(exc, "Storage pool", pool_name)
-    return HTTPException(status_code=500, detail=str(exc))
+    if isinstance(exc, LXDConnectionError):
+        return HTTPException(status_code=503, detail=f"Could not connect to {host}")
+    if host and isinstance(exc, _TRANSPORT_ERRORS):
+        error = lxd_transport_error(exc, host, f"changing storage pool {pool_name}")
+        if submitted:
+            _invalidate_pool_lists()
+            error.detail = f"{error.detail}. It may still be applied; re-check the pool list before retrying"
+        return error
+    return HTTPException(status_code=500, detail=f"Could not change storage pool {pool_name}")
+
+
+def _log_pool_write_failure(action: str, pool_name: str, host: str, exc: Exception) -> None:
+    log_lxd_failure(logger, f"Storage pool {action} of {pool_name} on {host}", exc)
+
+
+def _audit_pool_failure(action: str, pool_name: str, host: str, exc: BaseException) -> None:
+    activity_logger.log_activity(
+        action=action,
+        target_type="storage_pool",
+        target_id=pool_name,
+        target_host=host,
+        result="failure",
+        error_code=audit_error_code(exc),
+        error_message=str(exc),
+    )
 
 
 class StoragePoolCreateRequest(BaseModel):
@@ -362,11 +457,15 @@ async def get_storage_pool(
 ):
     """Get details for a specific storage pool."""
     verify_cluster_access(host)
-    try:
+
+    def _read():
         client = lxd_service.get_client_with_reconnect(host)
         if client is None:
             raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
-        pool = client.storage_pools.get(safe_segment(pool_name))
+        return client.storage_pools.get(safe_segment(pool_name))
+
+    try:
+        pool = await _run_pool_read(_read, host=host, label=f"storage_pool.read[{host}]")
         # important: this router is mounted with require_tenant(), and the list endpoint both
         # filters used_by and drops a pool with nothing visible left. The detail route does the
         # same, or a tenant could read another organization's instance and volume references and
@@ -390,9 +489,23 @@ async def get_storage_pool(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    # important: a slow or unreachable cluster is not a missing pool. The broad handler below
+    # answers 404, which tells the operator the pool is gone.
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Storage pool read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reading the storage pool")
+    except LXDConnectionError as e:
+        logger.warning(f"Could not connect to {host} for a storage pool read: {e}")
+        raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Storage pool read on {host} failed in transit: {e}")
+        raise lxd_transport_error(e, host, "reading the storage pool")
+    except LXDAPIException as e:
+        # 404 only when the daemon says the pool is not there; a daemon fault is not a missing pool.
+        raise lxd_http_error(e, "Storage pool", pool_name)
     except Exception as e:
-        logger.error(f"Error getting storage pool {pool_name}: {e}")
-        raise HTTPException(status_code=404, detail=f"Storage pool {pool_name} not found")
+        logger.error(f"Error getting storage pool {pool_name}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Could not read storage pool {pool_name}")
 
 
 @router.post(
@@ -414,67 +527,89 @@ async def create_storage_pool(
     # important: a storage pool belongs to no project and serves every project on the cluster,
     # so a caller held to a bound changes one only where no other party holds the cluster.
     await verify_whole_cluster_access(host, db, _rbac)
-    try:
-        async with serialize_cluster_configuration(db, host):
-            try:
-                await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
-            except MigrationFenceConflict as exc:
-                raise HTTPException(status_code=409, detail=exc.detail) from exc
-            client = lxd_service.get_client_with_reconnect(host)
-            if client is None:
-                raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
-            if is_clustered(client):
-                # important: on a cluster a pool must be defined on every member first
-                # (POST ?target=<member>, carrying only the member-specific keys) and then
-                # created cluster-wide with the rest; a single cluster-wide POST answers
-                # 'Pool not pending on any node (use --target <node> first)'. The console sends
-                # one config, so every member is defined with the same source and size, which is
-                # how MicroCloud lays out its local pool.
-                member_config = {
-                    k: v for k, v in (request.config or {}).items()
-                    if k in MEMBER_SPECIFIC_POOL_KEYS
-                }
-                cluster_config = {
-                    k: v for k, v in (request.config or {}).items()
-                    if k not in MEMBER_SPECIFIC_POOL_KEYS
-                }
-                for member in cluster_member_names(client):
-                    wait_for_lxd_operation(
-                        client,
-                        client.api.storage_pools.post(
-                            json={
-                                "name": request.name,
-                                "driver": request.driver,
-                                "config": member_config,
-                            },
-                            params={"target": member},
-                            timeout=write_timeout(POOL_WRITE_WAIT_SECONDS),
-                        ),
-                        timeout=POOL_WRITE_WAIT_SECONDS,
-                    )
-                # LXD 6.9 answers with an operation (storage_and_network_operations); reading the
-                # pool back before it settles is a 404 for a pool the daemon is still creating.
+
+    def _resolve_create_target():
+        client = lxd_service.get_client_with_reconnect(host)
+        if client is None:
+            raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
+        clustered = is_clustered(client)
+        return client, clustered, (cluster_member_names(client) if clustered else [])
+
+    def _create_blocking(client, clustered, members):
+        if clustered:
+            # important: on a cluster a pool must be defined on every member first
+            # (POST ?target=<member>, carrying only the member-specific keys) and then
+            # created cluster-wide with the rest; a single cluster-wide POST answers
+            # 'Pool not pending on any node (use --target <node> first)'. The console sends
+            # one config, so every member is defined with the same source and size, which is
+            # how MicroCloud lays out its local pool.
+            member_config = {
+                k: v for k, v in (request.config or {}).items()
+                if k in MEMBER_SPECIFIC_POOL_KEYS
+            }
+            cluster_config = {
+                k: v for k, v in (request.config or {}).items()
+                if k not in MEMBER_SPECIFIC_POOL_KEYS
+            }
+            for member in members:
                 wait_for_lxd_operation(
                     client,
                     client.api.storage_pools.post(
                         json={
                             "name": request.name,
                             "driver": request.driver,
-                            "config": cluster_config,
-                            "description": request.description,
+                            "config": member_config,
                         },
+                        params={"target": member},
                         timeout=write_timeout(POOL_WRITE_WAIT_SECONDS),
                     ),
                     timeout=POOL_WRITE_WAIT_SECONDS,
                 )
-                pool = client.storage_pools.get(safe_segment(request.name))
-            else:
-                pool = client.storage_pools.create({
-                    "name": request.name,
-                    "driver": request.driver,
-                    "config": request.config,
-                    "description": request.description
-                })
+            # LXD 6.9 answers with an operation (storage_and_network_operations); reading the
+            # pool back before it settles is a 404 for a pool the daemon is still creating.
+            wait_for_lxd_operation(
+                client,
+                client.api.storage_pools.post(
+                    json={
+                        "name": request.name,
+                        "driver": request.driver,
+                        "config": cluster_config,
+                        "description": request.description,
+                    },
+                    timeout=write_timeout(POOL_WRITE_WAIT_SECONDS),
+                ),
+                timeout=POOL_WRITE_WAIT_SECONDS,
+            )
+            return client.storage_pools.get(safe_segment(request.name))
+        return client.storage_pools.create({
+            "name": request.name,
+            "driver": request.driver,
+            "config": request.config,
+            "description": request.description
+        })
+
+    submitted = False
+    try:
+        async with serialize_cluster_configuration(db, host):
+            try:
+                await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
+            except MigrationFenceConflict as exc:
+                raise HTTPException(status_code=409, detail=exc.detail) from exc
+            client, clustered, members = await _run_pool_blocking(
+                _resolve_create_target, host=host, label=f"storage_pool.create.scope[{host}]",
+            )
+            submitted = True
+            # One operation wait per member define plus the cluster-wide create, so the 504
+            # comes only where those waits would have failed anyway.
+            pool = await _run_pool_blocking(
+                _create_blocking,
+                client,
+                clustered,
+                members,
+                host=host,
+                label=f"storage_pool.create[{host}]",
+                timeout=POOL_WRITE_WAIT_SECONDS * (len(members) + 1) + 30,
+            )
         
         activity_logger.log_activity(
             action="storage.pool.create",
@@ -505,17 +640,16 @@ async def create_storage_pool(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        _log_pool_write_failure("create", request.name, host, e)
+        _audit_pool_failure("storage.pool.create", request.name, host, e)
+        if not submitted:
+            raise lxd_offload_error(e, host, "preparing the storage pool create")
+        raise _pool_offload_write_error(e, host, "creating the storage pool")
     except Exception as e:
-        logger.error(f"Error creating storage pool: {e}")
-        activity_logger.log_activity(
-            action="storage.pool.create",
-            target_type="storage_pool",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_message=str(e)
-        )
-        raise _pool_write_error(e, request.name)
+        _log_pool_write_failure("create", request.name, host, e)
+        _audit_pool_failure("storage.pool.create", request.name, host, e)
+        raise _pool_write_error(e, request.name, host, submitted=submitted)
 
 
 @router.put(
@@ -539,26 +673,36 @@ async def update_storage_pool(
     # important: a storage pool belongs to no project and serves every project on the cluster,
     # so a caller held to a bound changes one only where no other party holds the cluster.
     await verify_whole_cluster_access(host, db, _rbac)
+
+    def _update_blocking() -> None:
+        client = lxd_service.get_client_with_reconnect(host)
+        if client is None:
+            raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
+        pool = client.storage_pools.get(safe_segment(pool_name))
+
+        if config is not None:
+            pool.config = config
+        if description is not None and hasattr(pool, 'description'):
+            pool.description = description
+
+        pool.save(wait=True)
+
     try:
         async with serialize_cluster_configuration(db, host):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
             except MigrationFenceConflict as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from exc
-            client = lxd_service.get_client_with_reconnect(host)
-            if client is None:
-                raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
-            pool = client.storage_pools.get(safe_segment(pool_name))
+            await _run_pool_blocking(_update_blocking, host=host, label=f"storage_pool.update[{host}]")
 
-            if config is not None:
-                pool.config = config
-            if description is not None and hasattr(pool, 'description'):
-                pool.description = description
-
-            pool.save(wait=True)
-        
-        # Readers hold a cached list; without this the change is invisible until the TTL.
-        get_cache_manager().invalidate_resource_cache("storage_pools", "storage_pool_resources")
+        _invalidate_pool_lists()
+        activity_logger.log_activity(
+            action="storage.pool.update",
+            target_type="storage_pool",
+            target_id=pool_name,
+            target_host=host,
+            result="success",
+        )
         return {
             "success": True,
             "message": f"Storage pool {pool_name} updated successfully"
@@ -568,9 +712,14 @@ async def update_storage_pool(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        _log_pool_write_failure("update", pool_name, host, e)
+        _audit_pool_failure("storage.pool.update", pool_name, host, e)
+        raise _pool_offload_write_error(e, host, "updating the storage pool")
     except Exception as e:
-        logger.error(f"Error updating storage pool {pool_name}: {e}")
-        raise _pool_write_error(e, pool_name)
+        _log_pool_write_failure("update", pool_name, host, e)
+        _audit_pool_failure("storage.pool.update", pool_name, host, e)
+        raise _pool_write_error(e, pool_name, host)
 
 
 @router.delete(
@@ -592,18 +741,21 @@ async def delete_storage_pool(
     # important: a storage pool belongs to no project and serves every project on the cluster,
     # so a caller held to a bound changes one only where no other party holds the cluster.
     await verify_whole_cluster_access(host, db, _rbac)
+
+    def _delete_blocking() -> None:
+        client = lxd_service.get_client_with_reconnect(host)
+        if client is None:
+            raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
+        client.storage_pools.get(safe_segment(pool_name)).delete(wait=True)
+
     try:
         async with serialize_cluster_configuration(db, host):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
             except MigrationFenceConflict as exc:
                 raise HTTPException(status_code=409, detail=exc.detail) from exc
-            client = lxd_service.get_client_with_reconnect(host)
-            if client is None:
-                raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
-            pool = client.storage_pools.get(safe_segment(pool_name))
-            pool.delete(wait=True)
-        
+            await _run_pool_blocking(_delete_blocking, host=host, label=f"storage_pool.delete[{host}]")
+
         activity_logger.log_activity(
             action="storage.pool.delete",
             target_type="storage_pool",
@@ -623,17 +775,14 @@ async def delete_storage_pool(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        _log_pool_write_failure("delete", pool_name, host, e)
+        _audit_pool_failure("storage.pool.delete", pool_name, host, e)
+        raise _pool_offload_write_error(e, host, "deleting the storage pool")
     except Exception as e:
-        logger.error(f"Error deleting storage pool {pool_name}: {e}")
-        activity_logger.log_activity(
-            action="storage.pool.delete",
-            target_type="storage_pool",
-            target_id=pool_name,
-            target_host=host,
-            result="failure",
-            error_message=str(e)
-        )
-        raise _pool_write_error(e, pool_name)
+        _log_pool_write_failure("delete", pool_name, host, e)
+        _audit_pool_failure("storage.pool.delete", pool_name, host, e)
+        raise _pool_write_error(e, pool_name, host)
 
 
 # Its own function name: sharing get_all_storage_pool_resources with the /resources-all handler
@@ -694,15 +843,19 @@ async def get_storage_pool_resources(
 ):
     """Get storage pool resources."""
     verify_cluster_access(host)
-    try:
+
+    def _read():
         client = lxd_service.get_client_with_reconnect(host)
         if client is None:
             raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
         pool = client.storage_pools.get(safe_segment(pool_name))
+        # The gate runs before the resources read: a refused caller costs the daemon nothing more.
         if not tenant_acl_can_view_lxd_used_by(get_tenant_acl(), host, pool.used_by or []):
             raise HTTPException(status_code=403, detail="Access denied to this storage pool")
-        resources = pool.resources.get()
-        
+        return pool.resources.get()
+
+    try:
+        resources = await _run_pool_read(_read, host=host, label=f"storage_pool.resources[{host}]")
         return {
             "name": pool_name,
             "resources": _serialize_pool_resources(resources)
@@ -712,6 +865,17 @@ async def get_storage_pool_resources(
         # broad handler below would turn a 503 (unreachable cluster) or a 403 (tenant ACL
         # denial) into a 500 or 404.
         raise
+    except (BlockingTimeout, BlockingPoolFull) as e:
+        logger.warning(f"Storage pool resources read on {host} did not finish: {e}")
+        raise lxd_offload_error(e, host, "reading the storage pool resources")
+    except LXDConnectionError as e:
+        logger.warning(f"Could not connect to {host} for a storage pool resources read: {e}")
+        raise HTTPException(status_code=503, detail=f"Could not connect to {host}")
+    except _TRANSPORT_ERRORS as e:
+        logger.warning(f"Storage pool resources read on {host} failed in transit: {e}")
+        raise lxd_transport_error(e, host, "reading the storage pool resources")
+    except LXDAPIException as e:
+        raise lxd_http_error(e, "Storage pool", pool_name)
     except Exception as e:
-        logger.error(f"Error getting storage pool resources {pool_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error getting storage pool resources {pool_name}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Could not read the resources of storage pool {pool_name}")

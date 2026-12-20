@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from app.core import org_scope
 from app.core.auth import AuthenticatedUser
+from app.core import blocking
 from app.core.blocking import BlockingTimeout
 from app.core.rbac import Role
 from app.models.schemas import ProjectCreateRequest, ProjectUpdateRequest
@@ -659,8 +660,9 @@ async def test_profile_timeout_keeps_share_lock_until_worker_exits(monkeypatch) 
         profiles_module, "serialize_cluster_configuration", configuration_lock
     )
     monkeypatch.setattr(profiles_module, "run_blocking", timed_out_worker)
+    # drain_key reads the count from core/blocking.py, so the stand-in goes there.
     monkeypatch.setattr(
-        profiles_module,
+        blocking,
         "in_flight_for_key",
         lambda executor, host: 0 if worker_released.is_set() else 1,
     )

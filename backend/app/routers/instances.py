@@ -42,7 +42,9 @@ from app.core.single_flight import single_flight
 from app.core import swr
 from app.core.swr import Built
 from app.core.registry_guard import require_known_registry
-from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_to_completion
+from app.services.lxd.availability import require_client
+from app.services.lxd.lazy_client import client_for
 from app.core.database import get_db
 from app.core.error_sanitizer import sanitize_error
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
@@ -64,7 +66,7 @@ from app.core.org_scope import (
 from app.core.config import get_settings
 from app.services.orcahub_webhook import schedule_orcahub_event
 from app.core.cache import clear_instance_lists_after_failure, get_cache_manager
-from app.core.lxd_errors import lxd_http_error
+from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_http_error
 from app.services import instance_grants
 from app.services.activity_logger import get_activity_logger
 from app.services.instance_operation_audit import drain_instance_operation_audits
@@ -1507,12 +1509,11 @@ async def set_instance_nic_address(
             project=project,
             instance_name=instance_name,
         ):
-            client = lxd_service.get_client_with_reconnect(request.host)
-            if client is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Could not connect to cluster '{request.host}'",
-                )
+            # The bounded connect pool, off the loop: a cold worker reads Vault and opens TLS here.
+            client = require_client(
+                await client_for(lxd_service, request.host, label="instance.nic.address"),
+                request.host,
+            )
             current, _inherited = await asyncio.to_thread(
                 _read_instance_device, client, instance_name, project, device_name
             )
@@ -1526,7 +1527,9 @@ async def set_instance_nic_address(
                 nic_network_of(current),
                 request.ipv4_address or "",
             )
-            written = await asyncio.to_thread(
+            # important: run to completion. A cancelled request must not leave the migration
+            # guard while this PATCH is still running on the daemon.
+            written = await run_to_completion(
                 set_nic_address_sync,
                 client,
                 instance_name,
@@ -1546,7 +1549,7 @@ async def set_instance_nic_address(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (LXDAPIException, ClientConnectionFailed) as exc:
-        logger.error(f"LXD refused the device write on {instance_name}: {exc}")
+        log_lxd_failure(logger, f"NIC address write on {instance_name}", exc)
         activity_logger.log_activity(
             action="instance.nic.address",
             target_type="instance",
@@ -1554,8 +1557,17 @@ async def set_instance_nic_address(
             target_host=request.host,
             target_project=project,
             result="failure",
+            error_code=audit_error_code(exc),
             error_message=str(exc),
         )
+        # A refusal can come after the daemon stored the device (ex; it saved the address, then
+        # failed writing the instance's backup file), so the console re-reads either way.
+        get_cache_manager().invalidate_instance_cache()
+        if isinstance(exc, ClientConnectionFailed):
+            raise HTTPException(
+                status_code=503,
+                detail=f"Lost the connection to {request.host}; refresh the instance before retrying.",
+            ) from None
         raise HTTPException(
             status_code=400, detail=f"The cluster refused the change: {exc}"
         ) from None

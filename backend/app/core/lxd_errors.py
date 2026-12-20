@@ -102,6 +102,27 @@ def lxd_transport_error(exc: BaseException, host: str, action: str) -> HTTPExcep
     return HTTPException(status_code=503, detail=f"Could not reach {host} while {action}")
 
 
+def lxd_offload_error(exc: BaseException, host: str, action: str) -> HTTPException:
+    """The answer for a daemon call that a bounded offload (core/blocking.py) did not finish.
+
+    BlockingTimeout: the call ran past the caller's wall clock, so the host is up but slow, the
+    same 504 as a read timeout. BlockingPoolFull: the call was shed before it started, a 503 the
+    caller may retry. A write route adds its own "may still be applied" wording on top.
+    """
+    from app.core.blocking import BlockingPoolFull, BlockingTimeout
+
+    if isinstance(exc, BlockingTimeout):
+        return HTTPException(status_code=504, detail=f"{host} did not finish {action} in time")
+    if isinstance(exc, BlockingPoolFull):
+        # The bound that shed it may be this cluster's or the whole pool's, so name neither.
+        return HTTPException(
+            status_code=503,
+            detail=f"The dashboard is busy with other cluster operations; retry {action} on {host} shortly",
+        )
+    logger.error("unexpected offload failure for %s on %s: %r", action, host, exc)
+    return HTTPException(status_code=500, detail=f"Could not finish {action}")
+
+
 _TRANSPORT_FAILURES = (
     requests_exc.ConnectionError,
     requests_exc.Timeout,
@@ -109,6 +130,41 @@ _TRANSPORT_FAILURES = (
     urllib3_exc.NewConnectionError,
     urllib3_exc.ReadTimeoutError,
 )
+
+def audit_error_code(exc: BaseException) -> str:
+    """One activity-log error code per kind of daemon failure, so an alert can match on it.
+
+    LXD_TIMEOUT: the cluster was slow (a wall clock or a socket read ran out). BUSY: the call was
+    shed before it started. UNREACHABLE: no usable connection. Anything else keeps its type name.
+    """
+    from app.core.blocking import BlockingPoolFull, BlockingTimeout
+
+    if isinstance(exc, BlockingPoolFull):
+        return "BUSY"
+    if isinstance(exc, BlockingTimeout) or read_timed_out(exc):
+        return "LXD_TIMEOUT"
+    if isinstance(exc, _TRANSPORT_FAILURES) or type(exc).__name__ in (
+        "LXDConnectionError",
+        "ClientConnectionFailed",
+    ):
+        return "UNREACHABLE"
+    return type(exc).__name__
+
+
+
+def log_lxd_failure(log: logging.Logger, what: str, exc: BaseException) -> None:
+    """Log a failed cluster call at the level its cause deserves.
+
+    A slow, busy or unreachable cluster and a daemon refusal are operational: WARNING, because
+    the caller already gets a 4xx, 503 or 504 that says so. Anything else is a fault in this
+    service: ERROR with the traceback.
+    """
+    if audit_error_code(exc) in ("LXD_TIMEOUT", "BUSY", "UNREACHABLE"):
+        log.warning(f"{what} did not finish: {exc}")
+    elif isinstance(exc, LXDAPIException):
+        log.warning(f"{what} was refused by the cluster: {exc}")
+    else:
+        log.error(f"{what} failed: {exc}", exc_info=True)
 
 
 def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:

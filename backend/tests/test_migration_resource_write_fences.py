@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.core import blocking
 from app.core.blocking import BlockingTimeout
 from app.routers import lxd_server, network_acls, networks, profiles, projects
 from app.routers import storage_pools, storage_volumes
@@ -103,7 +104,8 @@ async def test_network_timeout_drains_the_admitted_worker_before_releasing_admis
         return next(worker_states)
 
     monkeypatch.setattr(networks, "run_blocking", timed_out)
-    monkeypatch.setattr(networks, "in_flight_for_key", in_flight)
+    # drain_key reads the count from core/blocking.py, so the stand-in goes there.
+    monkeypatch.setattr(blocking, "in_flight_for_key", in_flight)
 
     with pytest.raises(BlockingTimeout):
         await networks._run_network_blocking(

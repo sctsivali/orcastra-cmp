@@ -127,7 +127,7 @@ def test_worker_timeout_and_saturation_are_reported(monkeypatch, error, status):
     async def unavailable(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(networks, "_run_network_blocking", unavailable)
+    monkeypatch.setattr(networks, "_run_network_read", unavailable)
     response = client.get("/networks/creation/capabilities?host=qa-own")
     assert response.status_code == status, response.text
     assert calls == []

@@ -27,6 +27,7 @@ import { useByteFormat } from "@/hooks/use-byte-format";
 import {
   useNetwork,
   useNetworkState,
+  isWriteOutcomeUnknown,
   useDeleteNetwork,
 } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
@@ -106,6 +107,8 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
           <AlertTriangle className="h-4 w-4" aria-hidden />
           <AlertDescription>
             Failed to load network &quot;{name}&quot; on {host}.
+            {/* The reason tells a slow or unreachable cluster (504, 503) from a network that is gone. */}
+            {error instanceof Error && error.message ? ` ${error.message}` : null}
           </AlertDescription>
         </Alert>
       </div>
@@ -147,6 +150,14 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
       toast({ title: "Network deleted", description: `"${name}" was deleted.` });
       navigate("/inventory/networks");
     } catch (e) {
+      if (isWriteOutcomeUnknown(e)) {
+        toast({
+          title: "Still deleting network",
+          description: `"${name}" is taking longer than usual on ${host}. It leaves the list when the delete finishes.`,
+        });
+        navigate("/inventory/networks");
+        return;
+      }
       toast({
         title: "Could not delete network",
         description: e instanceof Error ? e.message : String(e),

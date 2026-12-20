@@ -35,7 +35,7 @@ import {
 import { EMPTY_VALUE, TableEmptyRow, TableEmptyValue } from "@/components/ui/table-text";
 import { Layers, Plus } from "lucide-react";
 import { ProfileInfo } from "@/types/api";
-import { useDeleteProfile, useProfiles } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useDeleteProfile, useProfiles } from "@/hooks/use-lxd";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
@@ -157,6 +157,16 @@ function ProfilesContent() {
       setDeleteTarget(null);
       refreshNow();
     } catch (e) {
+      if (isWriteOutcomeUnknown(e)) {
+        // Not a refusal: the cluster may still finish it, and the list re-reads until it can no
+        // longer be running. A retry now would only race the first delete.
+        toast({
+          title: "Still deleting profile",
+          description: `"${deleteTarget.name}" is taking longer than usual on ${deleteTarget.node}. It leaves the list when the delete finishes.`,
+        });
+        setDeleteTarget(null);
+        return;
+      }
       // The dialog stays open with the reason (a 409 names the instances still using it).
       setDeleteError(e instanceof Error ? e.message : "Failed to delete the profile");
     } finally {

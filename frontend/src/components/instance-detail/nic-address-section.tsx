@@ -15,7 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { DetailSection } from "@/components/detail/detail-field";
 import { EMPTY_VALUE } from "@/components/ui/table-text";
-import { useSetNicAddress } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useSetNicAddress } from "@/hooks/use-lxd";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
 import { useToast } from "@/hooks/use-toast";
@@ -82,6 +82,14 @@ export function NicAddressSection({ instance }: { instance: VMInfo }) {
       });
       setEditing(null);
     } catch (e) {
+      if (isWriteOutcomeUnknown(e)) {
+        toast({
+          title: "Still changing address",
+          description: `${instance.host} has not confirmed the change to ${nic.device} yet. The instance updates when it does.`,
+        });
+        setEditing(null);
+        return;
+      }
       toast({
         title: "Could not change address",
         description:
