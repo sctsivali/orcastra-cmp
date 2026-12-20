@@ -1235,6 +1235,15 @@ class InstanceManager:
                     # recording it here would mark a healthy node offline for the breaker TTL.
                     raise
                 except Exception as e:
+                    from app.core import vault_token
+
+                    if vault_token.store_failed(e, vault_only=True):
+                        # important: Vault could not serve the credentials (sealed, down, refusing
+                        # the token) and the cluster was never contacted, as in ensure_connection.
+                        # Recorded as the cluster's failure it would hold a healthy cluster down on
+                        # this worker after Vault recovers; the Vault notice reports the outage.
+                        logger.warning(f"Reconnect to {node_name} waits for Vault: {e}")
+                        return [], False, False
                     logger.warning(f"Reconnect failed for {node_name}: {e}")
                     # Preserve a more specific diagnosis. connect_with_vault_cert records
                     # KIND_UNAUTHORIZED for a host that answered and refused the certificate,

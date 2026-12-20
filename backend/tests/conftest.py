@@ -326,3 +326,14 @@ def _rotated_certificate_reads_stay_hermetic(monkeypatch):
     monkeypatch.setattr(
         CertificateRotationMixin, "_read_active_certificate", lambda self, cluster_id: None
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_vault_read_pause():
+    """ensure_connection pauses Vault reads for a few seconds after Vault failed; a test that
+    simulates an outage must not make the next test's reconnect skip Vault."""
+    from app.services.lxd import lxd_service
+
+    lxd_service._vault_wait_until = 0.0
+    yield
+    lxd_service._vault_wait_until = 0.0

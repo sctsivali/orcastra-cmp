@@ -4,8 +4,8 @@
 started while Vault was sealed never stored them, so a pool-only read answered "not connected" for
 a healthy cluster until something else happened to reconnect it: an Off-Site restore through
 /integrations/image-uploads failed its import, and the raw and operation proxies (and MCP through
-them) answered 503. The image export was fixed the same way on 2026-12-19. These paths now go
-through `connect_or_get_client`, which reads Vault behind the breaker and the org scope.
+them) answered 503. These paths go through `connect_or_get_client`, as the image export does,
+which reads Vault behind the breaker.
 """
 
 from __future__ import annotations
@@ -195,3 +195,42 @@ def test_no_api_key_path_reads_the_pool_without_reconnecting() -> None:
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in EXTERNAL_PROXIES:
             found += [f"routers/integrations.py:{line} ({fn.name})" for line in _pool_reads(fn)]
     assert found == [], "use connect_or_get_client (services/lxd/lazy_client.py)"
+
+
+# ── the grant is checked before any connect ──────────────────────────────────────────────────
+
+
+async def test_a_key_without_the_cluster_never_dials_it() -> None:
+    """A reconnect reads Vault and dials the host; a key whose grant does not name the cluster must
+    be refused before either happens, not after."""
+    from app.routers.integrations import RawProxyRequest, raw_proxy
+    from tests._raw_proxy_fakes import key
+
+    service = FakeService()
+    other_cluster = {**key(["*"]), "cluster_permissions": [
+        {"cluster_id": "someone-elses", "permissions": ["read", "write", "admin"], "projects": ["*"]},
+    ]}
+    with pytest.raises(HTTPException) as refused:
+        await raw_proxy(
+            request=RawProxyRequest(cluster_id=CLUSTER, method="GET", path="/1.0/instances"),
+            api_key=other_cluster, lxd_service=service, _=None,
+        )
+    assert refused.value.status_code in (403, 404)
+    assert service.dials == []
+
+
+async def test_a_key_without_the_cluster_never_dials_it_through_the_operation_proxy() -> None:
+    from app.routers.integrations import ProxyRequest, proxy_operation
+    from tests._raw_proxy_fakes import key
+
+    service = FakeService()
+    other_cluster = {**key(["*"]), "cluster_permissions": [
+        {"cluster_id": "someone-elses", "permissions": ["read", "write", "admin"], "projects": ["*"]},
+    ]}
+    with pytest.raises(HTTPException) as refused:
+        await proxy_operation(
+            request=ProxyRequest(cluster_id=CLUSTER, operation="list_instances", params={}),
+            api_key=other_cluster, lxd_service=service, _=None,
+        )
+    assert refused.value.status_code in (403, 404)
+    assert service.dials == []

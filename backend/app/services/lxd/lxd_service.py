@@ -50,6 +50,19 @@ _INSTANCE_METRICS_MAX_IN_FLIGHT_PER_CLUSTER = 3
 # checks, instance and project fan-outs and warning sweeps all skip the same dead cluster.
 
 
+# After Vault could not serve a cluster's credentials, a cold worker asks again only after this pause.
+# Without it, during a Vault outage every request for a cluster this worker never pooled would spend
+# a Vault round trip with its retries on the shared proxy pool. Short, so a cluster connects within
+# seconds of an unseal.
+VAULT_RETRY_SECONDS = 5.0
+_vault_wait_until = 0.0
+
+
+def _pause_vault_reads() -> None:
+    global _vault_wait_until
+    _vault_wait_until = time.monotonic() + VAULT_RETRY_SECONDS
+
+
 class LXDService:
     """LXD operations across every registered cluster: instances, projects, images, resources."""
     
@@ -112,6 +125,8 @@ class LXDService:
         # connect timeout again.
         if not force and health.is_tripped(cluster_id):
             return False
+        if time.monotonic() < _vault_wait_until:
+            return False
 
         try:
             # The /metadata read, not get_cluster_info: that helper also reads <cluster>/secrets
@@ -168,6 +183,7 @@ class LXDService:
                 # refusing the dashboard's token) and the cluster was never contacted. Recorded
                 # as a cluster failure it would trip every cluster at once, and the breaker would
                 # hold them down after Vault recovers. The Vault notice reports the outage.
+                _pause_vault_reads()
                 logger.warning(f"Cluster {cluster_id} credentials could not be read from Vault: {e}")
                 return False
             # WARNING rather than ERROR: an offline cluster is expected, and the breaker
