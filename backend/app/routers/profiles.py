@@ -683,7 +683,7 @@ async def create_profile(
     except (BlockingTimeout, BlockingPoolFull) as exc:
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
-        logger.error(f"Error creating profile: {e}")
+        _log_write_failure(f"Profile create of {request.name} on {host}", e)
         activity_logger.log_activity(
             action="profile.create",
             target_type="profile",
@@ -835,7 +835,7 @@ async def update_profile(
     except (BlockingTimeout, BlockingPoolFull) as exc:
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
-        logger.error(f"Error updating profile {profile_name}: {e}")
+        _log_write_failure(f"Profile update of {profile_name} on {host}", e)
         activity_logger.log_activity(
             action="profile.update",
             target_type="profile",
@@ -964,7 +964,7 @@ async def delete_profile(
             exc.when_finished(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
-        log_lxd_failure(logger, f"Profile delete of {profile_name} on {host}", e)
+        _log_write_failure(f"Profile delete of {profile_name} on {host}", e)
         activity_logger.log_activity(
             action="profile.delete",
             target_type="profile",
@@ -975,6 +975,18 @@ async def delete_profile(
             error_message=str(e)
         )
         raise _write_failure(e, profile_name, host)
+
+
+def _log_write_failure(what: str, exc: Exception) -> None:
+    """Log a failed profile write at the level _write_failure's answer deserves.
+
+    A stale precondition and the in-use guard are refusals the caller gets as 412 and 409, so
+    they are WARNING like a daemon refusal; log_lxd_failure decides the rest.
+    """
+    if isinstance(exc, (PreconditionFailed, ProfileInUse)):
+        logger.warning(f"{what} was refused: {exc}")
+    else:
+        log_lxd_failure(logger, what, exc)
 
 
 def _write_failure(exc: Exception, profile_name: str, host: str) -> HTTPException:
