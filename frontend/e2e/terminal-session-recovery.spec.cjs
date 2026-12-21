@@ -107,10 +107,21 @@ for (const [code, reason, message] of [
 }
 
 test("a session that drops after ready reconnects at most five times", async ({ page, context }) => {
+  // It walks about 150 s of page time, every timer of the page included; on a loaded runner that
+  // alone took 30 s of the default 45.
+  test.setTimeout(90_000);
   await page.clock.install();
+  // install() alone lets time flow, so on a loaded machine the 1 s and 2 s reconnects ran before the
+  // count was read. The first session is held open until the clock is paused; from then on only
+  // runFor moves time.
+  let releaseFirst;
+  const firstHeld = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
   const { sockets } = await openTerminal(page, context, {
-    onSocket: (socket) =>
-      socket.onMessage(() => {
+    onSocket: (socket, n) =>
+      socket.onMessage(async () => {
+        if (n === 1) await firstHeld;
         socket.send(JSON.stringify({ type: "ready" }));
         socket.close({ code: 1011, reason: "Lost the connection to the shell" });
       }),
@@ -118,7 +129,23 @@ test("a session that drops after ready reconnects at most five times", async ({ 
   await page.goto(TERMINAL_PATH, { waitUntil: "domcontentloaded" });
 
   await expect.poll(() => sockets.length, { timeout: 15_000 }).toBe(1);
+  // No reconnect is pending while the first session is held, so a short jump fires nothing of it.
+  // The page's time keeps flowing until the pause lands; a target it has passed is read again.
+  await expect
+    .poll(async () => {
+      const now = await page.evaluate(() => Date.now());
+      return page.clock.pauseAt(now + 1_000).then(
+        () => true,
+        (error) => {
+          if (!String(error).includes("to the past")) throw error;
+          return false;
+        },
+      );
+    }, { timeout: 15_000 })
+    .toBe(true);
+  releaseFirst();
   await expect(page.getByText(/Connection lost\. Reconnecting in 1s \(attempt 1 of 5\)\./).first()).toBeVisible();
+  expect(sockets, "no reconnect before the clock moves").toHaveLength(1);
   // The waits add up to 31 s give or take 20 %; walk the clock until the page gives up.
   await expect
     .poll(async () => {
