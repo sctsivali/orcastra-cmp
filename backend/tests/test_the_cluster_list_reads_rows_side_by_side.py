@@ -111,10 +111,18 @@ def test_rows_are_built_side_by_side_off_the_event_loop(client, monkeypatch) -> 
     loop_thread = threading.get_ident()
     threads: List[int] = []
     monkeypatch.setattr(_CertManager, "ids", [f"qa-row-{n}" for n in range(6)])
+    # A barrier, not a stopwatch: six rows meet only if all six run at once. One after another,
+    # the first waits alone and the barrier breaks. A duration bound also fails when a busy
+    # runner is slow, although the rows ran side by side.
+    together = threading.Barrier(6, timeout=10)
+    broken: List[str] = []
 
     def slow_row(cluster_id: str, cert_manager: Any, *, force: bool = False) -> ClusterInfo:
         threads.append(threading.get_ident())
-        time.sleep(0.4)
+        try:
+            together.wait()
+        except threading.BrokenBarrierError:
+            broken.append(cluster_id)
         return ClusterInfo(
             cluster_id=cluster_id,
             display_name=cluster_id,
@@ -125,13 +133,10 @@ def test_rows_are_built_side_by_side_off_the_event_loop(client, monkeypatch) -> 
 
     monkeypatch.setattr(module, "_cluster_info_blocking", slow_row)
 
-    started = time.monotonic()
     rows = _rows(client)
-    elapsed = time.monotonic() - started
 
     assert len(rows) == 6
-    # One after another this is 2.4s. Side by side it is one row plus scheduling.
-    assert elapsed < 1.5, elapsed
+    assert broken == [], f"rows ran one after another: {broken}"
     assert loop_thread not in threads
 
 
@@ -194,21 +199,28 @@ def test_a_row_that_outlives_its_budget_does_not_hold_the_list(client, monkeypat
     from app.routers import cluster_registration as module
 
     real_row = module._cluster_info_blocking
+    # The hung row is held until the list has answered, so "the list did not wait for it" is
+    # checked as an order of events, which a busy runner cannot stretch.
+    release = threading.Event()
+    finished = threading.Event()
 
     def hung_row(cluster_id: str, cert_manager: Any, *, force: bool = False) -> Any:
         if cluster_id == DEAD:
-            # The thread outlives the test, so it must not reach the real service afterwards.
-            time.sleep(1.0)
+            # The thread outlives the request, so it must not reach the real service afterwards.
+            release.wait(10)
+            finished.set()
             return None
         return real_row(cluster_id, cert_manager, force=force)
 
     monkeypatch.setattr(module, "_cluster_info_blocking", hung_row)
     monkeypatch.setattr(module, "_CLUSTER_ROW_TIMEOUT_SECONDS", 0.2)
 
-    started = time.monotonic()
-    rows = _rows(client)
+    try:
+        rows = _rows(client)
+        assert not finished.is_set(), "the list waited for the hung row"
+    finally:
+        release.set()
 
-    assert time.monotonic() - started < 0.9
     assert rows[DEAD]["status"] == ClusterStatus.ERROR.value
     assert "did not finish in time" in rows[DEAD]["error_message"]
     assert rows[LIVE]["status"] == ClusterStatus.ONLINE.value
