@@ -57,7 +57,8 @@ from app.services.lxd.proxy import (
 from app.services.activity_logger import get_activity_logger
 from app.services.integration_cluster_state import server_type_name, stamp_cluster_rows
 from app.services.lxd.availability import require_client, unreachable_detail
-from app.services.lxd.fanout import down_text, is_read_timeout, known_down, run_in_slot
+from app.services.lxd.exceptions import LXDConnectionError, LXDLocalStorageError, LXDTransportPinError
+from app.services.lxd.fanout import down_text, is_read_timeout, known_down, run_in_slot, transport_reason
 from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.lxd.failover_config import project_failover_config
 from app.services.lxd.limited_write_reach import (
@@ -5207,6 +5208,18 @@ async def raw_proxy(
             except HTTPException as refusal:
                 _audit_raw_refusal(api_key, request, method, project, refusal, "project_not_isolated")
                 raise
+            except (BlockingTimeout, BlockingPoolFull, requests.exceptions.RequestException) as unknown:
+                # As the image-store read below: the transport text names the cluster's endpoint,
+                # so only the class is recorded, and nothing is sent without the answer.
+                _audit_raw_refusal(
+                    api_key, request, method, project,
+                    RuntimeError(f"The project isolation read failed ({type(unknown).__name__})"),
+                    "project_isolation_unknown",
+                )
+                return RawProxyResponse(
+                    status_code=502, data=None,
+                    error="The cluster did not say whether the project keeps its own resources, so nothing was sent",
+                )
 
         landing = None if exempt_from_view_only else _raw_proxy_landing(request, project, client, endpoint)
         if landing is not None:
@@ -5265,6 +5278,15 @@ async def raw_proxy(
             target=request.path,
             external_user_email=request.external_user_email,
         )
+
+        # important: the integrator passes `error` on as its reason, so every failure below names
+        # the cluster by id; the exception text names its address and port and stays in this log.
+        # A write without a whole answer may still have reached the daemon: the answer says so and
+        # the lists are cleared, as on every other write path.
+        is_write = method not in ("GET", "HEAD", "OPTIONS")
+        unsure = "; the change may still have been applied" if is_write else ""
+        sent = False  # the daemon answered with a status: a write it accepted has landed
+        audited = False
 
         # important: this reaches into client.api.session, which bypasses pylxd's _APINode and
         # therefore the timeout _APINode would have injected. The socket timeout is passed
@@ -5372,6 +5394,7 @@ async def raw_proxy(
                 max_in_flight=PROXY_MAX_IN_FLIGHT,
             )
             health.clear(request.cluster_id)
+            sent = True
 
             status_code = response.status_code
             try:
@@ -5406,6 +5429,7 @@ async def raw_proxy(
                 "success" if status_code < 400 else "failure",
                 lxd_status=status_code,
             )
+            audited = True
 
             # A raw call can be anything, so on a mutating verb the safe assumption is that
             # something a cached list describes has changed. The path is opaque here, which is
@@ -5451,8 +5475,8 @@ async def raw_proxy(
             # would turn one heavy list (a recursive network read on a host with a hundred
             # interfaces) into 60 s of 503 for every caller of the cluster, provisioning included.
             # A write still trips it: its outcome is unknown, so callers should back off.
-            if method not in ("GET", "HEAD", "OPTIONS"):
-                health.record_failure(request.cluster_id, str(timeout_error))
+            if is_write:
+                health.record_failure(request.cluster_id, "write timed out")
                 # The write may still land on its worker thread; clear the lists when it ends.
                 timeout_error.when_finished(get_cache_manager().invalidate_after_external_write)
             _audit_raw_proxy(api_key, request, method, project, "failure", error="timeout")
@@ -5463,7 +5487,7 @@ async def raw_proxy(
             return RawProxyResponse(
                 status_code=504,
                 data=None,
-                error=str(timeout_error),
+                error=f"{request.cluster_id} did not answer in time{unsure}",
             )
         except BlockingPoolFull as pool_error:
             _audit_raw_proxy(api_key, request, method, project, "failure", error="overloaded")
@@ -5493,26 +5517,82 @@ async def raw_proxy(
             # ReadTimeoutError)) and a stalled body as ConnectionError(ReadTimeoutError).
             if is_read_timeout(api_error):
                 _audit_raw_proxy(api_key, request, method, project, "failure", error="timeout")
-                logger.warning(f"Raw proxy read timeout: {method} {request.path} on {request.cluster_id}/{project}")
-                return RawProxyResponse(status_code=504, data=None, error=str(api_error))
+                logger.warning(
+                    f"Raw proxy read timeout: {method} {request.path} on {request.cluster_id}/{project}: {api_error}"
+                )
+                if is_write:
+                    get_cache_manager().invalidate_after_external_write()
+                return RawProxyResponse(
+                    status_code=504, data=None, error=f"{request.cluster_id} did not answer in time{unsure}",
+                )
             if isinstance(api_error, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
-                health.record_failure(request.cluster_id, str(api_error))
-            logger.error(f"LXD API error: {api_error}")
+                # A cluster that refused or dropped the connection is unavailable, not a fault in
+                # this service: 503, as the connect check above and the shared mapping answer. The
+                # breaker keeps a fixed phrase: its reason reaches every caller of this cluster.
+                health.record_failure(request.cluster_id, transport_reason(api_error) or "connection error")
+                _audit_raw_proxy(api_key, request, method, project, "failure", error="unreachable")
+                logger.warning(
+                    f"Raw proxy could not reach {request.cluster_id}: {method} {request.path} "
+                    f"in {project}: {api_error}"
+                )
+                if is_write:
+                    get_cache_manager().invalidate_after_external_write()
+                return RawProxyResponse(
+                    status_code=503, data=None, error=f"Could not reach {request.cluster_id}{unsure}",
+                )
+            if isinstance(api_error, requests.exceptions.RequestException):
+                # The daemon answered and the body broke off (ChunkedEncodingError,
+                # ContentDecodingError): the cluster is up, so the breaker is left alone, and a
+                # write it answered has most likely landed.
+                _audit_raw_proxy(api_key, request, method, project, "failure", error="cut_off")
+                logger.warning(
+                    f"Raw proxy answer from {request.cluster_id} was cut off: {method} {request.path} "
+                    f"in {project}: {api_error}"
+                )
+                if is_write:
+                    get_cache_manager().invalidate_after_external_write()
+                return RawProxyResponse(
+                    status_code=502, data=None, error=f"The answer from {request.cluster_id} was cut off{unsure}",
+                )
+            logger.error(
+                f"Raw proxy {method} {request.path} on {request.cluster_id} failed: {api_error}", exc_info=True
+            )
+            # One record per call: a failure after the answer was recorded does not add a second.
+            if not audited:
+                _audit_raw_proxy(api_key, request, method, project, "failure", error="internal")
+            landed = unsure if sent else ""
+            if is_write and sent:
+                get_cache_manager().invalidate_after_external_write()
             return RawProxyResponse(
                 status_code=500,
                 data=None,
-                error=str(api_error),
+                error=f"Orcastra failed while proxying the call to {request.cluster_id}{landed}",
             )
 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in raw proxy: {e}", exc_info=True)
-        return RawProxyResponse(
-            status_code=500,
-            data=None,
-            error=str(e),
-        )
+        # Before the call is sent: a cluster read a gate needed, the connect, or a fault here.
+        # Nothing was sent, so no list changed. The text is fixed; the exception stays in this log.
+        method_name, project_name = request.method.upper(), request.project or "default"
+        if isinstance(e, BlockingTimeout):
+            status, code, text = 504, "timeout", f"{request.cluster_id} did not answer in time"
+            logger.warning(f"Raw proxy on {request.cluster_id}: a read before sending timed out")
+        elif isinstance(e, BlockingPoolFull):
+            status, code, text = 503, "overloaded", "Proxy saturated, retry shortly"
+        elif isinstance(e, LXDLocalStorageError):
+            status, code, text = 503, "storage", "Orcastra could not prepare the cluster's certificate; retry shortly"
+            logger.error(f"Raw proxy on {request.cluster_id}: local certificate storage failed: {e}")
+        elif isinstance(e, LXDConnectionError) or transport_reason(e) is not None:
+            status, code, text = 503, "unreachable", f"Could not reach {request.cluster_id}"
+            # A pinned certificate that no longer matches is a security event, not an outage.
+            log = logger.error if isinstance(e, LXDTransportPinError) else logger.warning
+            log(f"Raw proxy could not reach {request.cluster_id} before sending: {type(e).__name__}: {e}")
+        else:
+            status, code, text = 500, "internal", f"Orcastra failed while proxying the call to {request.cluster_id}"
+            logger.error(f"Error in raw proxy: {e}", exc_info=True)
+        _audit_raw_proxy(api_key, request, method_name, project_name, "failure", error=code)
+        return RawProxyResponse(status_code=status, data=None, error=text)
 
 
 def _instance_rule_forgetter(

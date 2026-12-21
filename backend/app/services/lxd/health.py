@@ -12,6 +12,8 @@ import threading
 import time
 from typing import Dict, Iterable, Optional, Tuple
 
+from app.core.error_sanitizer import sanitize_error
+
 # How long a cluster stays "tripped" after a failure before it is probed again.
 DEFAULT_TTL = 60.0
 
@@ -46,7 +48,12 @@ def record_failure(cluster_id: str, reason: str = "", *, kind: str = KIND_OFFLIN
     """Mark a cluster as failed so callers skip it until the TTL expires.
 
     Only the paths that know the host answered pass KIND_UNAUTHORIZED.
+
+    important: the reason reaches every caller of the cluster, tenants included (the shared 503
+    names it), and recorders pass raw exception text that carries the cluster's address and
+    port. It is sanitized here, once, rather than at each recorder and each reader.
     """
+    reason = sanitize_error(reason) if reason else reason
     with _lock:
         now = time.time()
         _failed[cluster_id] = (now, reason or "unreachable", kind)
