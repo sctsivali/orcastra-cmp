@@ -18,10 +18,17 @@ from typing import Any, Dict, Tuple
 # URLs, and any path-looking run of two or more segments. The text has no known shape, so this
 # prefers removing something harmless over keeping an endpoint.
 _SENSITIVE = re.compile(r"(https?://\S+|(?:/[\w.\-]+){2,})")
-# requests and urllib3 name the peer as `HTTPSConnectionPool(host='192.0.2.10', port=8443)`, and
-# a bare `host=`/`port=` pair appears in their nested reasons; neither is a URL or a path.
-_ENDPOINT = re.compile(
-    r"HTTPS?ConnectionPool\([^)]*\)|\b(?:host|port)=(?:'[^']*'|\"[^\"]*\"|[^\s,;)]+)"
+# requests and urllib3 name the peer in shapes that are neither a URL nor a path: a pool or a
+# connection repr (`HTTPSConnectionPool(host='192.0.2.10', port=8443)`,
+# `<urllib3.connection.HTTPSConnection object at 0x7f..>`), bare `host=`/`port=` pairs, "Connection
+# to 192.0.2.10 timed out", "Failed to resolve 'lxd.example'" and a certificate's host name.
+_ENDPOINT_SHAPES = (
+    (re.compile(r"HTTPS?ConnectionPool\([^)]*\)"), "[redacted]"),
+    (re.compile(r"<[\w.]*HTTPS?Connection[^>]*>"), "[redacted]"),
+    (re.compile(r"\b(?:host|port)=(?:'[^']*'|\"[^\"]*\"|[^\s,;)]+)"), "[redacted]"),
+    (re.compile(r"(Connection to )\S+( timed out)"), r"\1[redacted]\2"),
+    (re.compile(r"(Failed to resolve )'[^']*'"), r"\1[redacted]"),
+    (re.compile(r"(not valid for |hostname )'[^']*'"), r"\1[redacted]"),
 )
 _SECRET_LABEL = (
     r"password|token|secret|authorization|cookie|certificate|credential|"
@@ -61,7 +68,8 @@ def sanitize_error(message: object, limit: int = 300) -> str:
         text = "" if message is None else str(message)
     except Exception:  # noqa: BLE001 - error reporting itself must remain best-effort
         text = "Error details unavailable"
-    text = _ENDPOINT.sub("[redacted]", text)
+    for shape, replacement in _ENDPOINT_SHAPES:
+        text = shape.sub(replacement, text)
     text = _SENSITIVE.sub("[redacted]", text)
     text = re.sub(
         rf"(?i)({_SECRET_LABEL})\s*[:=]\s*[^\s,;]+",

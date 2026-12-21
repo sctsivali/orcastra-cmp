@@ -1249,7 +1249,7 @@ class InstanceManager:
                     # KIND_UNAUTHORIZED for a host that answered and refused the certificate,
                     # and a generic overwrite here would make it read as powered off.
                     if health.get_kind(node_name) is None:
-                        health.record_failure(node_name, str(e))
+                        health.record_failure(node_name, fanout.failure_reason(e))
                     return [], False, False
             
             if client is None:
