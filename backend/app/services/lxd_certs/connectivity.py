@@ -16,6 +16,11 @@ from .types import ConnectionProbe, LXDCertManagerError
 
 logger = logging.getLogger(__name__)
 
+# What a tripped breaker reports in place of a fresh probe. Fixed text: the breaker's own reason is
+# raw exception text and can carry Vault URLs and paths.
+_TRIPPED_UNREACHABLE = "Cluster recently unreachable - retry shortly"
+_TRIPPED_REFUSED = "Cluster recently refused the dashboard's certificate - retry shortly"
+
 
 class ConnectivityMixin:
     """Expects ``self.vault``, ``self.clusters_path`` and the storage mixin's readers."""
@@ -122,15 +127,18 @@ class ConnectivityMixin:
             KIND_UNAUTHORIZED,
             clear,
             get_kind,
-            get_reason,
             is_tripped,
             record_failure,
         )
         if use_breaker and is_tripped(cluster_id):
+            # important: a fixed message per kind, never get_reason(). The breaker's reason is raw
+            # exception text (Vault URLs and paths among it), and this message reaches
+            # ClusterInfo.error_message.
+            refused = get_kind(cluster_id) == KIND_UNAUTHORIZED
             return ConnectionProbe(
-                reachable=get_kind(cluster_id) == KIND_UNAUTHORIZED,
+                reachable=refused,
                 trusted=False,
-                message=get_reason(cluster_id) or "Cluster recently unreachable - retry shortly",
+                message=_TRIPPED_REFUSED if refused else _TRIPPED_UNREACHABLE,
             )
 
         try:
