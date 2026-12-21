@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 import pytest
 import requests
 
+from app.core.blocking import BlockingPoolFull
 from app.routers import integrations
 from app.services.lxd import health
 from tests._raw_proxy_fakes import CLUSTER_ID, WILDCARD, _clean_breaker, call_raw_proxy, fence_calls  # noqa: F401
@@ -303,3 +304,73 @@ async def test_an_isolation_read_that_fails_sends_nothing_and_says_so(
     refused = [a for a in audits if (a.get("details") or {}).get("refused") == "project_isolation_unknown"]
     assert len(refused) == 1
     assert ADDRESS not in str(refused[0])
+
+
+# ---- nothing sent, nothing in doubt ------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("fence_calls")
+async def test_a_write_that_failed_before_it_was_sent_does_not_say_it_may_have_landed(
+    monkeypatch: pytest.MonkeyPatch, cleared: List[bool], audits: List[Dict[str, Any]]
+) -> None:
+    def unreachable(*_args: Any, **_kwargs: Any) -> Any:
+        raise _connection_refused()
+
+    # The last step before the call is sent; the fake cluster answers whatever comes after it.
+    monkeypatch.setattr(integrations, "raw_stranding_target", unreachable)
+    response, session = await call_raw_proxy(WILDCARD, "POST", NETWORKS)
+    assert session.calls == [], "the failure came before the call"
+    assert response.status_code == 503
+    assert response.error == f"Could not reach {CLUSTER_ID}"
+    assert cleared == [], "no list changed"
+
+
+@pytest.mark.usefixtures("fence_calls")
+async def test_a_certificate_failure_on_the_send_is_logged_as_an_error(
+    caplog: pytest.LogCaptureFixture, audits: List[Dict[str, Any]]
+) -> None:
+    mismatch = requests.exceptions.SSLError(
+        f"HTTPSConnectionPool(host='{ADDRESS}', port=8443): the cluster presented another certificate"
+    )
+    with caplog.at_level(logging.INFO):
+        response, _ = await call_raw_proxy(WILDCARD, "GET", NETWORKS, session=RaisingSession(mismatch))
+    assert response.status_code == 503
+    assert _errors(caplog), "a certificate that changed under a pin is a security event"
+    assert ADDRESS not in (response.error or "")
+    assert [a["error_message"] for a in audits] == ["unreachable"]
+
+
+async def test_a_saturated_proxy_answers_a_fixed_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = integrations.run_blocking
+
+    async def saturated(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if fn is integrations.raw_request:
+            raise BlockingPoolFull("raw_proxy[GET cluster-a]", 64)
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(integrations, "run_blocking", saturated)
+    response, _ = await call_raw_proxy(WILDCARD, "GET", NETWORKS)
+    assert response.status_code == 503
+    assert response.error == "Proxy saturated, retry shortly"
+
+
+@pytest.mark.usefixtures("fence_calls")
+async def test_an_isolation_read_the_cluster_refuses_sends_nothing_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, audits: List[Dict[str, Any]]
+) -> None:
+    from pylxd.exceptions import LXDAPIException
+
+    monkeypatch.setattr(integrations, "is_party_bounded", lambda api_key, cluster_id: True)
+    monkeypatch.setattr(integrations, "_raw_isolation_targets", lambda request, project: ["default"])
+    refusal = requests.Response()
+    refusal.status_code = 500
+    refusal._content = b'{"error": "database is locked", "error_code": 500}'
+
+    def refused(_client: Any, _name: str) -> Any:
+        raise LXDAPIException(refusal)
+
+    monkeypatch.setattr(integrations, "_project_isolation_config", refused)
+    response, session = await call_raw_proxy(WILDCARD, "POST", NETWORKS)
+    assert response.status_code == 502
+    assert session.calls == []
+    assert [a["details"]["refused"] for a in audits] == ["project_isolation_unknown"]

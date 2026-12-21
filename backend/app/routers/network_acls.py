@@ -467,7 +467,7 @@ async def create_network_acl(
             target_host=host,
             result="failure",
             error_code=type(e).__name__,
-            error_message=str(e),
+            error_message=sanitize_error(str(e)),
         )
         raise failure
 
@@ -605,7 +605,7 @@ async def update_network_acl(
         failure = _acl_failure(
             e, host, f"updating network ACL '{acl_name}'", f"Network ACL update of {acl_name} on {host}"
         )
-        audit_failure(audit_error_code(e), str(e))
+        audit_failure(audit_error_code(e), sanitize_error(str(e)))
         raise failure
 
 
@@ -690,6 +690,6 @@ async def delete_network_acl(
             target_host=host,
             result="failure",
             error_code=type(e).__name__,
-            error_message=str(e),
+            error_message=sanitize_error(str(e)),
         )
         raise failure

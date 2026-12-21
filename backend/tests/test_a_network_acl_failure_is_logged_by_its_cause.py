@@ -61,6 +61,7 @@ def _connect_refused() -> Exception:
     return requests_exc.ConnectionError(
         MaxRetryError(None, "/1.0/network-acls/qaacl",
                       reason=urllib3_exc.NewConnectionError(None, "Connection refused")),
+        "HTTPSConnectionPool(host='192.0.2.10', port=8443): Max retries exceeded",
     )
 
 
@@ -275,3 +276,4 @@ def test_an_edit_that_fails_is_audited_with_its_cause(monkeypatch, answer, statu
     assert len(rows) == 1
     assert rows[0]["result"] == "failure"
     assert rows[0]["error_code"] == code
+    assert "192.0.2.10" not in str(rows[0].get("error_message")), "the activity log names no address"
