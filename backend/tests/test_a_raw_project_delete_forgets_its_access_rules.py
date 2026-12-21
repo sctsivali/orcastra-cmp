@@ -230,7 +230,8 @@ def test_the_raw_proxy_sends_a_project_delete_through_the_core() -> None:
     assert branch < route.index("raw_request,"), "the branch must come before the plain send"
     assert "_raw_project_delete(" in route
     helper = inspect.getsource(raw_project_delete.delete_through_core)
-    assert "project_deletion.spawn(" in helper and "asyncio.shield(task)" in helper
+    assert "project_deletion.spawn(" in helper and "project_deletion.wait_for_spawned(task" in helper
+    assert "asyncio.shield(task)" in inspect.getsource(project_deletion.wait_for_spawned)
 
 
 class _Request:

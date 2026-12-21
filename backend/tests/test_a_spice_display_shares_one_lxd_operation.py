@@ -7,6 +7,7 @@ setup per console and show four sessions where the operator opened one.
 """
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List
 
@@ -335,3 +336,31 @@ async def test_a_console_links_display_never_learns_the_cluster_from_a_setup_err
         ).run()
 
     assert "nuc2" not in main_browser.closed[1] and "nuc2" not in display_browser.closed[1]
+
+
+
+async def test_a_display_killed_while_it_opens_tells_its_channels_who_ended_it(cluster, store, monkeypatch, caplog):
+    """The owner's kill lands before its sockets are assigned. The waiting channels used to be told
+    "The console could not start"; they are told an operator ended the session."""
+    from app.services.interactive_relay import CLOSE_NORMAL, OPERATOR_ENDED
+
+    gate = asyncio.Event()
+
+    async def slow_control(url, ssl_context, *, pin, timeout, max_size=None):
+        socket = await cluster.open_socket(url, ssl_context, pin=pin, timeout=timeout, max_size=max_size)
+        if "control" in url:
+            await gate.wait()
+        return socket
+
+    monkeypatch.setattr(console_proxy, "open_lxd_socket", slow_control)
+    main_browser, display_browser = FakeBrowser(), FakeBrowser()
+    main = asyncio.create_task(channel(main_browser).run())
+    await wait_until(lambda: len(cluster.tracker.registered) == 1 and cluster.sockets, "the owner opening its sockets")
+    await cluster.tracker.registered[0]["stop"]()
+    gate.set()
+    await asyncio.wait_for(main, 2)
+    await asyncio.wait_for(channel(display_browser).run(), 2)
+
+    assert main_browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert display_browser.closed == (4404, OPERATOR_ENDED)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

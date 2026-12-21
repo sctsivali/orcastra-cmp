@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Collection, FrozenSet, Optional, Se
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.blocking import report_late_failure
 from app.services import project_delete_announce as announcer
 from app.services import project_delete_store as store
 from app.services import project_grants
@@ -63,6 +64,16 @@ def spawn(coro: Awaitable[Any]) -> asyncio.Task:
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+async def wait_for_spawned(task: "asyncio.Task[Any]", label: str) -> Any:
+    """Await a spawned delete shielded. A caller that leaves hands the outcome to
+    report_late_failure, so a refusal nobody waits for is one INFO line, not an unhandled task."""
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        report_late_failure(task, label)
+        raise
 
 
 async def delete_project_and_forget(

@@ -9,6 +9,7 @@ go, which ends the operation on the cluster.
 
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -308,3 +309,71 @@ def test_kill_all_runs_a_few_at_a_time(monkeypatch, shared) -> None:
     monkeypatch.setattr(console, "_end_console_operation", counted)
     assert _kill_all().success is True
     assert running["most"] == 2
+
+
+async def test_a_kill_while_the_terminal_sockets_open_ends_the_session(lxd, monkeypatch, caplog) -> None:  # noqa: F811
+    """A kill that lands between the session's registration and its sockets being assigned.
+
+    stop_relay can then close only the browser. The proxy used to go on, tell a closed browser
+    "ready" and relay, which in production failed the send and logged "Terminal proxy failed".
+    """
+    from app.services import terminal_proxy
+
+    opened = terminal_proxy.open_lxd_socket
+    gate = asyncio.Event()
+
+    async def slow_control(url, ssl_context, *, pin, timeout, max_size=None):
+        socket = await opened(url, ssl_context, pin=pin, timeout=timeout, max_size=max_size)
+        if url.endswith("/control"):
+            await gate.wait()
+        return socket
+
+    monkeypatch.setattr(terminal_proxy, "open_lxd_socket", slow_control)
+    browser = FakeBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
+    relay = proxy(browser)
+    task = asyncio.create_task(relay.run())
+    await wait_until(lambda: "wss://c/control" in lxd["sockets"], "the control socket opening")
+    [registered] = lxd["tracker"].registered
+    await registered["stop"]()
+    gate.set()
+    await asyncio.wait_for(task, 2)
+    assert browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert ("json", {"type": "ready"}) not in browser.sent
+    assert lxd["sockets"]["wss://c/data"].closed.is_set()
+    assert lxd["sockets"]["wss://c/control"].closed.is_set()
+    assert lxd["tracker"].ended == [("exec-1", "terminated")]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+class _StrictBrowser(FakeBrowser):
+    """Refuses a send after the close, as Starlette's WebSocket does."""
+
+    async def send_json(self, body) -> None:
+        if self.closed is not None:
+            raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        await super().send_json(body)
+
+
+async def test_a_kill_as_the_terminal_leaves_its_admission_is_not_a_proxy_failure(lxd, monkeypatch, caplog) -> None:  # noqa: F811
+    """The session is registered inside the admission guard, and leaving the guard waits on the
+    database. A kill there closes the browser before the "session" frame is sent; that send then
+    fails. It is the kill, not a failed terminal."""
+    from contextlib import asynccontextmanager
+
+    from app.services import terminal_proxy
+
+    @asynccontextmanager
+    async def admitted_then_killed(**_kwargs):
+        yield
+        [registered] = lxd["tracker"].registered
+        await registered["stop"]()
+
+    monkeypatch.setattr(terminal_proxy, "guard_instance_mutation", admitted_then_killed)
+    browser = _StrictBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24, "binary": True}))
+    await asyncio.wait_for(proxy(browser).run(), 2)
+
+    assert browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert lxd["tracker"].ended == [("exec-1", "terminated")]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

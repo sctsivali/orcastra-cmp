@@ -10,7 +10,6 @@ understands, and keeps LXD's own answer for the caller.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
@@ -181,7 +180,7 @@ async def delete_through_core(
         )
     )
     try:
-        await asyncio.shield(task)
+        await project_deletion.wait_for_spawned(task, f"project delete {name} on {cluster_id}")
     except (RawDeleteRefused, LXDOperationError) as refused:
         if isinstance(refused, LXDOperationUnknownError):
             raise

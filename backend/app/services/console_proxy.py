@@ -32,7 +32,9 @@ from app.services.interactive_relay import (
     CLOSE_TAKEN_OVER,
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
+    OPERATOR_ENDED,
     OutputWindow,
+    StoppedDuringSetup,
     close_browser,
     end_reason,
     stop_relay,
@@ -95,6 +97,7 @@ class ConsoleProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
+        self._stopped = False
         self._window = OutputWindow(enabled=False)
         self._member_bytes = [0, 0]  # down, up not yet flushed (members only)
         self._member_seen = (0, 0)  # what the owner already folded into its session
@@ -116,6 +119,8 @@ class ConsoleProxy:
                 await self._run_shared(started)
             else:
                 await self._run_own_operation(started)
+        except StoppedDuringSetup:
+            logger.info("Console %s for %s was ended by an operator while it opened", self.console_type, self._label)
         except SessionSetupError as exc:
             logger.info("Console %s for %s did not start: %s", self.console_type, self._label, exc)
             await close_browser(
@@ -124,8 +129,15 @@ class ConsoleProxy:
         except MigrationFenceConflict:
             await close_browser(self.browser_ws, ws_close.FENCED, "migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
-            logger.error("Console proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
-            await close_browser(self.browser_ws, CLOSE_UPSTREAM, "The console connection failed")
+            if self._stopped:
+                # The kill closed the browser mid-setup, so a send to it failed: the kill's doing.
+                logger.info(
+                    "Console %s for %s was ended by an operator while it opened (%s)",
+                    self.console_type, self._label, type(exc).__name__,
+                )
+            else:
+                logger.error("Console proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
+                await close_browser(self.browser_ws, CLOSE_UPSTREAM, "The console connection failed")
         finally:
             await self._cleanup()
 
@@ -158,6 +170,8 @@ class ConsoleProxy:
                 info = await self._open_operation()
             except Exception as exc:
                 told = exc.told_to(self.key_actor is not None) if isinstance(exc, SessionSetupError) else None
+                if self._stopped:
+                    told = OPERATOR_ENDED
                 await store.fail(group, told or "The console could not start")
                 raise
             await store.publish(group, {
@@ -322,11 +336,14 @@ class ConsoleProxy:
         # and a VGA data socket is what makes LXD dial QEMU's SPICE socket.
         self.control_ws = await open_lxd_socket(info["control_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS, max_size=1024 * 1024)
         self.data_ws = await open_lxd_socket(info["ws_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS)
+        if self._stopped:
+            raise StoppedDuringSetup()
         if self._session:
             tracker.mark_connected(self._session.session_id)
         return info
 
     async def _stop(self) -> None:
+        self._stopped = True
         await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     def _audit(self, result: str, error: Optional[str] = None) -> None:

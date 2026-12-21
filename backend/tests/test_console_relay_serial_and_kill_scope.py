@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 
 import pytest
 
 from app.routers.console import _is_console_operation
 from app.services import console_proxy
+from app.services.interactive_relay import CLOSE_NORMAL, OPERATOR_ENDED
 from app.services.session_models import SessionProtocol
 from tests._interactive_fakes import FakeBrowser, FakeLxdSocket, FakeTracker
 
@@ -117,3 +119,56 @@ async def test_a_serial_console_sizes_resizes_and_tracks_as_serial(lxd):
 def test_the_console_conflict_and_kill_paths_only_see_consoles(description, is_console):
     operation = {"class": "websocket", "description": description}
     assert _is_console_operation(operation) is is_console
+
+
+async def test_a_kill_while_the_console_sockets_open_ends_the_session(lxd, monkeypatch, caplog):
+    """A kill that lands before the control socket is assigned closes only the browser. The proxy
+    used to go on, tell the closed browser "ready" and relay; it now ends as terminated."""
+    opened = console_proxy.open_lxd_socket
+    gate = asyncio.Event()
+
+    async def slow_control(url, ssl_context, *, pin, timeout, max_size=None):
+        socket = await opened(url, ssl_context, pin=pin, timeout=timeout, max_size=max_size)
+        if url.endswith("/control"):
+            await gate.wait()
+        return socket
+
+    monkeypatch.setattr(console_proxy, "open_lxd_socket", slow_control)
+    browser = FakeBrowser()
+    browser.type_text(json.dumps({"width": 80, "height": 24}))
+    task = asyncio.create_task(console_proxy.ConsoleProxy(browser, "ct-a", "nuc2", "default", "console").run())
+    await wait_until(lambda: "wss://c/control" in lxd["sockets"], "the control socket opening")
+    [registered] = lxd["tracker"].registered
+    await registered["stop"]()
+    gate.set()
+    await asyncio.wait_for(task, 2)
+
+    assert browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert not [body for kind, body in browser.sent if kind == "text" and '"ready"' in body]
+    assert lxd["sockets"]["wss://c/data"].closed.is_set()
+    assert lxd["sockets"]["wss://c/control"].closed.is_set()
+    assert [reason for _session, reason in lxd["tracker"].ended] == ["terminated"]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+
+async def test_a_kill_during_the_serial_session_frame_is_not_a_proxy_failure(lxd, caplog):
+    """A kill that lands while the "session" frame is being sent closes the browser; the "ready"
+    send after it then fails. That is the kill, not a failed console."""
+
+    class KilledOnSessionFrame(FakeBrowser):
+        async def send_text(self, text):
+            if self.closed is not None:
+                raise RuntimeError('Cannot call "send" once a close message has been sent.')
+            await super().send_text(text)
+            if '"session"' in text:
+                [registered] = lxd["tracker"].registered
+                await registered["stop"]()
+
+    browser = KilledOnSessionFrame()
+    browser.type_text(json.dumps({"width": 80, "height": 24}))
+    await asyncio.wait_for(console_proxy.ConsoleProxy(browser, "ct-a", "nuc2", "default", "console").run(), 2)
+
+    assert browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert [reason for _session, reason in lxd["tracker"].ended] == ["terminated"]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
