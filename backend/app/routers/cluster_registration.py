@@ -5,8 +5,10 @@ re-pin certificates, and deregister. Vault holds each cluster's record and certi
 
 import logging
 import asyncio
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
+
+import requests
 from fastapi import APIRouter, HTTPException, Depends, Response, status
 from datetime import datetime, timezone
 
@@ -31,7 +33,7 @@ from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.vault_client import get_vault_client
 from app.core import vault_probe
 from app.core.registry_guard import require_known_registry, vault_unavailable_error
-from app.services.lxd_cert_manager import LXDCertificateManager, LXDCertManagerError
+from app.services.lxd_cert_manager import ConnectionProbe, LXDCertificateManager, LXDCertManagerError
 from app.services.lxd.exceptions import LXDLocalStorageError
 from app.services.lxd.exceptions import LXDAuthorizationError
 from app.core.dependencies import check_read_only_mode, require_admin, require_partner, require_tenant, AuthenticatedUser
@@ -972,6 +974,121 @@ def _row_unreadable_message(exc: BaseException) -> str:
     return _ROW_TOKEN_REFUSED if last is not None and last.state == "refused" else _ROW_VAULT_UNAVAILABLE
 
 
+# The record read is Vault only: two reads at a (2, 3) s budget each. It has its own workers, so
+# probes of a slow cluster (a partner can register any endpoint) never queue ahead of it and a
+# healthy Vault is never reported down for their sake.
+_cluster_record_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cluster-record")
+_CLUSTER_RECORD_TIMEOUT_SECONDS = 15.0
+_CLUSTER_RECORD_MAX_IN_FLIGHT = 32
+# Detail probes of one cluster at a time, beyond which the detail answers its record with an
+# unfinished status instead of taking another of the list's workers.
+_CLUSTER_DETAIL_PROBES_PER_CLUSTER = 2
+_CLUSTER_READS_BUSY = "Cluster reads are busy right now. Retry in a few seconds."
+
+
+class _RecordMissing(Exception):
+    """Nothing is registered under the name."""
+
+
+class _VaultUnreadable(Exception):
+    """Vault failed as a store, so the record cannot be read."""
+
+
+def _cluster_live_state_blocking(
+    cluster_id: str, cert_manager: LXDCertificateManager
+) -> Tuple[ConnectionProbe, Any]:
+    """The probe and, for a trusted cluster, the pooled client whose host_info names its type.
+
+    Blocking: get_client revalidates the pooled connection with a live request. Skipped when the
+    probe is not trusted, since that revalidation is the expensive part and cannot succeed.
+    """
+    from app.services.lxd_service import get_lxd_service
+
+    probe = cert_manager.probe_connection(cluster_id)
+    live_client = get_lxd_service().connection_manager.get_client(cluster_id) if probe.trusted else None
+    return probe, live_client
+
+
+def _names_no_record(exc: BaseException) -> bool:
+    """True when Vault said nothing is stored under the name, or refused the name as a path.
+
+    The first Vault error in the chain decides, as in vault_token.store_failed. A status-less
+    error with a transport failure behind it is an outage, not a missing record.
+    """
+    from app.core.vault_client import VaultClientError
+
+    current: Optional[BaseException] = exc
+    for _ in range(6):
+        if current is None:
+            return False
+        if isinstance(current, VaultClientError):
+            if current.status_code == 404:
+                return True
+            behind = current.__cause__ or current.__context__
+            return current.status_code is None and not isinstance(behind, requests.RequestException)
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _cluster_record_blocking(cluster_id: str, cert_manager: LXDCertificateManager) -> Dict[str, Any]:
+    """The stored record, with a failure classified here: store_failed can look the dashboard's
+    token up in Vault, which must not happen on the loop."""
+    from app.core import vault_token
+
+    try:
+        return cert_manager.get_cluster_info(cluster_id)
+    except LXDCertManagerError as e:
+        if vault_token.store_failed(e, vault_only=True):
+            raise _VaultUnreadable() from e
+        if _names_no_record(e):
+            raise _RecordMissing() from e
+        raise
+
+
+async def _read_cluster_record(cluster_id: str, cert_manager: LXDCertificateManager) -> Dict[str, Any]:
+    """The stored record, or the answer that says why there is none.
+
+    404 only for a name nothing is registered under: lxd_certs/storage.py already logged that
+    once at WARNING, so no line here. A Vault that cannot be read is the shared 503, never
+    "not found", which would tell an operator the registration is gone.
+    """
+    try:
+        return await run_blocking(
+            _cluster_record_blocking,
+            cluster_id,
+            cert_manager,
+            timeout=_CLUSTER_RECORD_TIMEOUT_SECONDS,
+            label=f"clusters.detail[{cluster_id}].record",
+            executor=_cluster_record_executor,
+            max_in_flight=_CLUSTER_RECORD_MAX_IN_FLIGHT,
+        )
+    except BlockingTimeout:
+        logger.warning(
+            "Cluster %s record read did not finish in %.0f s", cluster_id, _CLUSTER_RECORD_TIMEOUT_SECONDS
+        )
+        raise vault_unavailable_error() from None
+    except BlockingPoolFull:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_CLUSTER_READS_BUSY,
+            headers={"Retry-After": "5"},
+        ) from None
+    except _VaultUnreadable:
+        logger.warning("Cluster %s record could not be read: Vault is unavailable", cluster_id)
+        raise vault_unavailable_error() from None
+    except _RecordMissing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Cluster '{cluster_id}' not found",
+        ) from None
+    except LXDCertManagerError as e:
+        # A 4xx Vault did not explain (a policy gap, a malformed request) is a server fault.
+        logger.error("Cluster %s record read failed: %s", cluster_id, e)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=GENERIC_SERVER_ERROR,
+        ) from None
+
 async def _get_cluster_info_async(
     cluster_id: str, cert_manager: LXDCertificateManager, *, force: bool = False
 ) -> Optional[ClusterInfo]:
@@ -1157,33 +1274,42 @@ async def get_cluster(
     cluster_id: str,
     cert_manager: LXDCertificateManager = Depends(get_cert_manager)
 ):
-    """Get information about a specific cluster."""
+    """Get information about a specific cluster.
+
+    The record read (Vault) and the probe (a TLS connect with a retry) run on the cluster list's
+    workers: inline, a silent cluster held every request of this worker for up to 22 s.
+    """
     verify_cluster_access(cluster_id)
     try:
-        info = cert_manager.get_cluster_info(cluster_id)
+        info = await _read_cluster_record(cluster_id, cert_manager)
 
         # The probe reports reachability and trust separately, so a powered-off cluster does
-        # not read as a certificate problem.
-        probe = cert_manager.probe_connection(cluster_id)
-        connected, error_msg = probe.trusted, probe.message
-        current_status, _reason_code, _message = derive_status(
-            connected=connected, reachable=probe.reachable, error=error_msg
-        )
+        # not read as a certificate problem. Same rule as the list endpoint for the live client,
+        # including why the two facts are gated differently.
+        try:
+            probe, live_client = await run_blocking(
+                _cluster_live_state_blocking,
+                cluster_id,
+                cert_manager,
+                timeout=_CLUSTER_ROW_TIMEOUT_SECONDS,
+                label=f"clusters.detail[{cluster_id}].probe",
+                executor=_cluster_list_executor,
+                max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
+                concurrency_key=f"detail:{cluster_id}",
+                max_in_flight_per_key=_CLUSTER_DETAIL_PROBES_PER_CLUSTER,
+            )
+            connected, error_msg = probe.trusted, probe.message
+            current_status, _reason_code, _message = derive_status(
+                connected=connected, reachable=probe.reachable, error=error_msg
+            )
+        except (BlockingTimeout, BlockingPoolFull) as exc:
+            # The record is known; only the live state is not. The list row says the same.
+            logger.warning(f"Cluster {cluster_id} status read did not finish: {exc}")
+            live_client, connected = None, False
+            current_status, error_msg = ClusterStatus.ERROR, _ROW_UNFINISHED
 
-        # Same rule as the list endpoint, including why the two facts are gated differently.
-        live_client = None
         stored_clustered = info["metadata"].get("clustered")
         cluster_type = None
-        if connected:
-            from app.services.lxd_service import get_lxd_service
-            # Off the loop: get_client revalidates the pooled connection with a live request.
-            # A None result means the resolvers fall back to storage. Skipped when not
-            # connected, since the revalidation is the expensive part and cannot succeed.
-            loop = asyncio.get_event_loop()
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                live_client = await loop.run_in_executor(
-                    executor, get_lxd_service().connection_manager.get_client, cluster_id
-                )
         if connected or isinstance(stored_clustered, bool):
             cluster_type = resolve_cluster_type(info["metadata"].get("type"), live_client)
         clustered = resolve_clustered(stored_clustered, live_client)
@@ -1205,20 +1331,15 @@ async def get_cluster(
             # fail this read with a 500 (stored_location says why).
             location=stored_location(cluster_id, info["metadata"]),
         ), caller_tier())
-        
-    except LXDLocalStorageError:
-        # important: keep above LXDCertManagerError and the generic handler. probe_connection
-        # raises this when the backend's own disk cannot hold the TLS material, which says
-        # nothing about the cluster (derive_status would report OFFLINE). Re-raised so the
-        # app-level handler answers 503 BACKEND_TEMP_STORAGE_FULL.
+
+    except HTTPException:
         raise
-    except LXDCertManagerError as e:
-        # A 4xx passes main.py's handler untouched, and the exception text is Vault's.
-        logger.error(f"Failed to get cluster {cluster_id}: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Cluster '{cluster_id}' not found",
-        )
+    except LXDLocalStorageError:
+        # important: keep above the generic handler. probe_connection raises this when the
+        # backend's own disk cannot hold the TLS material, which says nothing about the cluster
+        # (derive_status would report OFFLINE). Re-raised so the app-level handler answers 503
+        # BACKEND_TEMP_STORAGE_FULL.
+        raise
     except Exception as e:
         # important: the text is pydantic's, Vault's or a driver's and can carry stored values and
         # Vault paths. It is logged here; the caller gets the fixed answer every server fault

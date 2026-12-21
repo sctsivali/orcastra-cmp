@@ -21,7 +21,7 @@ APP = Path(__file__).resolve().parents[1] / "app"
 # Raw `run_in_executor` calls whose callable is not context-wrapped, per file. A number is
 # lowered when a site is converted and never raised.
 BASELINE: Dict[str, int] = {
-    "routers/cluster_registration.py": 2,
+    "routers/cluster_registration.py": 1,
     "routers/image_uploads.py": 3,
     "routers/iso_uploads.py": 3,
     "routers/lxd_operations.py": 1,
