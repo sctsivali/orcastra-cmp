@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
+from app.core.lxd_errors import log_lxd_failure
 from app.services.lxd import health, registry
 from app.services.lxd.events_hub import get_events_hub
 from app.services.task_journal import cache_clearance, repository, seed
@@ -371,9 +372,10 @@ class JournalFollower:
             )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - the next connect or reconcile tries again
+        except Exception as exc:  # noqa: BLE001 - the next connect or reconcile tries again
             await self._record_source_result(host, "operations", False, generation=generation)
-            logger.warning("Seeding %s failed", host, exc_info=True)
+            # A cluster that did not answer is its own status, not a fault here: one line.
+            log_lxd_failure(logger, f"Task journal seed of {host}", exc)
 
     async def _record_source_result(
         self, host: str, source: str, complete: bool, *, seeded: bool = False,
@@ -474,9 +476,9 @@ class JournalFollower:
                 await self._record_source_result(host, source, result is not None, generation=generation)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 await self._record_source_result(host, source, False, generation=generation)
-                logger.warning("Task journal sweep %s failed on %s", name, host, exc_info=True)
+                log_lxd_failure(logger, f"Task journal sweep {name} on {host}", exc)
 
     async def _db_sweep(self, fn: Callable[[Any], Awaitable[int]]) -> int:
         async with self._session_maker() as db:
