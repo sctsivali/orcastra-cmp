@@ -32,6 +32,7 @@ from app.services.interactive_relay import (
     CLOSE_TAKEN_OVER,
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
+    OPERATOR_ENDED,
     OutputWindow,
     StoppedDuringSetup,
     close_browser,
@@ -128,8 +129,15 @@ class ConsoleProxy:
         except MigrationFenceConflict:
             await close_browser(self.browser_ws, ws_close.FENCED, "migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
-            logger.error("Console proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
-            await close_browser(self.browser_ws, CLOSE_UPSTREAM, "The console connection failed")
+            if self._stopped:
+                # The kill closed the browser mid-setup, so a send to it failed: the kill's doing.
+                logger.info(
+                    "Console %s for %s was ended by an operator while it opened (%s)",
+                    self.console_type, self._label, type(exc).__name__,
+                )
+            else:
+                logger.error("Console proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
+                await close_browser(self.browser_ws, CLOSE_UPSTREAM, "The console connection failed")
         finally:
             await self._cleanup()
 
@@ -162,6 +170,8 @@ class ConsoleProxy:
                 info = await self._open_operation()
             except Exception as exc:
                 told = exc.told_to(self.key_actor is not None) if isinstance(exc, SessionSetupError) else None
+                if self._stopped:
+                    told = OPERATOR_ENDED
                 await store.fail(group, told or "The console could not start")
                 raise
             await store.publish(group, {

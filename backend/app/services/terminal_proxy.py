@@ -119,8 +119,12 @@ class TerminalProxy:
         except MigrationFenceConflict as exc:
             await self._refuse(str(exc.detail), ws_close.FENCED, reason="migration_fenced")
         except Exception as exc:  # noqa: BLE001 - the browser is told; the log keeps the type
-            logger.error("Terminal proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
-            await self._refuse("The terminal connection failed", CLOSE_UPSTREAM)
+            if self._stopped:
+                # The kill closed the browser mid-setup, so a send to it failed: the kill's doing.
+                logger.info("Terminal for %s was ended by an operator while it opened (%s)", self._label, type(exc).__name__)
+            else:
+                logger.error("Terminal proxy for %s failed: %s: %s", self._label, type(exc).__name__, redact(exc))
+                await self._refuse("The terminal connection failed", CLOSE_UPSTREAM)
         finally:
             await self._cleanup()
 

@@ -117,3 +117,30 @@ async def test_a_caller_that_waits_still_gets_the_refusal(refused_delete: asynci
     with pytest.raises(_Refused):
         await integrations._delete_project_for_proxy(None, request, "key-1")
     assert _late_lines(caplog) == []
+
+
+
+async def test_two_sockets_that_leave_one_shared_check_log_its_failure_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    release = asyncio.Event()
+
+    async def same_instance(*_args: Any) -> None:
+        await release.wait()
+        raise _Refused("instance replaced")
+
+    monkeypatch.setattr(key_console_socket, "_same_instance", same_instance)
+    monkeypatch.setattr(key_console_socket, "_identity_reads", {})
+    principal = SimpleNamespace(session_digest="digest-1", label="key-1")
+    first = asyncio.ensure_future(key_console_socket._same_instance_shared(principal, None, 60.0))
+    second = asyncio.ensure_future(key_console_socket._same_instance_shared(principal, None, 60.0))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    first.cancel()
+    second.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+    release.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert _late_lines(caplog) == ["console link identity check failed after its caller stopped waiting: _Refused"]

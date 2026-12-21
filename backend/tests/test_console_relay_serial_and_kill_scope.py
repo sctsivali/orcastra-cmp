@@ -149,3 +149,26 @@ async def test_a_kill_while_the_console_sockets_open_ends_the_session(lxd, monke
     assert lxd["sockets"]["wss://c/control"].closed.is_set()
     assert [reason for _session, reason in lxd["tracker"].ended] == ["terminated"]
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+
+async def test_a_kill_during_the_serial_session_frame_is_not_a_proxy_failure(lxd, caplog):
+    """A kill that lands while the "session" frame is being sent closes the browser; the "ready"
+    send after it then fails. That is the kill, not a failed console."""
+
+    class KilledOnSessionFrame(FakeBrowser):
+        async def send_text(self, text):
+            if self.closed is not None:
+                raise RuntimeError('Cannot call "send" once a close message has been sent.')
+            await super().send_text(text)
+            if '"session"' in text:
+                [registered] = lxd["tracker"].registered
+                await registered["stop"]()
+
+    browser = KilledOnSessionFrame()
+    browser.type_text(json.dumps({"width": 80, "height": 24}))
+    await asyncio.wait_for(console_proxy.ConsoleProxy(browser, "ct-a", "nuc2", "default", "console").run(), 2)
+
+    assert browser.closed == (CLOSE_NORMAL, OPERATOR_ENDED)
+    assert [reason for _session, reason in lxd["tracker"].ended] == ["terminated"]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

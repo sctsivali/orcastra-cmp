@@ -17,6 +17,7 @@ import contextvars
 import logging
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, Callable, Dict, Optional, TypeVar
@@ -174,6 +175,12 @@ def _on_done(
     _release(executor, concurrency_key)
 
 
+# One reporter per abandoned piece of work, however many callers left it.
+_late_reporters: "weakref.WeakKeyDictionary[asyncio.Future[Any], Callable[[asyncio.Future[Any]], None]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def report_late_failure(work: "asyncio.Future[Any]", label: str) -> None:
     """Read the outcome of work its caller stopped waiting for, and log a failure at INFO.
 
@@ -182,15 +189,26 @@ def report_late_failure(work: "asyncio.Future[Any]", label: str) -> None:
     ERROR although the caller was already answered. Only the type is logged: an exception's text
     can carry request data.
     """
+    if work in _late_reporters:
+        return
 
     def _read(done: "asyncio.Future[Any]") -> None:
+        _late_reporters.pop(done, None)
         if done.cancelled():
             return
         exc = done.exception()
         if exc is not None:
             logger.info("%s failed after its caller stopped waiting: %s", label, type(exc).__name__)
 
+    _late_reporters[work] = _read
     work.add_done_callback(_read)
+
+
+def _claim_late_outcome(work: "asyncio.Future[Any]") -> None:
+    """A caller that waits for abandoned work after all reports its outcome itself."""
+    reporter = _late_reporters.pop(work, None)
+    if reporter is not None:
+        work.remove_done_callback(reporter)
 
 
 async def run_blocking(
@@ -325,6 +343,8 @@ async def settle_late_write(exc: BlockingTimeout, executor: ThreadPoolExecutor, 
     one that failed raises its own error for the route to map. Only when the outcome is unknown
     (no pending call, or one that was cancelled) does the BlockingTimeout itself propagate.
     """
+    if exc.pending is not None:
+        _claim_late_outcome(exc.pending)
     await drain_key(executor, key)
     late = exc.pending
     if late is None or not late.done() or late.cancelled():

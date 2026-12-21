@@ -92,3 +92,34 @@ async def test_a_failure_the_caller_waited_for_is_not_reported_as_late(caplog: p
         await run_blocking(fail_now, timeout=5, label="now", executor=pool)
     pool.shutdown(wait=True)
     assert _late_lines(caplog) == []
+
+
+
+async def test_a_write_lane_that_settles_its_late_failure_logs_it_once(caplog: pytest.LogCaptureFixture) -> None:
+    """settle_late_write waits for the abandoned write and logs its failure itself."""
+    from app.core.blocking import settle_late_write
+
+    caplog.set_level(logging.INFO, logger="app.core.blocking")
+    pool = ThreadPoolExecutor(max_workers=1)
+    release = threading.Event()
+
+    def fail_late() -> None:
+        release.wait(5)
+        raise RuntimeError("refused")
+
+    try:
+        await run_blocking(
+            fail_late, timeout=0.05, label="write", executor=pool,
+            max_in_flight=1, concurrency_key="peer", max_in_flight_per_key=1,
+        )
+    except BlockingTimeout as exc:
+        release.set()
+        with pytest.raises(RuntimeError):
+            await settle_late_write(exc, pool, "peer")
+    for _ in range(5):
+        await asyncio.sleep(0)
+    pool.shutdown(wait=True)
+    assert _late_lines(caplog) == []
+    assert [r.getMessage() for r in caplog.records if "wall clock" in r.getMessage()] == [
+        "write failed after its 0s wall clock: RuntimeError"
+    ]
