@@ -19,6 +19,7 @@ from typing import Dict, Optional, Tuple
 from fastapi import HTTPException, WebSocket
 
 from app.core import console_launch, ws_close
+from app.core.blocking import report_late_failure
 from app.core.console_launch import ConsoleSubject, KeyConsolePrincipal
 from app.core.org_scope import set_org_scope_for_key_socket
 from app.core.ws_ticket import SPICE_CHANNELS
@@ -172,7 +173,11 @@ async def _same_instance_shared(
     if entry is None or now - entry[0] > interval / 2:
         entry = (now, asyncio.ensure_future(_same_instance(principal, grant)))
         _identity_reads[principal.session_digest] = entry
-    await asyncio.shield(entry[1])
+    try:
+        await asyncio.shield(entry[1])
+    except asyncio.CancelledError:
+        report_late_failure(entry[1], "console link identity check")
+        raise
 
 
 async def _close(websocket: WebSocket, code: int, reason: str) -> None:

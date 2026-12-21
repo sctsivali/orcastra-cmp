@@ -174,6 +174,25 @@ def _on_done(
     _release(executor, concurrency_key)
 
 
+def report_late_failure(work: "asyncio.Future[Any]", label: str) -> None:
+    """Read the outcome of work its caller stopped waiting for, and log a failure at INFO.
+
+    asyncio.shield drops its own callback when the wait ends first, so nothing else reads the
+    exception, and asyncio then logs "... exception was never retrieved" with a traceback at
+    ERROR although the caller was already answered. Only the type is logged: an exception's text
+    can carry request data.
+    """
+
+    def _read(done: "asyncio.Future[Any]") -> None:
+        if done.cancelled():
+            return
+        exc = done.exception()
+        if exc is not None:
+            logger.info("%s failed after its caller stopped waiting: %s", label, type(exc).__name__)
+
+    work.add_done_callback(_read)
+
+
 async def run_blocking(
     fn: Callable[..., T],
     *args: Any,
@@ -246,7 +265,11 @@ async def run_blocking(
             timeout,
             in_flight(executor),
         )
+        report_late_failure(future, f"blocking call {label}")
         raise BlockingTimeout(label, timeout, pending=future) from None
+    except asyncio.CancelledError:
+        report_late_failure(future, f"blocking call {label}")
+        raise
     except Exception:
         logger.debug(
             "blocking call %s failed after %.2fs", label, time.monotonic() - started

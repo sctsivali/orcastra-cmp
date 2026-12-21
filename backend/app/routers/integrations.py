@@ -6355,7 +6355,7 @@ async def _delete_project_for_proxy(
             lxd_service, host, name, requester=api_key_id, scope_project=request.project
         )
     )
-    outcome = await asyncio.shield(task)
+    outcome = await project_deletion.wait_for_spawned(task, f"project delete {name} on {host}")
     return {"deleted": True, "name": name, "already_deleted": outcome.already_gone}
 
 
