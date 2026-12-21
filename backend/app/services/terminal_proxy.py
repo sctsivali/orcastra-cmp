@@ -30,6 +30,7 @@ from app.services.interactive_relay import (
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
     OutputWindow,
+    StoppedDuringSetup,
     close_browser,
     end_reason,
     plain_text,
@@ -77,6 +78,7 @@ class TerminalProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
+        self._stopped = False
         self._binary = False
         self._window = OutputWindow(enabled=False)
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -102,11 +104,15 @@ class TerminalProxy:
                 open_lxd_socket(info["ws_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS),
                 open_lxd_socket(info["control_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS, max_size=1024 * 1024),
             )
+            if self._stopped:
+                raise StoppedDuringSetup()
             if self._session:
                 get_session_tracker().mark_connected(self._session.session_id)
             await self.browser_ws.send_json({"type": "ready"})
             logger.info("Terminal ready for %s in %d ms", self._label, int((time.monotonic() - started) * 1000))
             await self._relay()
+        except StoppedDuringSetup:
+            logger.info("Terminal for %s was ended by an operator while it opened", self._label)
         except SessionSetupError as exc:
             logger.info("Terminal for %s did not start: %s", self._label, exc)
             await self._refuse(exc.told_to(self.key_actor is not None), CLOSE_UPSTREAM if exc.retryable else CLOSE_UNAVAILABLE)
@@ -169,6 +175,7 @@ class TerminalProxy:
         return info
 
     async def _stop(self) -> None:
+        self._stopped = True
         await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     async def _refuse(self, message: str, code: int, *, reason: str = "") -> None:

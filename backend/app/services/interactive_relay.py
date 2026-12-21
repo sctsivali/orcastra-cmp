@@ -93,6 +93,15 @@ async def close_browser(websocket: Any, code: int, reason: str = "") -> None:
         pass
 
 
+class StoppedDuringSetup(Exception):
+    """An operator's kill landed while the session's sockets were still opening.
+
+    stop_relay could close only the browser then. The proxy raises this once the sockets are
+    assigned, so its cleanup closes them and the session ends as terminated instead of telling a
+    closed browser "ready" and failing the send.
+    """
+
+
 async def stop_relay(websocket: Any, *upstream: Any) -> None:
     """An operator's kill: tell the browser who ended the session, then close the operation's
     sockets, which ends the operation on the cluster. The relay's own cleanup follows."""

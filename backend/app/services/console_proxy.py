@@ -33,6 +33,7 @@ from app.services.interactive_relay import (
     CLOSE_UNAVAILABLE,
     CLOSE_UPSTREAM,
     OutputWindow,
+    StoppedDuringSetup,
     close_browser,
     end_reason,
     stop_relay,
@@ -95,6 +96,7 @@ class ConsoleProxy:
         self.data_ws: Any = None
         self.control_ws: Any = None
         self._session: Any = None
+        self._stopped = False
         self._window = OutputWindow(enabled=False)
         self._member_bytes = [0, 0]  # down, up not yet flushed (members only)
         self._member_seen = (0, 0)  # what the owner already folded into its session
@@ -116,6 +118,8 @@ class ConsoleProxy:
                 await self._run_shared(started)
             else:
                 await self._run_own_operation(started)
+        except StoppedDuringSetup:
+            logger.info("Console %s for %s was ended by an operator while it opened", self.console_type, self._label)
         except SessionSetupError as exc:
             logger.info("Console %s for %s did not start: %s", self.console_type, self._label, exc)
             await close_browser(
@@ -322,11 +326,14 @@ class ConsoleProxy:
         # and a VGA data socket is what makes LXD dial QEMU's SPICE socket.
         self.control_ws = await open_lxd_socket(info["control_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS, max_size=1024 * 1024)
         self.data_ws = await open_lxd_socket(info["ws_url"], ssl_context, pin=pin, timeout=_CONNECT_TIMEOUT_SECONDS)
+        if self._stopped:
+            raise StoppedDuringSetup()
         if self._session:
             tracker.mark_connected(self._session.session_id)
         return info
 
     async def _stop(self) -> None:
+        self._stopped = True
         await stop_relay(self.browser_ws, self.data_ws, self.control_ws)
 
     def _audit(self, result: str, error: Optional[str] = None) -> None:
