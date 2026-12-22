@@ -89,7 +89,7 @@ def lxd(monkeypatch: pytest.MonkeyPatch) -> Dict[str, List[str]]:
         reached["client"].append(host)
         raise HTTPException(status_code=REACHED, detail="the LXD client was reached")
 
-    def _lock(_db: Any, host: str) -> Any:
+    def _lock(_db: Any, host: str, **_kwargs) -> Any:
         reached["lock"].append(host)
         raise HTTPException(status_code=REACHED, detail="the configuration lock was reached")
 

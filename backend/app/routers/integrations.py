@@ -4344,6 +4344,13 @@ def _audit_key_action(
     caller write its own audit entry. It is recorded as an untrusted annotation instead.
     """
     try:
+        refused = (details or {}).get("refused")
+        cluster_id, project, asked = raw_proxy_audit.granted_target(
+            api_key, cluster_id, project,
+            failed=result == "failure", view_only=refused == "default_view_only",
+        )
+        if asked:
+            target_organization_id = target_organization_slug = None
         activity_logger.log_activity(
             action=action,
             target_type="instance" if action.startswith("integration.instance.") else "cluster",
@@ -4356,6 +4363,7 @@ def _audit_key_action(
             target_organization_slug=target_organization_slug,
             details={
                 **(details or {}),
+                **asked,
                 "api_key_id": api_key.get("id"),
                 "app_name": api_key.get("app_name"),
                 "app_type": api_key.get("app_type"),
@@ -4408,37 +4416,17 @@ def _audit_raw_proxy(
     that answered would leave the slowest, the ones worth reviewing, out of the index.
     """
     raw_proxy_audit.mark_recorded()
-    cluster_id, project, asked = _raw_proxy_target(api_key, request, project)
     _audit_key_action(
         api_key,
         action=_proxy_audit_action(method, request.path),
         target_id=request.path[:512],
-        cluster_id=cluster_id,
+        cluster_id=request.cluster_id,
         project=project,
         result=result,
-        details={"method": method, "lxd_status": lxd_status, **asked},
+        details={"method": method, "lxd_status": lxd_status},
         external_user_email=request.external_user_email,
         error_message=error,
     )
-
-
-def _raw_proxy_target(
-    api_key: Dict[str, Any], request: Any, project: Optional[str]
-) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
-    """The cluster and project a raw-proxy record names, and extra details.
-
-    important: the journal shows a row to whoever holds its cluster and project. A key without a
-    grant there would write its own text into another tenant's log, so such a record names no
-    target and carries what was asked for as details.
-    """
-    for grant in api_key.get("cluster_permissions", []):
-        if grant.get("cluster_id") == request.cluster_id:
-            allowed = grant.get("projects", ["default"])
-            if "*" in allowed or (project or "default") in allowed:
-                return request.cluster_id, project, {}
-    return None, None, {
-        "requested_cluster": request.cluster_id[:255], "requested_project": (project or "default")[:255]
-    }
 
 
 def _audit_raw_refusal(
@@ -4455,15 +4443,14 @@ def _audit_raw_refusal(
     runs before the body is held to one spelling may hand it the request.
     """
     raw_proxy_audit.mark_recorded()
-    cluster_id, project, asked = _raw_proxy_target(api_key, request, project)
     _audit_key_action(
         api_key,
         action=_proxy_audit_action(method, request.path),
         target_id=request.path[:512],
-        cluster_id=cluster_id,
+        cluster_id=request.cluster_id,
         project=project,
         result="failure",
-        details={"method": method, "refused": refused, **asked},
+        details={"method": method, "refused": refused},
         external_user_email=request.external_user_email,
         error_message=str(getattr(refusal, "detail", refusal)),
     )

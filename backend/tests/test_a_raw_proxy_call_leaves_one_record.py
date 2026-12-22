@@ -67,10 +67,7 @@ async def test_a_cluster_outside_the_grant_is_recorded(audits) -> None:
 async def test_a_project_outside_the_grant_is_recorded(audits) -> None:
     refusal, session = await call_raw_proxy(key(["tenant-a"]), "GET", NETWORKS, project="tenant-b")
     assert refusal.status_code == 403 and session.calls == []
-    row = _one(audits)
-    # The journal shows a row to whoever holds its project, so a refused one is only a detail.
-    assert (row["cluster_id"], row["project"]) == (None, None)
-    assert row["details"]["requested_project"] == "tenant-b"
+    assert _one(audits)["project"] == "tenant-b"
 
 
 async def test_a_fenced_project_is_recorded(audits, monkeypatch) -> None:

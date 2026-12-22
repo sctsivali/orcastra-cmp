@@ -26,7 +26,10 @@ from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.write_audit import audited_write, current_write
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.core.database import get_db
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    serialize_cluster_configuration,
+)
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_cluster_not_migration_fenced,
@@ -49,8 +52,6 @@ router = APIRouter(
 _executor = ThreadPoolExecutor(max_workers=5)
 SERVER_CONFIG_WRITE_WAIT_SECONDS = 60
 SERVER_CONFIG_WRITE_WALL_SECONDS = 150.0
-# How long a write waits for the other configuration writes on its cluster before it answers busy.
-CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 
 class ServerInfo(BaseModel):

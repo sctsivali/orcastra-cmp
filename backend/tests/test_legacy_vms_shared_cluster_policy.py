@@ -373,7 +373,7 @@ async def test_ownership_lock_covers_final_policy_and_daemon_submission(monkeypa
     _wire_route(monkeypatch, policy, service)
 
     @asynccontextmanager
-    async def observed_lock(db, host):
+    async def observed_lock(db, host, **_kwargs):
         service.events.append("lock-enter")
         yield
         service.events.append("lock-exit")

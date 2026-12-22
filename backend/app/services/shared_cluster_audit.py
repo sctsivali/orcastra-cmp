@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterator, Mapping, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -156,12 +157,23 @@ def _cluster_log_token(cluster_id: str) -> str:
     return hashlib.sha256(cluster_id.encode()).hexdigest()[:12]
 
 
-class ClusterConfigurationBusy(Exception):
-    """Another configuration write held the cluster longer than the caller may wait."""
+# How long a request waits for the other configuration writes on its cluster. Each waiter holds a
+# database connection, so an endless wait on one slow cluster would leave none for the others.
+CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
+
+
+class ClusterConfigurationBusy(HTTPException):
+    """Another configuration write held the cluster longer than the caller may wait.
+
+    A 503 of its own, so a route that lets its HTTPExceptions through answers it as busy.
+    """
 
     def __init__(self, cluster_id: str) -> None:
         self.cluster_id = cluster_id
-        super().__init__(f"Another configuration change on {cluster_id} is still running")
+        super().__init__(
+            status_code=503,
+            detail=f"Another configuration change on {cluster_id} is still running. Try again in a moment",
+        )
 
 
 def _lock_wait_ran_out(exc: DBAPIError) -> bool:

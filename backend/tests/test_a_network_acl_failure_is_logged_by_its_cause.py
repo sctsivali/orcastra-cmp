@@ -74,7 +74,7 @@ def _read_timeout() -> Exception:
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db: Any, _host: str):
+async def _no_configuration_lock(_db: Any, _host: str, **_kwargs):
     yield
 
 

@@ -54,7 +54,11 @@ from app.core.lxd_path import safe_segment
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.services.lxd.lazy_client import connect_or_get_client
 from app.core.database import get_db
-from app.services.shared_cluster_audit import ClusterConfigurationBusy, serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    ClusterConfigurationBusy,
+    serialize_cluster_configuration,
+)
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_project_not_migration_fenced,
@@ -75,8 +79,6 @@ _executor = ThreadPoolExecutor(max_workers=5)
 ACL_WRITE_WAIT_SECONDS = 60
 # A connect, a read and one write that waits up to ACL_WRITE_WAIT_SECONDS for its operation.
 ACL_WRITE_WALL_SECONDS = 150.0
-# How long a write waits for the other configuration writes on its cluster before it answers busy.
-CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 
 class NetworkACLInfo(BaseModel):

@@ -145,7 +145,7 @@ async def test_project_delete_blocks_concurrent_migration_admission_until_daemon
     db = object()
 
     @asynccontextmanager
-    async def configuration_lock(observed_db: Any, host: str, *, wait_seconds: Any = None):
+    async def configuration_lock(observed_db: Any, host: str, *, wait_seconds: Any = None, **_kwargs):
         assert observed_db is db
         assert host == "cluster-a"
         async with cluster_lock:
@@ -238,7 +238,7 @@ async def test_acl_delete_checks_the_effective_inherited_owner_inside_the_lock(
     db = object()
 
     @asynccontextmanager
-    async def configuration_lock(observed_db: Any, host: str):
+    async def configuration_lock(observed_db: Any, host: str, **_kwargs):
         assert (observed_db, host) == (db, "cluster-a")
         state["held"] = True
         events.append("lock")
@@ -324,7 +324,7 @@ async def test_volume_update_addresses_and_fences_the_effective_owner(
     db = object()
 
     @asynccontextmanager
-    async def configuration_lock(_db: Any, _host: str):
+    async def configuration_lock(_db: Any, _host: str, **_kwargs):
         state["held"] = True
         try:
             yield
@@ -396,7 +396,7 @@ async def test_server_config_waits_for_completion_under_the_cluster_fence(
     response = _Response(status_code=202)
 
     @asynccontextmanager
-    async def configuration_lock(_db: Any, _host: str):
+    async def configuration_lock(_db: Any, _host: str, **_kwargs):
         state["held"] = True
         events.append("lock")
         try:

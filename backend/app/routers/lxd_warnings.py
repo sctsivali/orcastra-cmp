@@ -338,13 +338,14 @@ async def delete_warning(
         client, warning = await run_peer_read(_read, peer=host, label=f"warning.read[{host}]")
         if not warning:
             raise HTTPException(status_code=404, detail="Warning not found")
-        current_write().details.update(type=warning.get("type") or "")
         if warning.get("project"):
-            current_write().project = warning["project"]
             if not project_is_visible(host, warning["project"]):
+                current_write().hide_target()
                 raise HTTPException(status_code=404, detail="Warning not found")
+            current_write().project = warning["project"]
         else:
             await verify_whole_cluster_access(host, db, _rbac)
+        current_write().details.update(type=warning.get("type") or "")
         await run_peer_write(
             _delete,
             client,

@@ -931,6 +931,18 @@ def _forget_group_lists() -> None:
     cache.delete_pattern("api_responses", "identities:*")
 
 
+def _just_issued(group_name: str) -> bool:
+    """Whether a key's group (`key_<UTC time>_...`) is so new that its key may not be saved yet.
+
+    important: creating a key makes the group first and writes the key to Vault after it.
+    """
+    try:
+        made = datetime.strptime(group_name.split("_")[1], "%Y%m%d%H%M%S")
+    except (IndexError, ValueError):
+        return False
+    return datetime.utcnow() - made < timedelta(minutes=10)
+
+
 def _groups_of(keys: List[Dict[str, Any]]) -> Set[str]:
     return {key["group_name"] for key in keys if "group_name" in key}
 
@@ -961,7 +973,7 @@ def _remove_orphaned_groups(
 
     removed, errors = 0, []
     for group_name in orphans:
-        if group_name in issued:
+        if group_name in issued or _just_issued(group_name):
             continue
         try:
             logger.info(f"Deleting orphaned group: {group_name} from {node}")

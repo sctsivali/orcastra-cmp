@@ -65,7 +65,10 @@ from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    serialize_cluster_configuration,
+)
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_project_not_migration_fenced,
@@ -77,8 +80,6 @@ logger = logging.getLogger(__name__)
 # LXD may answer a volume write with an operation, and a large pool can take a while to finish one.
 VOLUME_WRITE_WAIT_SECONDS = 60
 VOLUME_WRITE_WALL_SECONDS = 180.0
-# How long a write waits for the other configuration writes on its cluster before it answers busy.
-CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 # A body naming a known-down cluster is right today and may be wrong once the healer
 # reconnects it, so it is remembered for one healer cadence rather than three minutes.

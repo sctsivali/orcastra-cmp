@@ -52,7 +52,7 @@ def _connect_refused() -> Exception:
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db, _host):
+async def _no_configuration_lock(_db, _host, **_kwargs):
     yield
 
 

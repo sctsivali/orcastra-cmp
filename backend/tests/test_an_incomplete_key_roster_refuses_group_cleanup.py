@@ -134,3 +134,16 @@ async def test_a_roster_lost_half_way_removes_nothing(monkeypatch) -> None:
     result = await my_keys.cleanup_orphaned_groups(lxd_service=_lxd(groups), _=None, _rbac=None)
 
     assert groups.deleted == [] and result["errors"]
+
+
+async def test_a_group_made_a_moment_ago_waits_for_its_key(monkeypatch) -> None:
+    from datetime import datetime, timedelta
+
+    fresh = f"key_{datetime.utcnow():%Y%m%d%H%M%S}_ab12cd_web_group"
+    old = f"key_{datetime.utcnow() - timedelta(hours=1):%Y%m%d%H%M%S}_ab12cd_web_group"
+    groups = _Groups([fresh, old])
+    monkeypatch.setattr(my_keys, "get_vault_keys_client", lambda: _Vault(keys=["key_a"]))
+
+    await my_keys.cleanup_orphaned_groups(lxd_service=_lxd(groups), _=None, _rbac=None)
+
+    assert groups.deleted == [old]

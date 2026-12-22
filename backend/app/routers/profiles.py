@@ -62,7 +62,10 @@ from app.services.lxd.project_scope import (
     list_project_configs,
     resolve_owner,
 )
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    serialize_cluster_configuration,
+)
 from app.core.tenant_visibility import (
     filter_visible_lxd_references,
     tenant_acl_active,
@@ -619,7 +622,7 @@ async def create_profile(
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this project")
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             policy = await _cluster_write_policy(user, host, db)
             # Resolve the owner from the same fresh project snapshot whose isolation is
             # admitted. The ownership lock prevents an exclusive decision from racing a new
@@ -720,7 +723,7 @@ async def update_profile(
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this profile")
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             policy = await _cluster_write_policy(user, host, db)
             if policy.requires_safe_allowlist and not if_match:
                 raise HTTPException(
@@ -865,7 +868,7 @@ async def delete_profile(
         return client, resolve_owner(client, "profiles", project)
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _run_profile_blocking(
                 _resolve_delete_target,
                 host=host,

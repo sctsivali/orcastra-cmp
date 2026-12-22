@@ -20,10 +20,11 @@ from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
 
 from fastapi import HTTPException
+from pylxd.exceptions import LXDAPIException
 
 from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_errors import audit_error_code
-from app.core.org_scope import get_current_allowed_clusters, project_is_visible
+from app.core.org_scope import default_is_view_only, get_current_allowed_clusters, project_is_visible
 from app.services.activity_logger import get_activity_logger
 from app.services.instance_job_identity import resolve_instance_job_organization
 
@@ -54,9 +55,12 @@ class WriteAudit:
         self.target_id = target_id
         self.host = host
         self.project = project
+        # What the caller named. `project` may be replaced by the owner, which it may not see.
+        self.asked_project = project
         self.details: Dict[str, Any] = {}
         self._failure: Optional[BaseException] = None
         self._success = False
+        self._hidden = False
 
     def succeeded(self, **details: Any) -> None:
         self.details.update(details)
@@ -65,6 +69,20 @@ class WriteAudit:
     def failed(self, exc: BaseException) -> None:
         """The real failure, for a handler that answers with another exception."""
         self._failure = exc
+
+    def hide_target(self) -> None:
+        """The target turned out to be another party's: the record must not name or reach it."""
+        self._hidden = True
+
+    def refused(self, raised: Optional[BaseException]) -> bool:
+        """Whether this service turned the request away before anything was sent to the cluster."""
+        return (
+            isinstance(raised, HTTPException)
+            and (raised.status_code < 500 or raised.status_code == 503)
+            and not self._success
+            and self._failure is None
+            and not _came_from_the_cluster(raised)
+        )
 
     @property
     def landed(self) -> bool:
@@ -91,6 +109,27 @@ _current: ContextVar[Optional[WriteAudit]] = ContextVar("write_audit", default=N
 def current_write() -> WriteAudit:
     """The write being served, or a throwaway one outside an audited handler."""
     return _current.get() or WriteAudit()
+
+
+def _came_from_the_cluster(raised: BaseException) -> bool:
+    """Whether a daemon answer, a lost connection or a wall clock is behind an HTTPException."""
+    current: Optional[BaseException] = raised
+    for _ in range(8):
+        current = (current.__cause__ or current.__context__) if current is not None else None
+        if current is None:
+            return False
+        if isinstance(current, LXDAPIException) or audit_error_code(current) in ("LXD_TIMEOUT", "UNREACHABLE"):
+            return True
+    return False
+
+
+def read_back(read: Callable[[], T]) -> T:
+    """Read what was just written. The write landed, so its record stays a success if this fails."""
+    try:
+        return read()
+    except Exception:
+        current_write().succeeded()
+        raise
 
 
 def _in_reach(host: str, project: Optional[str]) -> bool:
@@ -164,13 +203,23 @@ def audited_write(
         organization: Dict[str, Any] = {"target_organization_resolution": "ambiguous"}
         where = {"target_host": audit.host, "target_project": audit.project}
         details = dict(audit.details)
-        # important: the journal shows a row to whoever holds its cluster and project. A refused
-        # request for someone else's target would put this caller's text in that tenant's log, so
-        # its record names no target; what was asked for is a detail.
-        outside = not _in_reach(audit.host, audit.project)
+        # important: the journal shows a row to whoever holds its cluster and project, and one
+        # without a project to every party on the cluster. A write refused for want of access would
+        # put this caller's text in another tenant's log, so its record names no target; what was
+        # asked for is a detail.
+        refused = audit.refused(raised)
+        if refused:
+            details.setdefault("refused", audit_error_code(raised).lower())
+        outside = (
+            audit._hidden
+            or (refused and raised.status_code == 403)
+            # Nothing this caller sends there can land, and a missing project reads as `default`.
+            or (not audit.landed and default_is_view_only(audit.host, audit.project))
+            or not _in_reach(audit.host, audit.project)
+        )
         if outside:
             where = {"target_host": None, "target_project": None}
-            details.update(requested_host=audit.host[:255], requested_project=(audit.project or "")[:255])
+            details.update(requested_host=audit.host[:255], requested_project=(audit.asked_project or "")[:255])
         try:
             if not outside and not isinstance(raised, asyncio.CancelledError):
                 organization = await _organization(db, audit.host, audit.project)

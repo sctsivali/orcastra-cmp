@@ -30,7 +30,7 @@ from app.core.tenant_visibility import filter_visible_lxd_references, tenant_acl
 from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, Field
 from pylxd.exceptions import LXDAPIException
-from app.services.write_audit import audited_write, current_write
+from app.services.write_audit import audited_write, current_write, read_back
 from app.core.blocking import (
     BlockingPoolFull,
     BlockingTimeout,
@@ -46,7 +46,10 @@ from app.services.lxd.cluster_topology import cluster_member_names, is_clustered
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    serialize_cluster_configuration,
+)
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_cluster_not_migration_fenced,
@@ -571,7 +574,7 @@ async def create_storage_pool(
                 ),
                 timeout=POOL_WRITE_WAIT_SECONDS,
             )
-            return client.storage_pools.get(safe_segment(request.name))
+            return read_back(lambda: client.storage_pools.get(safe_segment(request.name)))
         return client.storage_pools.create({
             "name": request.name,
             "driver": request.driver,
@@ -581,7 +584,7 @@ async def create_storage_pool(
 
     submitted = False
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
             except MigrationFenceConflict as exc:
@@ -673,7 +676,7 @@ async def update_storage_pool(
         pool.save(wait=True)
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
             except MigrationFenceConflict as exc:
@@ -729,7 +732,7 @@ async def delete_storage_pool(
         client.storage_pools.get(safe_segment(pool_name)).delete(wait=True)
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
             except MigrationFenceConflict as exc:

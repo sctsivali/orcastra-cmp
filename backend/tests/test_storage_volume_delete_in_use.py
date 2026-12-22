@@ -113,7 +113,7 @@ def _no_webhook(monkeypatch):
     monkeypatch.setattr(emitter, "emit_resource_event", no_event)
 
     @asynccontextmanager
-    async def no_configuration_lock(_db, _host):
+    async def no_configuration_lock(_db, _host, **_kwargs):
         yield
 
     monkeypatch.setattr(

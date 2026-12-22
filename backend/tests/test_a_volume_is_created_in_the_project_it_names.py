@@ -64,7 +64,7 @@ def lab(monkeypatch):
     client = _Client()
 
     @asynccontextmanager
-    async def unlocked(_db, _host):
+    async def unlocked(_db, _host, **_kwargs):
         yield
 
     def _client_for(_service, _host):

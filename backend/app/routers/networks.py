@@ -64,12 +64,15 @@ from app.services.network_write_verification import (
     require_network_readback,
     require_network_update_readback,
 )
-from app.services.write_audit import audited_write, current_write
+from app.services.write_audit import audited_write, current_write, read_back
 from app.core.lxd_path import safe_segment
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    serialize_cluster_configuration,
+)
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_cluster_not_migration_fenced,
@@ -754,13 +757,15 @@ async def create_network(
                 timeout=NETWORK_WRITE_WAIT_SECONDS,
                 project=owner,
             )
-        created = client.api.networks[safe_segment(request.name)].get(params=scope).json().get("metadata")
+        created = read_back(
+            lambda: client.api.networks[safe_segment(request.name)].get(params=scope).json().get("metadata")
+        )
         return require_network_readback(created, request.name, request.type, owner)
 
     submission_started = False
     try:
         try:
-            async with serialize_cluster_configuration(db, host):
+            async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
                 try:
                     await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
                 except MigrationFenceConflict as exc:
@@ -935,7 +940,7 @@ async def update_network(
             timeout=NETWORK_WRITE_WAIT_SECONDS,
             project=owner,
         )
-        observed = api.get(params=scope).json().get("metadata")
+        observed = read_back(lambda: api.get(params=scope).json().get("metadata"))
         require_network_update_readback(
             observed, network_name, current["type"], owner, validated_config, description,
         )
@@ -943,7 +948,7 @@ async def update_network(
 
     submission_started = False
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             try:
                 await assert_cluster_not_migration_fenced(cluster_id=host, db=db)
                 client, owner = await _run_network_blocking(
@@ -1046,7 +1051,7 @@ async def delete_network(
 
     submitted = False
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _run_network_blocking(
                 _resolve_delete_target, host=host, label=f"network.delete.scope[{host}]",
             )

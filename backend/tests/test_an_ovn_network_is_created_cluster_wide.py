@@ -26,7 +26,7 @@ MEMBERS = ["mc1", "mc2", "mc3"]
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db, _host):
+async def _no_configuration_lock(_db, _host, **_kwargs):
     yield
 
 

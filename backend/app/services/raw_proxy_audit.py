@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import functools
 from contextvars import ContextVar
-from typing import Any, Awaitable, Callable, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, TypeVar
 
 from fastapi import HTTPException
+
+from app.services.key_party_bound import is_party_bounded
 
 T = TypeVar("T")
 
@@ -54,6 +56,34 @@ def refusal_code(refusal: HTTPException) -> str:
     if isinstance(code, str) and code:
         return code
     return _REFUSED_BY_STATUS.get(refusal.status_code, f"http_{refusal.status_code}")
+
+
+def granted_target(
+    api_key: Dict[str, Any],
+    cluster_id: Optional[str],
+    project: Optional[str],
+    *,
+    failed: bool,
+    view_only: bool = False,
+) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
+    """The cluster and project a key's record names, and extra details.
+
+    important: the journal shows a row to whoever holds its cluster and project. A key without a
+    grant there would write its own text into another tenant's log, and so would a failed call on
+    the `default` a key shares with another party (`view_only` when a gate just said so). Such a
+    record names no target and carries what was asked for as details.
+    """
+    if cluster_id is None or not failed:
+        return cluster_id, project, {}
+    named = (project or "default").strip() or "default"
+    shared = named == "default" and (view_only or is_party_bounded(api_key, cluster_id))
+    for grant in api_key.get("cluster_permissions") or []:
+        if grant.get("cluster_id") == cluster_id and not shared:
+            allowed = grant.get("projects", ["default"])
+            # A cluster-wide call names no project.
+            if project is None or "*" in allowed or named in allowed:
+                return cluster_id, project, {}
+    return None, None, {"requested_cluster": cluster_id[:255], "requested_project": named[:255]}
 
 
 def one_record_per_call(

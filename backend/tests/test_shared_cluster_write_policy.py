@@ -415,7 +415,7 @@ def _wire_profile_route(monkeypatch, policy: ClusterWritePolicy) -> None:
 
 def _record_configuration_lock(monkeypatch, module, events: list[str], state: dict[str, bool]):
     @asynccontextmanager
-    async def lock(db, host):
+    async def lock(db, host, **_kwargs):
         assert not state["held"]
         state["held"] = True
         events.append("lock-enter")
@@ -638,7 +638,7 @@ async def test_profile_timeout_keeps_share_lock_until_worker_exits(monkeypatch) 
     lock = asyncio.Lock()
 
     @asynccontextmanager
-    async def configuration_lock(db, host):
+    async def configuration_lock(db, host, **_kwargs):
         async with lock:
             yield
 
