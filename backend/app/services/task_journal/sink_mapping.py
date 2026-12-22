@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 
+from app.core.lxd_errors import REFUSED_BEFORE_SENDING
 from app.core.error_sanitizer import sanitize_error
 from app.core.task_scope import KEY_RESOURCE_TYPES
 from app.services.activity_logger import HIGH_SEVERITY_ACTIONS
@@ -57,6 +58,8 @@ class TaskWrite:
     session_key: Optional[str] = None
     duration_ms: Optional[float] = None
     audit_error: Optional[str] = None
+    # The request was turned away before anything reached the cluster.
+    refused: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -290,6 +293,8 @@ def record_to_task(record: Mapping[str, Any]) -> Optional[TaskWrite]:
         "duration_ms": float(duration) if isinstance(duration, (int, float)) else None,
         "audit_error": sanitize_error(audit_error) if audit_error else None,
         "extra": _task_extra(record, details),
+        "refused": result == "failure"
+        and (_text(record.get("error_code")) in REFUSED_BEFORE_SENDING or bool(_text(details.get("refused")))),
     }
 
     operation_id = _text(details.get("operation_id"))

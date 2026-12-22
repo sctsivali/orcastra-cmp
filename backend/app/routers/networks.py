@@ -38,7 +38,7 @@ from app.core.tenant_visibility import (
     tenant_acl_active,
     tenant_may_see_project,
 )
-from app.core.cache import get_cache_manager, get_resource_list_generation
+from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from app.core.host_detail import network_for_tier, network_state_for_tier
 from app.core.task_scope import caller_tier
 from app.core.blocking import (
@@ -309,8 +309,7 @@ def _lxd_http_error(exc: Exception, network_name: str) -> HTTPException:
     # call sites below.
     error = lxd_http_error(exc, "Network", network_name)
     if error.status_code == 504:
-        # The cluster is still applying the change, so no list may answer with the old state.
-        _invalidate_network_lists()
+        clear_lists_while_a_write_lands(_invalidate_network_lists)
     return error
 
 

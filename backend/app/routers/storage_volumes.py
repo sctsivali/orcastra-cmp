@@ -45,7 +45,7 @@ from app.core.org_scope import (
 )
 from urllib.parse import unquote
 from app.core.blocking import run_peer_read, run_peer_write
-from app.core.lxd_errors import cluster_call_error
+from app.core.lxd_errors import audit_error_code, cluster_call_error
 from app.core.lxd_names import (
     LXD_NAME_PATTERN,
     LXD_VOLUME_NAME_DESCRIPTION,
@@ -56,7 +56,7 @@ from app.core.tenant_visibility import (
     parse_lxd_reference,
     tenant_acl_active,
 )
-from app.core.cache import get_cache_manager, get_resource_list_generation
+from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, Field
 from app.services.write_audit import audited_write, current_write
 from app.core.lxd_path import safe_segment
@@ -77,6 +77,8 @@ logger = logging.getLogger(__name__)
 # LXD may answer a volume write with an operation, and a large pool can take a while to finish one.
 VOLUME_WRITE_WAIT_SECONDS = 60
 VOLUME_WRITE_WALL_SECONDS = 180.0
+# How long a write waits for the other configuration writes on its cluster before it answers busy.
+CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 # A body naming a known-down cluster is right today and may be wrong once the healer
 # reconnects it, so it is remembered for one healer cadence rather than three minutes.
@@ -278,12 +280,12 @@ async def _volume_write_target(
 _announcing: Set["asyncio.Task[None]"] = set()
 
 
-async def _announce(addon_event: str, orcahub_event: str, host: str, owner: str, volume_name: str) -> None:
+def _announce(addon_event: str, orcahub_event: str, host: str, owner: str, volume_name: str) -> None:
     """Tell subscribed add-ons and OrcaHub about a volume that was created or deleted.
 
     Volumes have no operation in the integrations proxy vocabulary, so this router is the only
-    source of their events. It runs as a task of its own: the change is on the cluster, so a
-    caller that leaves now must not take the event with it.
+    source of their events. Scheduled, not awaited: the change is on the cluster, so a caller that
+    leaves now neither takes the event with it nor makes the cancelled path send it twice.
     """
     from app.services.webhooks.emitter import emit_resource_event
 
@@ -300,7 +302,6 @@ async def _announce(addon_event: str, orcahub_event: str, host: str, owner: str,
     task = asyncio.create_task(_emit())
     _announcing.add(task)
     task.add_done_callback(_announcing.discard)
-    await asyncio.shield(task)
 
 
 @router.get(
@@ -548,12 +549,12 @@ async def create_storage_volume(
             return {}
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _volume_write_target(lxd_service, host, project, db)
             volume = await _run_volume_write(_create, client, owner, host=host, label="storage_volume.create")
         # Readers hold a cached list; without this the change is invisible until the TTL.
         _invalidate_volume_lists()
-        await _announce("orcastra.volume.created.v1", "volume.created", host, owner, request.name)
+        _announce("orcastra.volume.created.v1", "volume.created", host, owner, request.name)
         return {
             "success": True,
             "message": f"Storage volume {request.name} created successfully",
@@ -570,11 +571,16 @@ async def create_storage_volume(
                 location=volume.get("location") or location,
             )
         }
+    except asyncio.CancelledError:
+        # The caller left while the cluster was applying it, and the change landed.
+        if current_write().landed:
+            _announce("orcastra.volume.created.v1", "volume.created", host, current_write().project or DEFAULT_PROJECT, request.name)
+        raise
     except HTTPException:
         raise
     except Exception as e:
-        # A slow cluster may still apply it.
-        _invalidate_volume_lists()
+        if audit_error_code(e) == "LXD_TIMEOUT":
+            clear_lists_while_a_write_lands(_invalidate_volume_lists)
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="creating the storage volume", noun="Storage volume", name=request.name
@@ -638,7 +644,7 @@ async def update_storage_volume(
         current_write().succeeded()
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _volume_write_target(lxd_service, host, project, db)
             await _run_volume_write(_update, client, owner, host=host, label="storage_volume.update")
         # Readers hold a cached list; without this the change is invisible until the TTL.
@@ -650,8 +656,8 @@ async def update_storage_volume(
     except HTTPException:
         raise
     except Exception as e:
-        # A slow cluster may still apply it.
-        _invalidate_volume_lists()
+        if audit_error_code(e) == "LXD_TIMEOUT":
+            clear_lists_while_a_write_lands(_invalidate_volume_lists)
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="updating the storage volume", noun="Storage volume", name=volume_name
@@ -744,21 +750,26 @@ async def delete_storage_volume(
         current_write().succeeded()
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _volume_write_target(lxd_service, host, project, db)
             await _run_volume_write(_delete, client, owner, host=host, label="storage_volume.delete")
         # Readers hold a cached list; without this the change is invisible until the TTL.
         _invalidate_volume_lists()
-        await _announce("orcastra.volume.deleted.v1", "volume.deleted", host, owner, volume_name)
+        _announce("orcastra.volume.deleted.v1", "volume.deleted", host, owner, volume_name)
         return {
             "success": True,
             "message": f"Storage volume {volume_name} deleted successfully"
         }
+    except asyncio.CancelledError:
+        # The caller left while the cluster was applying it, and the change landed.
+        if current_write().landed:
+            _announce("orcastra.volume.deleted.v1", "volume.deleted", host, current_write().project or DEFAULT_PROJECT, volume_name)
+        raise
     except HTTPException:
         raise
     except Exception as e:
-        # A slow cluster may still apply it.
-        _invalidate_volume_lists()
+        if audit_error_code(e) == "LXD_TIMEOUT":
+            clear_lists_while_a_write_lands(_invalidate_volume_lists)
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="deleting the storage volume", noun="Storage volume", name=volume_name

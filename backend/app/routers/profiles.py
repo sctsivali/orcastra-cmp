@@ -69,7 +69,7 @@ from app.core.tenant_visibility import (
     tenant_may_see_project,
 )
 from app.core.single_flight import single_flight
-from app.core.cache import get_cache_manager, get_resource_list_generation
+from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.write_audit import audited_write, current_write
@@ -322,7 +322,7 @@ def _lxd_status(exc: Exception) -> Optional[int]:
 def _refusal(exc: Exception, profile_name: str) -> HTTPException:
     """The daemon's own refusal as the operator should read it."""
     if isinstance(exc, OperationStillRunning):
-        get_cache_manager().invalidate_resource_cache("profiles")
+        clear_lists_while_a_write_lands(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
         return lxd_http_error(exc, "Profile", profile_name)
     status = _lxd_status(exc)
     text = str(exc)

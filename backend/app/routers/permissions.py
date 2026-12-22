@@ -27,7 +27,7 @@ from app.core.cache import get_cache_manager
 from app.core.blocking import run_peer_read, run_peer_write
 from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_errors import cluster_call_error, log_lxd_failure
-from app.services.lxd.group_permissions import replace_permissions, set_description
+from app.services.lxd.group_permissions import GroupPartlyApplied, replace_permissions, set_description
 from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.shared_cluster_audit import serialize_cluster_family
 from app.services.write_audit import audited_write, current_write
@@ -58,6 +58,8 @@ PERMISSION_TURN_SECONDS = 60.0
 PERMISSION_WRITE_WALL_SECONDS = 90.0
 # Each permission is a pause, a PUT and a verifying read (services/lxd/group_permissions.py).
 SECONDS_PER_PERMISSION = 3.0
+# Each one holds the cluster's permission queue for about a second.
+MAX_GROUP_PERMISSIONS = 500
 
 
 class IdentityInfo(BaseModel):
@@ -203,8 +205,14 @@ async def _write_permissions(
     except Exception as e:
         # A write that broke off may have changed the group.
         _forget_permission_lists()
-        current_write().failed(e)
-        raise _permission_error(e, host, action, noun, name) from None
+        partly = isinstance(e, GroupPartlyApplied) and isinstance(e.__cause__, Exception)
+        cause = e.__cause__ if partly else e
+        current_write().failed(cause)
+        error = _permission_error(cause, host, action, noun, name)
+        if partly:
+            current_write().details.update(partly_applied=True)
+            error.detail = f"{error.detail}. The group may have lost permissions; reload it and save again"
+        raise error from None
 
 
 def _refuse_groups_on_incus(client: Any, host: str) -> None:
@@ -580,7 +588,9 @@ async def get_group(
 async def create_group(
     name: str = Body(..., description="Group name"),
     description: str = Body("", description="Group description"),
-    permissions: List[Dict[str, Any]] = Body(default_factory=list, description="Group permissions"),
+    permissions: List[Dict[str, Any]] = Body(
+        default_factory=list, max_length=MAX_GROUP_PERMISSIONS, description="Group permissions"
+    ),
     host: str = Query(..., description="Target cluster"),
     lxd_service: LXDService = Depends(get_lxd_service),
     _: None = Depends(check_read_only_mode),
@@ -611,7 +621,9 @@ async def create_group(
 class GroupUpdateRequest(BaseModel):
     """Request to update a group."""
     description: Optional[str] = Field(None, description="Group description")
-    permissions: Optional[List[Dict[str, Any]]] = Field(None, description="Group permissions")
+    permissions: Optional[List[Dict[str, Any]]] = Field(
+        None, max_length=MAX_GROUP_PERMISSIONS, description="Group permissions"
+    )
 
 
 @groups_router.patch(
@@ -666,18 +678,12 @@ async def update_group(
             "not_saved": not_saved,
         }
 
-    try:
-        return await _write_permissions(
-            _update,
-            lxd_service=lxd_service, host=host, db=db, user=user,
-            action="updating the group", noun="Group", name=group_name,
-            wall_seconds=PERMISSION_WRITE_WALL_SECONDS + SECONDS_PER_PERMISSION * len(wanted or []),
-        )
-    except HTTPException as failure:
-        if wanted is not None and failure.status_code in (503, 504) and not isinstance(failure.detail, dict):
-            # The connection may have broken after the permissions were cleared.
-            failure.detail = f"{failure.detail}. Reload the group and check its permissions before retrying"
-        raise
+    return await _write_permissions(
+        _update,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="updating the group", noun="Group", name=group_name,
+        wall_seconds=PERMISSION_WRITE_WALL_SECONDS + SECONDS_PER_PERMISSION * len(wanted or []),
+    )
 
 
 @groups_router.delete(

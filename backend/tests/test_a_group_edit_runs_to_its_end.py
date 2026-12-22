@@ -162,3 +162,33 @@ async def test_access_lost_while_queued_stops_the_write(group: _Group, monkeypat
     assert caught.value.status_code == 403
     assert group.state["permissions"], "nothing was cleared"
     assert group.rows[0]["error_code"] == "FORBIDDEN"
+
+
+@pytest.mark.parametrize("stage,partly", [("clear", False), ("after", True)])
+async def test_an_edit_that_breaks_off_says_whether_the_group_changed(group: _Group, monkeypatch, stage, partly) -> None:
+    from fastapi import HTTPException
+
+    class _Locked:
+        status_code = 500
+
+        def json(self) -> Any:
+            return {"error": "database is locked"}
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise LXDAPIException(_Locked())
+
+    monkeypatch.setattr(group, "patch" if stage == "clear" else "get", broken)
+    with pytest.raises(HTTPException) as caught:
+        await _update(permissions=[_permission("project", "p")])
+    assert caught.value.status_code == 502
+    assert ("may have lost permissions" in caught.value.detail) is partly
+    assert group.rows[0]["result"] == "failure"
+    assert bool((group.rows[0]["details"] or {}).get("partly_applied")) is partly
+
+
+def test_a_permission_list_has_a_ceiling() -> None:
+    from pydantic import ValidationError
+
+    many = [_permission("project", "p")] * (permissions.MAX_GROUP_PERMISSIONS + 1)
+    with pytest.raises(ValidationError):
+        permissions.GroupUpdateRequest(permissions=many)

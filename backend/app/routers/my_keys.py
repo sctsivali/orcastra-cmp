@@ -931,8 +931,12 @@ def _forget_group_lists() -> None:
     cache.delete_pattern("api_responses", "identities:*")
 
 
+def _groups_of(keys: List[Dict[str, Any]]) -> Set[str]:
+    return {key["group_name"] for key in keys if "group_name" in key}
+
+
 def _remove_orphaned_groups(
-    lxd_service: LXDService, node: str, valid_groups: Set[str]
+    lxd_service: LXDService, node: str, vault_client: Any, valid_groups: Set[str]
 ) -> Tuple[int, List[str]]:
     """Blocking. Delete one cluster's `key_` groups that no key names: how many, and what failed."""
     client = require_client(lxd_service.connection_manager.get_client(node), node)
@@ -943,11 +947,21 @@ def _remove_orphaned_groups(
     if response.status_code != 200:
         return 0, [f"{node}: the group list answered status {response.status_code}"]
 
+    # important: a group created by hand on the cluster (no key_ prefix) is never touched.
+    names = [url.split('/')[-1] for url in response.json().get('metadata') or []]
+    orphans = [name for name in names if name.startswith("key_") and name not in valid_groups]
+    if not orphans:
+        return 0, []
+    # important: asked again after the groups were listed. The roster may be minutes old on the
+    # last cluster, and a key issued since then would lose its permissions.
+    keys, complete = read_key_roster(vault_client)
+    if not complete:
+        return 0, [f"{node}: the key roster could not be read again, so no group was removed"]
+    issued = _groups_of(keys)
+
     removed, errors = 0, []
-    for group_url in response.json().get('metadata') or []:
-        group_name = group_url.split('/')[-1]
-        # important: a group created by hand on the cluster (no key_ prefix) is never touched.
-        if not group_name.startswith("key_") or group_name in valid_groups:
+    for group_name in orphans:
+        if group_name in issued:
             continue
         try:
             logger.info(f"Deleting orphaned group: {group_name} from {node}")
@@ -982,7 +996,6 @@ async def cleanup_orphaned_groups(
     
     try:
         # Get all valid group names from Vault keys
-        valid_groups = set()
         keys_list, complete = await run_peer_read(
             read_key_roster, vault_client, peer="vault", label="my_keys.roster", timeout=ROSTER_READ_WALL_SECONDS
         )
@@ -1002,9 +1015,7 @@ async def cleanup_orphaned_groups(
                 detail="The key roster could not be read completely from Vault, so no group was removed. Try again when Vault is healthy.",
             )
         
-        for key_meta in keys_list:
-            if "group_name" in key_meta:
-                valid_groups.add(key_meta["group_name"])
+        valid_groups = _groups_of(keys_list)
         
         logger.info(f"Found {len(valid_groups)} valid groups in Vault")
         
@@ -1020,6 +1031,7 @@ async def cleanup_orphaned_groups(
                     _remove_orphaned_groups,
                     lxd_service,
                     node,
+                    vault_client,
                     valid_groups,
                     peer=node,
                     lane="key_groups",

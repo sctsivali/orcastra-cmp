@@ -54,7 +54,7 @@ from app.core.lxd_path import safe_segment
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.services.lxd.lazy_client import connect_or_get_client
 from app.core.database import get_db
-from app.services.shared_cluster_audit import serialize_cluster_configuration
+from app.services.shared_cluster_audit import ClusterConfigurationBusy, serialize_cluster_configuration
 from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_project_not_migration_fenced,
@@ -75,6 +75,8 @@ _executor = ThreadPoolExecutor(max_workers=5)
 ACL_WRITE_WAIT_SECONDS = 60
 # A connect, a read and one write that waits up to ACL_WRITE_WAIT_SECONDS for its operation.
 ACL_WRITE_WALL_SECONDS = 150.0
+# How long a write waits for the other configuration writes on its cluster before it answers busy.
+CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 
 class NetworkACLInfo(BaseModel):
@@ -136,7 +138,7 @@ def _acl_failure(exc: Exception, host: str, action: str, what: str) -> HTTPExcep
     whether the host is down or slow (it logs the 503 itself). A failure that is neither the
     daemon's answer nor the transport is this service's own, and its text stays in the log.
     """
-    if isinstance(exc, (BlockingTimeout, BlockingPoolFull)):
+    if isinstance(exc, (BlockingTimeout, BlockingPoolFull, ClusterConfigurationBusy)):
         log_lxd_failure(logger, what, exc)
         return lxd_offload_error(exc, host, action)
     if isinstance(exc, (requests_exc.ConnectionError, requests_exc.Timeout)):
@@ -471,7 +473,7 @@ async def create_network_acl(
         current_write().succeeded()
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
             await _run_acl_write(_create, client, owner, host=host, label="network_acl.create")
         return {
@@ -554,7 +556,7 @@ async def update_network_acl(
         current_write().succeeded()
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
             await _run_acl_write(_update, client, owner, host=host, label="network_acl.update")
         return {
@@ -603,7 +605,7 @@ async def delete_network_acl(
         current_write().succeeded()
 
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
             await _run_acl_write(_delete, client, owner, host=host, label="network_acl.delete")
         return {

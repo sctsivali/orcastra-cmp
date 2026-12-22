@@ -233,7 +233,7 @@ function IsoImagesContent() {
       if (isWriteOutcomeUnknown(err)) {
         toast({
           title: "Still deleting ISO",
-          description: `${deleteTarget.node} has not confirmed it yet. ${deleteTarget.name} leaves the list when the delete finishes.`,
+          description: `${deleteTarget.node} has not confirmed it yet. ${deleteTarget.name} leaves the list once the delete goes through.`,
         });
         closeDelete();
         return;

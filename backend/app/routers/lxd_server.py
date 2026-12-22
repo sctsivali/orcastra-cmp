@@ -49,6 +49,8 @@ router = APIRouter(
 _executor = ThreadPoolExecutor(max_workers=5)
 SERVER_CONFIG_WRITE_WAIT_SECONDS = 60
 SERVER_CONFIG_WRITE_WALL_SECONDS = 150.0
+# How long a write waits for the other configuration writes on its cluster before it answers busy.
+CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
 
 
 class ServerInfo(BaseModel):
@@ -290,7 +292,7 @@ async def update_server_config(
         return response.json().get('metadata', {})
 
     try:
-        async with serialize_cluster_configuration(db, node_name):
+        async with serialize_cluster_configuration(db, node_name, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             try:
                 await assert_cluster_not_migration_fenced(
                     cluster_id=node_name,

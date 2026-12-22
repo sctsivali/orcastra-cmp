@@ -112,7 +112,13 @@ COLUMN_WIDTHS = {
 
 
 def fit(column: str, value: Any) -> Any:
-    """`value` cut to `column`'s width when it is text and the column is a varchar."""
+    """`value` cut to `column`'s width when it is text and the column is a varchar.
+
+    important: a NUL is taken out of any text. PostgreSQL refuses it, and one such value would
+    fail the whole batch, up to 200 other callers' records with it.
+    """
+    if isinstance(value, str) and "\x00" in value:
+        value = value.replace("\x00", "")
     width = COLUMN_WIDTHS.get(column)
     if width is None or not isinstance(value, str) or len(value) <= width:
         return value

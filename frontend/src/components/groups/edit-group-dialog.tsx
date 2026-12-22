@@ -358,6 +358,10 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
         description: error.message || "Try again.",
         variant: "destructive",
       });
+      // The group is emptied before its permissions go back in, so a save that broke off may have
+      // changed it. The list on screen stays what the operator asked for.
+      void refetchGroup();
+      onRefresh();
     }
   };
 

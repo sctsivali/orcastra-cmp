@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_errors import audit_error_code
+from app.core.org_scope import get_current_allowed_clusters, project_is_visible
 from app.services.activity_logger import get_activity_logger
 from app.services.instance_job_identity import resolve_instance_job_organization
 
@@ -64,7 +65,10 @@ class WriteAudit:
     def failed(self, exc: BaseException) -> None:
         """The real failure, for a handler that answers with another exception."""
         self._failure = exc
-        self._success = False
+
+    @property
+    def landed(self) -> bool:
+        return self._success
 
     def outcome(self, raised: Optional[BaseException]) -> Dict[str, Any]:
         """The record's result fields. A write that landed stays a success if answering it failed."""
@@ -87,6 +91,15 @@ _current: ContextVar[Optional[WriteAudit]] = ContextVar("write_audit", default=N
 def current_write() -> WriteAudit:
     """The write being served, or a throwaway one outside an audited handler."""
     return _current.get() or WriteAudit()
+
+
+def _in_reach(host: str, project: Optional[str]) -> bool:
+    """Whether the caller may see this cluster and project at all."""
+    allowed = get_current_allowed_clusters()
+    if allowed is not None and host not in allowed:
+        return False
+    # A cluster-wide write (a group, the server configuration) names no project.
+    return project is None or project_is_visible(host, project)
 
 
 async def _organization(db: Any, host: str, project: Optional[str]) -> Dict[str, Any]:
@@ -149,17 +162,25 @@ def audited_write(
     async def _record(audit: WriteAudit, raised: Optional[BaseException], db: Any) -> None:
         # A cancelled request may belong to a stopping process: its record waits for nothing.
         organization: Dict[str, Any] = {"target_organization_resolution": "ambiguous"}
+        where = {"target_host": audit.host, "target_project": audit.project}
+        details = dict(audit.details)
+        # important: the journal shows a row to whoever holds its cluster and project. A refused
+        # request for someone else's target would put this caller's text in that tenant's log, so
+        # its record names no target; what was asked for is a detail.
+        outside = not _in_reach(audit.host, audit.project)
+        if outside:
+            where = {"target_host": None, "target_project": None}
+            details.update(requested_host=audit.host[:255], requested_project=(audit.project or "")[:255])
         try:
-            if not isinstance(raised, asyncio.CancelledError):
+            if not outside and not isinstance(raised, asyncio.CancelledError):
                 organization = await _organization(db, audit.host, audit.project)
         finally:
             get_activity_logger().log_activity(
                 action=action,
                 target_type=target_type,
                 target_id=audit.target_id,
-                target_host=audit.host,
-                target_project=audit.project,
-                details=audit.details or None,
+                details=details or None,
+                **where,
                 **organization,
                 **audit.outcome(raised),
             )

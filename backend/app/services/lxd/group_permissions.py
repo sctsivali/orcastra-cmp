@@ -50,12 +50,17 @@ def set_description(client: Any, group_name: str, description: str) -> None:
     node.put(json={**_read(node), "description": description}, timeout=TIMEOUT)
 
 
+class GroupPartlyApplied(Exception):
+    """The change broke off after the group was emptied; `__cause__` says why."""
+
+
 def replace_permissions(
     client: Any, group_name: str, permissions: List[Permission], description: Optional[str]
 ) -> List[Permission]:
     """Leave the group with exactly `permissions`; returns the ones LXD refused or did not keep.
 
-    A transport failure propagates: the group then holds only the permissions added so far.
+    A refusal of the first step leaves the group as it was. Anything that breaks off after it
+    raises GroupPartlyApplied: the group then holds only the permissions added so far.
     """
     node = client.api.auth.groups[safe_segment(group_name)]
     ordered = [p for p in permissions if p.get("entity_type") in _FIRST]
@@ -64,10 +69,19 @@ def replace_permissions(
     cleared: Dict[str, Any] = {"permissions": []}
     if description is not None:
         cleared["description"] = description
-    node.patch(json=cleared, timeout=TIMEOUT)
+    try:
+        node.patch(json=cleared, timeout=TIMEOUT)
+    except LXDAPIException:
+        raise
+    except Exception as failure:
+        # No answer: the group may have been emptied.
+        raise GroupPartlyApplied from failure
     time.sleep(SETTLE_SECONDS)
 
-    not_saved = [permission for permission in ordered if not _add(node, group_name, permission)]
+    try:
+        not_saved = [permission for permission in ordered if not _add(node, group_name, permission)]
+    except Exception as failure:
+        raise GroupPartlyApplied from failure
     logger.info(
         "Group %s holds %d of %d permissions", group_name, len(ordered) - len(not_saved), len(ordered)
     )

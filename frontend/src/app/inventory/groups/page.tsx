@@ -199,7 +199,7 @@ function GroupsContent() {
       if (isWriteOutcomeUnknown(error)) {
         toast({
           title: "Still deleting group",
-          description: `${groupToDelete.node} has not confirmed it yet. "${groupToDelete.name}" leaves the list when the delete finishes.` });
+          description: `${groupToDelete.node} has not confirmed it yet. "${groupToDelete.name}" leaves the list once the delete goes through.` });
         return;
       }
       toast({

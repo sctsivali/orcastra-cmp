@@ -429,7 +429,7 @@ function NetworkACLsContent() {
                   if (isWriteOutcomeUnknown(e)) {
                     toast({
                       title: "Still deleting network ACL",
-                      description: `${target.node} has not confirmed it yet. "${target.name}" leaves the list when the delete finishes.`,
+                      description: `${target.node} has not confirmed it yet. "${target.name}" leaves the list once the delete goes through.`,
                     });
                     return;
                   }

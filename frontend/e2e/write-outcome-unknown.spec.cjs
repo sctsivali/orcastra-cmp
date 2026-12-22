@@ -28,7 +28,7 @@ async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const owned = [
       "/nodes/names", "/projects/cluster-a", "/networks", "/networks/qa-net", "/networks/qa-net/state",
-      "/profiles", "/profiles/qa-prof", "/groups", "/groups/qa-group", "/identities",
+      "/profiles", "/profiles/qa-prof", "/groups", "/groups/qa-group", "/identities", "/clusters",
     ];
     if (!owned.includes(path)) return route.fallback();
     expect(namesActor(request, role), `${request.url()} names ${role} and carries no bearer`).toBe(true);
@@ -65,6 +65,7 @@ async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
       return send({ total: 1, groups: [GROUP], nodes: [HOST], unreachable_nodes: [], partial_nodes: [], unsupported_nodes: [] });
     }
     if (path === "/groups/qa-group") return send(GROUP);
+    if (path === "/clusters") return send({ clusters: [], total: 0 });
     if (path === "/identities") return send({ total: 0, identities: [], nodes: [HOST], unreachable_nodes: [], partial_nodes: [] });
     if (path === "/profiles/qa-prof") return send({ ...PROFILE, etag: "qa-etag" });
   });

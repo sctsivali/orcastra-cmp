@@ -100,3 +100,37 @@ async def test_a_complete_roster_still_removes_a_real_orphan(monkeypatch) -> Non
 def test_an_empty_vault_path_is_a_complete_empty_roster() -> None:
     keys, complete = my_keys.read_key_roster(_Vault(list_status=404))
     assert keys == [] and complete is True
+
+
+async def test_a_key_issued_while_the_cleanup_runs_keeps_its_group(monkeypatch) -> None:
+    vault = _Vault(keys=["key_a"])
+    groups = _Groups(["key_a", "key_new", "key_gone"])
+    listed = groups.get
+
+    def get_while_a_key_is_issued(timeout=None):
+        vault._keys.append("key_new")
+        return listed(timeout)
+
+    monkeypatch.setattr(groups, "get", get_while_a_key_is_issued)
+    monkeypatch.setattr(my_keys, "get_vault_keys_client", lambda: vault)
+
+    await my_keys.cleanup_orphaned_groups(lxd_service=_lxd(groups), _=None, _rbac=None)
+
+    assert groups.deleted == ["key_gone"]
+
+
+async def test_a_roster_lost_half_way_removes_nothing(monkeypatch) -> None:
+    vault = _Vault(keys=["key_a"])
+    groups = _Groups(["key_a", "key_gone"])
+    listed = groups.get
+
+    def get_while_vault_fails(timeout=None):
+        vault._list_status = 503
+        return listed(timeout)
+
+    monkeypatch.setattr(groups, "get", get_while_vault_fails)
+    monkeypatch.setattr(my_keys, "get_vault_keys_client", lambda: vault)
+
+    result = await my_keys.cleanup_orphaned_groups(lxd_service=_lxd(groups), _=None, _rbac=None)
+
+    assert groups.deleted == [] and result["errors"]

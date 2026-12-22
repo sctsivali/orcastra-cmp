@@ -250,15 +250,22 @@ async def serialize_cluster_family(
     real = _dialect_name(db) == "postgresql"
     if real:
         await db.rollback()
+    deadline = time.monotonic() + wait_seconds
     async with peer_turn(family, cluster_id, wait_seconds):
         try:
-            async with serialize_cluster_configuration(db, f"{family}:{cluster_id}", wait_seconds=wait_seconds):
+            async with serialize_cluster_configuration(
+                db, f"{family}:{cluster_id}", wait_seconds=max(1.0, deadline - time.monotonic())
+            ):
                 yield
         except ClusterConfigurationBusy as busy:
             raise BlockingPoolFull(f"{family}[{cluster_id}]", 1) from busy
         finally:
             if real:
-                await db.rollback()
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001 - PostgreSQL drops the lock with the connection
+                    # The write is over; a failed release must not turn its answer into an error.
+                    logger.warning("Could not release the %s lock of a cluster cleanly", family, exc_info=True)
 
 
 @asynccontextmanager

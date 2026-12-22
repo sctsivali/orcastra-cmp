@@ -136,7 +136,7 @@ function IdentitiesContent() {
       if (isWriteOutcomeUnknown(error)) {
         toast({
           title: "Still deleting identity",
-          description: `${identityToDelete.node} has not confirmed it yet. The identity leaves the list when the delete finishes.` });
+          description: `${identityToDelete.node} has not confirmed it yet. The identity leaves the list once the delete goes through.` });
         return;
       }
       toast({

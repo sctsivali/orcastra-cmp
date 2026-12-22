@@ -126,7 +126,7 @@ def lxd_offload_error(exc: BaseException, host: str, action: str) -> HTTPExcepti
 
     if isinstance(exc, BlockingTimeout):
         return HTTPException(status_code=504, detail=f"{host} did not finish {action} in time")
-    if isinstance(exc, BlockingPoolFull):
+    if isinstance(exc, BlockingPoolFull) or type(exc).__name__ == "ClusterConfigurationBusy":
         # The bound that shed it may be this cluster's or the whole pool's, so name neither.
         return HTTPException(
             status_code=503,
@@ -156,6 +156,10 @@ _REFUSAL_CODES = {
 }
 
 
+# Codes of a write that never reached the daemon.
+REFUSED_BEFORE_SENDING = frozenset({"BUSY", "FORBIDDEN", "HTTP_422", "PRECONDITION_REQUIRED", "UNAVAILABLE"})
+
+
 def audit_error_code(exc: BaseException) -> str:
     """One activity-log error code per kind of daemon failure, so an alert can match on it.
 
@@ -165,7 +169,7 @@ def audit_error_code(exc: BaseException) -> str:
     """
     from app.core.blocking import BlockingPoolFull, BlockingTimeout
 
-    if isinstance(exc, BlockingPoolFull):
+    if isinstance(exc, BlockingPoolFull) or type(exc).__name__ == "ClusterConfigurationBusy":
         return "BUSY"
     if isinstance(exc, (BlockingTimeout, OperationStillRunning)) or read_timed_out(exc):
         return "LXD_TIMEOUT"

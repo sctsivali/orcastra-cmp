@@ -27,7 +27,7 @@ from app.core.host_detail import pool_for_tier, pool_list_for_tier
 from app.core.task_scope import caller_tier
 from app.core.whole_cluster_access import verify_whole_cluster_access
 from app.core.tenant_visibility import filter_visible_lxd_references, tenant_acl_active, tenant_acl_can_view_lxd_used_by
-from app.core.cache import get_cache_manager, get_resource_list_generation
+from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, Field
 from pylxd.exceptions import LXDAPIException
 from app.services.write_audit import audited_write, current_write
@@ -175,7 +175,7 @@ def _pool_write_error(exc: Exception, pool_name: str, host: str = "", *, submitt
     if isinstance(exc, LXDAPIException):
         error = lxd_http_error(exc, "Storage pool", pool_name)
         if error.status_code == 504:
-            _invalidate_pool_lists()
+            clear_lists_while_a_write_lands(_invalidate_pool_lists)
         return error
     if isinstance(exc, LXDConnectionError):
         return HTTPException(status_code=503, detail=f"Could not connect to {host}")
