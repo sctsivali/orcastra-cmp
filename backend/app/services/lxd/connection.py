@@ -559,9 +559,10 @@ class LXDConnectionManager(CertificateRotationMixin, CertificatePinMixin):
                     action="lxd.connection.establish",
                     target_type="cluster",
                     target_id=cluster_id,
-                    target_host=endpoint,
+                    target_host=cluster_id,
                     result="success",
                     details={"endpoint": endpoint},
+                    system=True,
                 )
             except Exception:
                 pass  # never block connection on audit failure
@@ -867,8 +868,10 @@ class LXDConnectionManager(CertificateRotationMixin, CertificatePinMixin):
                     action="lxd.connection.reconnect",
                     target_type="cluster",
                     target_id=cluster_id,
+                    target_host=cluster_id,
                     result="success",
                     details={"endpoint": info["endpoint"], "method": "auto_reconnect"},
+                    system=True,
                 )
             except Exception:
                 pass
@@ -893,14 +896,17 @@ class LXDConnectionManager(CertificateRotationMixin, CertificatePinMixin):
             # audit failed reconnect
             try:
                 from app.services.activity_logger import get_activity_logger
+                from app.services.lxd.fanout import failure_reason
                 activity_logger = get_activity_logger()
                 activity_logger.log_activity(
                     action="lxd.connection.reconnect",
                     target_type="cluster",
                     target_id=cluster_id,
+                    target_host=cluster_id,
                     result="failure",
                     error_code=type(e).__name__,
-                    error_message=str(e),
+                    error_message=failure_reason(e),
+                    system=True,
                 )
             except Exception:
                 pass

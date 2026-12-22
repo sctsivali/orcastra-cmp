@@ -52,13 +52,13 @@ def feed_frame_is_visible(frame: Dict[str, Any], *, caller_email: Optional[str])
     return kind in ("follower", "resync")
 
 
-def _present(frame: Dict[str, Any], tier: str) -> Dict[str, Any]:
+def _present(frame: Dict[str, Any], tier: str, caller_email: Optional[str]) -> Dict[str, Any]:
     kind = frame.get("type")
     if kind == "task":
-        record = TaskRecord(**present.task_row(frame["row"], tier=tier))
+        record = TaskRecord(**present.task_row(frame["row"], tier=tier, caller_email=caller_email))
         return {"type": "task", "task": record.model_dump(mode="json")}
     if kind == "log":
-        entry = ClusterLogEntry(**present.log_row(frame["row"], tier=tier))
+        entry = ClusterLogEntry(**present.log_row(frame["row"], tier=tier, caller_email=caller_email))
         return {"type": "log", "entry": entry.model_dump(mode="json")}
     return frame
 
@@ -134,7 +134,7 @@ async def tasks_websocket(
             # must not go out.
             if not feed_frame_is_visible(frame, caller_email=caller_email):
                 continue
-            await websocket.send_json(_present(frame, caller_tier()))
+            await websocket.send_json(_present(frame, caller_tier(), caller_email))
 
     async def _receiver():
         # No inbound messages are expected; this only detects the browser closing.

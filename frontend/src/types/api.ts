@@ -114,6 +114,8 @@ export interface VMInfo {
   expanded_devices?: Record<string, Record<string, string>> | null;
   profiles: string[];
   tags: string[];
+  /** Specifications after profile expansion. Absent on a summary row and from an older backend. */
+  effective?: InstanceEffective | null;
 }
 
 export interface VMListResponse {
@@ -162,6 +164,36 @@ export interface InstanceRootDiskSpecification {
   value: string | null;
   pool: string | null;
   source: InstanceRootDiskSource;
+}
+
+/** One NIC after profile expansion, with the addresses the guest reports on it. */
+export interface InstanceInterface {
+  name: string;
+  network: string | null;
+  /** Host interface or bridge; null for a Tenant. */
+  parent: string | null;
+  mac: string | null;
+  /** Null when the guest's addresses were not read; an empty list when it has none. */
+  ipv4: string[] | null;
+  ipv6: string[] | null;
+  fixed_ipv4: string | null;
+  fixed_ipv6: string | null;
+}
+
+/** What an instance runs with once its profiles are applied. Null means not reported. */
+export interface InstanceEffective {
+  cpu: InstanceResourceSpecification;
+  memory: InstanceResourceSpecification;
+  root_disk: InstanceRootDiskSpecification;
+  gpu_count: number | null;
+  gpu_devices: string[];
+  autostart: "on" | "off" | "unset" | null;
+  /** Virtual machines only. */
+  secure_boot: boolean | null;
+  /** Containers only, and null for a Tenant, like `privileged`. */
+  nesting: boolean | null;
+  privileged: boolean | null;
+  interfaces: InstanceInterface[] | null;
 }
 
 /** Tenant-safe projection of the configuration LXD currently applies to one instance. */

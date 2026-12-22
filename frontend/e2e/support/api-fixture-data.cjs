@@ -291,6 +291,23 @@ function fullInstance(status = "Running") {
     },
     profiles: ["default"],
     tags: ["tenant"],
+    effective: {
+      cpu: { value: "4", source: "explicit" },
+      memory: { value: "8GiB", source: "inherited" },
+      root_disk: { value: "80GiB", pool: "fast-pool", source: "explicit" },
+      gpu_count: 0,
+      gpu_devices: [],
+      autostart: "unset",
+      secure_boot: true,
+      nesting: null,
+      privileged: null,
+      interfaces: [
+        {
+          name: "eth0", network: "tenant-net", parent: null, mac: "00:16:3e:00:00:20",
+          ipv4: status === "Running" ? ["10.10.0.20"] : [], ipv6: [], fixed_ipv4: null, fixed_ipv6: null,
+        },
+      ],
+    },
   };
 }
 

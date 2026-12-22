@@ -41,7 +41,10 @@ export interface SessionIntegration {
 export function sessionActor(
   email: string | null | undefined,
   integration: SessionIntegration | null | undefined,
+  /** What a Tenant reads instead of somebody else's identity, ex; "Your provider". */
+  label?: string | null,
 ): string | null {
+  if (label) return label;
   if (integration) {
     const customer = integration.subject_email || integration.subject_external_id || "a customer";
     return `${customer} via ${integration.app_name || integration.api_key_id}`;

@@ -152,8 +152,9 @@ export function formatDuration(ms: number): string {
 }
 
 export function actorLabel(
-  task: Pick<TaskRecord, "actor_kind" | "actor_email" | "api_key_id" | "requestor">,
+  task: Pick<TaskRecord, "actor_kind" | "actor_email" | "actor_label" | "api_key_id" | "requestor">,
 ): string {
+  if (task.actor_label) return task.actor_label;
   switch (task.actor_kind) {
     case "user":
       return task.actor_email ?? "Unknown user";
@@ -168,8 +169,9 @@ export function actorLabel(
 
 /** The log row's actor. A log row carries no requestor, so an external actor is just that. */
 export function logActorLabel(
-  entry: Pick<ClusterLogEntry, "actor_kind" | "actor_email" | "api_key_id">,
+  entry: Pick<ClusterLogEntry, "actor_kind" | "actor_email" | "actor_label" | "api_key_id">,
 ): string {
+  if (entry.actor_label) return entry.actor_label;
   switch (entry.actor_kind) {
     case "user":
       return entry.actor_email ?? "Unknown user";

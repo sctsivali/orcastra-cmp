@@ -45,6 +45,8 @@ class TaskRecord(BaseModel):
     actor_email: Optional[str] = None
     actor_role: Optional[str] = None
     actor_kind: ActorKind
+    # Who acted, when the caller may not read the identity (core/person_names.py); null otherwise.
+    actor_label: Optional[str] = None
     api_key_id: Optional[str] = None
     requestor: Optional[Requestor] = None
     source: TaskSource
@@ -101,6 +103,8 @@ class ClusterLogEntry(BaseModel):
     actor_email: Optional[str] = None
     actor_role: Optional[str] = None
     actor_kind: ActorKind
+    # Who acted, when the caller may not read the identity (core/person_names.py); null otherwise.
+    actor_label: Optional[str] = None
     api_key_id: Optional[str] = None
     result: Optional[str] = None
     request_id: Optional[str] = None

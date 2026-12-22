@@ -73,7 +73,7 @@ def is_display_address(addr: Dict[str, Any]) -> bool:
     return not (parsed.is_loopback or parsed.is_link_local)
 
 
-def _display_addresses(network_data: Dict[str, Any]) -> List[str]:
+def display_addresses(network_data: Dict[str, Any]) -> List[str]:
     return [
         addr.get("address")
         for iface_name, iface_data in (network_data or {}).items()
@@ -83,23 +83,27 @@ def _display_addresses(network_data: Dict[str, Any]) -> List[str]:
     ]
 
 
-def extract_ip_addresses(instance) -> List[str]:
-    """Extract IP addresses from instance network state."""
+def running_network(instance) -> Dict[str, Any]:
+    """The network state of a running instance, empty when it is not running or cannot be read."""
     try:
         if instance.status != "Running":
-            return []
+            return {}
         state = instance.state()
-        if state and state.network:
-            return _display_addresses(state.network)
+        return dict(state.network or {}) if state else {}
     except Exception as e:
-        logger.debug(f"Could not get IP addresses for {instance.name}: {e}")
-    return []
+        logger.debug(f"Could not read the network state of {instance.name}: {e}")
+    return {}
+
+
+def extract_ip_addresses(instance) -> List[str]:
+    """Extract IP addresses from instance network state."""
+    return display_addresses(running_network(instance))
 
 
 def extract_ip_addresses_from_state(state_data: dict) -> List[str]:
     """Extract IP addresses from instance state data dictionary."""
     try:
-        return _display_addresses(state_data.get('network', {}))
+        return display_addresses(state_data.get('network', {}))
     except Exception as e:
         logger.debug(f"Could not extract IP addresses from state data: {e}")
     return []

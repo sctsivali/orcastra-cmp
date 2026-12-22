@@ -27,6 +27,7 @@ from app.core.database import get_db
 from app.core.dependencies import check_read_only_mode, require_partner, require_tenant
 from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_path import safe_segment
+from app.core.person_names import is_self
 from app.core.org_scope import (
     check_tenant_permission,
     get_current_allowed_clusters,
@@ -88,8 +89,15 @@ def csv_filter(value: Optional[str], allowed: tuple, name: str) -> Optional[List
     return parts
 
 
+# Matches no stored actor.
+NOBODY = "__none__"
+
+
 def actor_email_filter(actor: Optional[str], user: AuthenticatedUser) -> Optional[str]:
     if actor != "me":
+        # A Tenant does not read who else acted, so a filter must not confirm it either.
+        if actor and caller_tier() == "tenant" and not is_self(actor, user.email):
+            return NOBODY
         return actor or None
     # important: a caller with no email cannot be scoped to their own rows; refuse so that
     # None does not fall through as "no filter".
@@ -159,13 +167,11 @@ async def list_tasks(
         filters.append(TaskJournal.updated_at >= utc_bound(since))
     if q and q.strip():
         needle = f"%{q.strip()}%"
-        filters.append(
-            or_(
-                TaskJournal.description.ilike(needle),
-                TaskJournal.resource_name.ilike(needle),
-                TaskJournal.error.ilike(needle),
-            )
-        )
+        searched = [TaskJournal.description, TaskJournal.resource_name]
+        # A Tenant reads no error text, so a search must not match it.
+        if caller_tier() != "tenant":
+            searched.append(TaskJournal.error)
+        filters.append(or_(*(column.ilike(needle) for column in searched)))
 
     scope = task_conditions(TaskJournal)
     rows, total = await reads.list_tasks(db, scope, filters, limit, offset)
@@ -175,7 +181,7 @@ async def list_tasks(
     active = await reads.follower_active(db)
 
     tier = caller_tier()
-    tasks = [present.task_row(row, tier=tier) for row in rows if task_is_visible(row)]
+    tasks = [present.task_row(row, tier=tier, caller_email=_rbac.email) for row in rows if task_is_visible(row)]
     return TaskListResponse(
         tasks=tasks,
         total=total,
@@ -217,7 +223,7 @@ async def get_queue(
     for row in rows:
         if not task_is_visible(row):
             continue
-        record = TaskRecord(**present.task_row(row, tier=tier))
+        record = TaskRecord(**present.task_row(row, tier=tier, caller_email=_rbac.email))
         bucket(record.cluster_id)[record.status].append(record)
 
     for schedule in due:
@@ -276,9 +282,9 @@ async def get_task(
     tier = caller_tier()
     lines = await reads.task_log(db, row["id"])
     return TaskDetailResponse(
-        task=present.task_row(row, tier=tier),
+        task=present.task_row(row, tier=tier, caller_email=_rbac.email),
         log=[
-            present.log_row(line, tier=tier)
+            present.log_row(line, tier=tier, caller_email=_rbac.email)
             for line in lines
             if log_is_visible(line, caller_email=_rbac.email)
         ],

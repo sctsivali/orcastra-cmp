@@ -153,7 +153,7 @@ class TerminalService:
             # An exec into a VM needs its lxd-agent; say so rather than the daemon's wording.
             if "agent" in message.lower():
                 raise SessionSetupError(_NO_AGENT_MESSAGE, retryable=False, customer_safe=True)
-            raise SessionSetupError(f"The cluster refused the shell: {message}", retryable=False)
+            raise SessionSetupError("The cluster refused the shell", retryable=False, daemon=message)
         base, _ssl = connection_material(host)
         operation_id, data_url, control_url = operation_urls(base, operation)
         if not operation_id:

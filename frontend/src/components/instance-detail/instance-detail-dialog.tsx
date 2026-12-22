@@ -52,6 +52,8 @@ export function InstanceDetailDialog({
   if (opening.open !== isOpen) setOpening({ open: isOpen, at: Date.now() });
   const openedAt = opening.at;
   const pageVisible = useDocumentVisible();
+  // The two tabs that show live readings; they share one query.
+  const showsLiveReadings = tab === "overview" || tab === "metrics";
 
   React.useEffect(() => {
     if (isOpen) setTab(defaultTab);
@@ -95,7 +97,7 @@ export function InstanceDetailDialog({
     record?.host ?? "",
     record?.name ?? "",
     effectiveProject,
-    isOpen && !!record && tab === "metrics" && pageVisible,
+    isOpen && !!record && showsLiveReadings && pageVisible,
   );
 
   const refreshMetrics = React.useCallback(
@@ -109,8 +111,8 @@ export function InstanceDetailDialog({
   React.useEffect(() => {
     if (previousRowStatus.current === rowStatus) return;
     previousRowStatus.current = rowStatus;
-    if (isOpen && tab === "metrics") void refetchMetrics({ cancelRefetch: false });
-  }, [rowStatus, isOpen, tab, refetchMetrics]);
+    if (isOpen && showsLiveReadings && pageVisible) void refetchMetrics({ cancelRefetch: false });
+  }, [rowStatus, isOpen, showsLiveReadings, pageVisible, refetchMetrics]);
 
   // A metrics reading taken since this dialog opened is newer than the row it was opened from,
   // so its runtime state wins; a cached reading from an earlier opening never does.
@@ -176,7 +178,13 @@ export function InstanceDetailDialog({
         {
           value: "overview",
           label: "Overview",
-          content: <InstanceOverviewTab instance={detail} />,
+          content: (
+            <InstanceOverviewTab
+              instance={detail}
+              metrics={metrics}
+              metricsError={isMetricsError ? metricsError : null}
+            />
+          ),
         },
         {
           value: "metrics",

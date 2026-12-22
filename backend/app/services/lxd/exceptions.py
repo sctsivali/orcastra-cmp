@@ -55,6 +55,10 @@ class LXDOperationError(Exception):
     pass
 
 
+class InstanceRefusedError(LXDOperationError):
+    """The dashboard's own refusal. The sentence is written for whoever asked, a Tenant included."""
+
+
 class LXDOperationUnknownError(LXDOperationError):
     """A project write may have reached LXD but exact readback could not prove it."""
 

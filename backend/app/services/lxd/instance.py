@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.schemas import VMInfo
 from app.models.db_models import InstanceOperationJob, Tag, TagAssignment, TagCategory
+from app.services.instance_effective import effective_of
 from app.services.lxd.nic_preflight import NicPreflightError, check_nics
 from app.core.config import get_settings
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
@@ -42,6 +43,7 @@ from .exceptions import (
     LXDLocalUnavailableError,
     LXDLocalStorageError,
     LXDOperationError,
+    InstanceRefusedError,
     LXDGracefulTimeoutError,
     LXDRebuildOutcomeUnknown,
     LXDSnapshotExistsError,
@@ -49,8 +51,9 @@ from .exceptions import (
 )
 from .utils import (
     parse_vm_status,
-    extract_ip_addresses,
+    display_addresses,
     extract_ip_addresses_from_state,
+    running_network,
     image_source_key,
     find_instance_in_projects,
     jsonable_lxd,
@@ -712,7 +715,7 @@ def _vm_info_from_row(
     tags_str = config_data.get("user.tags", "")
     tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
     live_state = _live_state(row, read_at)
-    return VMInfo(
+    vm = VMInfo(
         name=row.get("name", ""),
         status=parse_vm_status(row.get("status", "Unknown"), row.get("status_code", 0)),
         status_code=row.get("status_code", 0),
@@ -747,6 +750,12 @@ def _vm_info_from_row(
         live_state=live_state,
         live_state_read_at=read_at if live_state is not None else None,
     )
+    vm.effective = effective_of(
+        vm,
+        expanded_config=expanded_config,
+        state=row.get("state"),
+    )
+    return vm
 
 
 def _live_state(row: Dict[str, Any], read_at: Optional[float]) -> Optional[Dict[str, Any]]:
@@ -905,12 +914,13 @@ class InstanceManager:
         """Convert pylxd instance to VMInfo model."""
         tags_str = instance.config.get("user.tags", "")
         tags = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
+        network = running_network(instance)
         
-        return VMInfo(
+        vm = VMInfo(
             name=instance.name,
             status=parse_vm_status(instance.status, instance.status_code),
             status_code=instance.status_code,
-            ip_addresses=extract_ip_addresses(instance),
+            ip_addresses=display_addresses(network),
             host=node_name,
             host_endpoint=node_endpoint,
             project=getattr(instance, 'project', 'default'),
@@ -939,6 +949,10 @@ class InstanceManager:
             tags=tags,
             location=_cluster_member(getattr(instance, "location", None)),
         )
+        vm.effective = effective_of(
+            vm, expanded_config=getattr(instance, "expanded_config", None), state={"network": network}
+        )
+        return vm
     
     async def list_all_vms(self) -> Tuple[List[VMInfo], List[str]]:
         """List all instances as (vms, connected_nodes)."""
@@ -1434,7 +1448,7 @@ class InstanceManager:
             if instance.status == "Running":
                 vm_info = self._instance_to_vm_info(instance, host, endpoint)
             elif instance.status == "Frozen":
-                raise LXDOperationError(
+                raise InstanceRefusedError(
                     f"Instance {name} is frozen by billing policy and cannot be started. "
                     f"Reactivate the subscription through the billing portal."
                 )
@@ -1598,7 +1612,7 @@ class InstanceManager:
                 raise LXDOperationError(f"VM {name} not found on {host}")
 
             if instance.status == "Frozen":
-                raise LXDOperationError(
+                raise InstanceRefusedError(
                     f"Instance {name} is frozen by billing policy and cannot be restarted. "
                     f"Reactivate the subscription through the billing portal."
                 )

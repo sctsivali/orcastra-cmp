@@ -25,6 +25,7 @@ from app.core.org_scope import (
     org_scope_dependency,
     verify_instance_view_access,
 )
+from app.core.tenant_errors import cluster_refusal_text
 from app.services.instance_job_identity import resolve_instance_job_organization
 from app.services.instance_operation_audit import drain_instance_operation_audits
 from app.services.migration_fence import (
@@ -205,7 +206,7 @@ def _raise_service_error(exc: BaseException, host: str) -> None:
             status_code=503,
             detail=f"Could not read the instance specification from {host}.",
         ) from exc
-    raise HTTPException(status_code=400, detail=sanitize_error(str(exc))) from exc
+    raise HTTPException(status_code=400, detail=cluster_refusal_text(exc)) from exc
 
 
 def _idempotency_key(value: str) -> str:
@@ -234,7 +235,10 @@ async def get_instance_operation(job_id: str) -> Dict[str, Any]:
     if row is None:
         raise HTTPException(status_code=404, detail="Instance operation not found")
     _instance_project(row.cluster_id, row.project, row.instance_name)
-    return job_payload(row)
+    payload = job_payload(row)
+    if payload.get("error"):
+        payload["error"] = cluster_refusal_text(payload["error"])
+    return payload
 
 
 @router.get(

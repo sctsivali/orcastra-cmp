@@ -173,11 +173,12 @@ test("Top Consumer opens from the cached record and live Metrics preserve the la
   await expect(dialog.getByRole("tab", { name: "Overview" })).toBeVisible();
   expect(api.detailCalls, "the cached list record needs no detail read").toBe(0);
   await expect(dialog.getByRole("tab", { name: "Overview" })).toHaveAttribute("data-state", "active");
-  await expect(dialog.getByText("Resources", { exact: true })).toHaveCount(0);
-  expect(api.metricsCalls).toHaveLength(0);
+  // Overview and Metrics share one live read, so switching between them asks nothing twice.
+  await expect(dialog.getByRole("heading", { name: "Live Usage" })).toBeVisible();
+  await expect.poll(() => api.metricsCalls.length).toBe(1);
 
   await dialog.getByRole("tab", { name: "Metrics" }).click();
-  await expect.poll(() => api.metricsCalls.length).toBe(1);
+  expect(api.metricsCalls).toHaveLength(1);
   await expect(dialog.getByText("Calculating…", { exact: true })).toBeVisible();
   // The fixture's server clock is 20 s behind; the age comes from when the reading arrived.
   await expect(dialog.getByText(/These readings are stale/)).toHaveCount(0);

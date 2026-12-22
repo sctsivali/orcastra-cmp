@@ -474,6 +474,7 @@ function aclSubject(acl: NetworkACLInfo): UsedBySubject {
     usedBy: acl.used_by ?? [],
     facts: [
       { label: "Cluster", value: <NodeLink clusterId={acl.node} /> },
+      { label: "Project", value: acl.project || "default" },
       { label: "Ingress Rules", value: ingress.length },
       { label: "Egress Rules", value: egress.length },
     ],

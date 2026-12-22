@@ -36,6 +36,7 @@ from app.core.rbac import resolve_roles, get_highest_role, Role
 from app.core.database import get_db
 from app.core.cache import get_cache_manager
 from app.core.config import get_settings
+from app.core.task_scope import caller_tier
 from app.core.tenant_term import policy_phase
 from app.core.sale_term import sold_to_without_registering
 from app.models.db_models import (
@@ -148,7 +149,7 @@ class PolicyResponse(BaseModel):
     is_default: bool
     source: str
     external_id: Optional[str]
-    created_by: str
+    created_by: Optional[str] = Field(None, description="Null for a Tenant: provider staff")
     created_at: datetime
     updated_at: datetime
     rules: List[PolicyRuleResponse] = []
@@ -186,7 +187,7 @@ class AssignmentResponse(BaseModel):
     user_email: str
     organization_id: int
     organization_name: str
-    assigned_by: str
+    assigned_by: Optional[str] = Field(None, description="Null for a Tenant: provider staff")
     assigned_at: datetime
     expires_at: Optional[datetime]
     source: str
@@ -297,7 +298,8 @@ async def _policy_to_response(policy: TenantAccessPolicy) -> PolicyResponse:
         is_default=policy.is_default,
         source=policy.source,
         external_id=policy.external_id,
-        created_by=policy.created_by,
+        # Provider staff; a Tenant reads the policies it is assigned.
+        created_by=None if caller_tier() == "tenant" else policy.created_by,
         created_at=policy.created_at,
         updated_at=policy.updated_at,
         rules=[
@@ -851,7 +853,7 @@ async def list_assignments(
                 user_email=member.user_email,
                 organization_id=org.id,
                 organization_name=org.name,
-                assigned_by=a.assigned_by,
+                assigned_by=None if caller_tier() == "tenant" else a.assigned_by,
                 assigned_at=a.assigned_at,
                 expires_at=a.expires_at,
                 source=a.source,

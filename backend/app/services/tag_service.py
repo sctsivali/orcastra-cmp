@@ -28,6 +28,7 @@ from app.services.lxd.utils import wait_for_lxd_operation
 from app.core.blocking import run_peer_read, run_peer_write
 from app.core.lxd_errors import cluster_call_error
 from app.core.lxd_path import safe_segment
+from app.core.org_scope import can_view_instance
 from app.services.lxd.lazy_client import connect_or_get_client
 
 logger = logging.getLogger(__name__)
@@ -455,6 +456,40 @@ class TagService:
         
         return response
     
+    async def tenant_tag_list(self, response: TagListResponse) -> TagListResponse:
+        """The tag list for a Tenant: system tags and the tags on instances it may view.
+
+        The catalogue is shared by every organization, so its names, authors and counts describe
+        other customers. Each count is over the caller's own instances.
+        """
+        rows = await self.db.execute(
+            select(
+                Tag.name, TagAssignment.resource_host, TagAssignment.resource_project, TagAssignment.resource_id
+            )
+            .join(Tag, Tag.id == TagAssignment.tag_id)
+            .where(TagAssignment.resource_type == "instance")
+        )
+        counts: Dict[str, int] = {}
+        for name, host, project, instance in rows.all():
+            if host and can_view_instance(host, project or "default", instance):
+                counts[name] = counts.get(name, 0) + 1
+
+        kept = [tag for tag in response.tags if tag.is_system or tag.name in counts]
+        per_category: Dict[Optional[int], int] = {}
+        for tag in kept:
+            per_category[tag.category_id] = per_category.get(tag.category_id, 0) + 1
+        return TagListResponse(
+            tags=[
+                tag.model_copy(update={"usage_count": counts.get(tag.name, 0), "created_by": None}) for tag in kept
+            ],
+            total=len(kept),
+            categories=[
+                category.model_copy(update={"tag_count": per_category.get(category.id, 0)})
+                for category in response.categories
+                if category.is_system or category.id in per_category
+            ],
+        )
+
     async def get_or_create_tag(
         self,
         tag_name: str,

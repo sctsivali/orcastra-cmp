@@ -503,6 +503,9 @@ function isoSubject(volume: StorageVolumeInfo): UsedBySubject {
     facts: [
       { label: "Pool", value: volume.pool },
       { label: "Cluster", value: <NodeLink clusterId={volume.node} /> },
+      { label: "Project", value: volume.project || "default" },
+      // The member that holds a local volume. Host detail, so a Tenant's row has none.
+      ...(volume.location ? [{ label: "Cluster Member", value: volume.location }] : []),
       { label: "Content Type", value: volume.content_type },
     ],
     panels: Object.keys(config).length

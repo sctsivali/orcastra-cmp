@@ -47,7 +47,7 @@ LOG_ROW = {
 
 @pytest.mark.parametrize("tier", ["admin", "partner", "tenant"])
 def test_a_task_row_sets_every_declared_field(tier: str) -> None:
-    out = present.task_row(TASK_ROW, tier=tier, now=NOW)
+    out = present.task_row(TASK_ROW, tier=tier, caller_email=None, now=NOW)
     assert set(out) == set(TaskRecord.model_fields)
     record = TaskRecord(**out)
     assert record.id == TASK_ROW["id"]
@@ -56,7 +56,7 @@ def test_a_task_row_sets_every_declared_field(tier: str) -> None:
 
 @pytest.mark.parametrize("tier", ["admin", "partner", "tenant"])
 def test_a_log_row_sets_every_declared_field(tier: str) -> None:
-    out = present.log_row(LOG_ROW, tier=tier)
+    out = present.log_row(LOG_ROW, tier=tier, caller_email=None)
     assert set(out) == set(ClusterLogEntry.model_fields)
     ClusterLogEntry(**out)
 

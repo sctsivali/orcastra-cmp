@@ -16,6 +16,7 @@ from pylxd.exceptions import LXDAPIException
 from urllib3.exceptions import MaxRetryError
 
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
+from app.core.tenant_errors import cluster_refusal_text
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +61,9 @@ def lxd_http_error(exc: Exception, noun: str, name: str) -> HTTPException:
     if any(t in low for t in _UNREACHABLE):
         return HTTPException(status_code=503, detail="Could not reach the cluster")
     if any(t in low for t in _IN_USE):
-        return HTTPException(status_code=409, detail=sanitize_error(msg))
+        return HTTPException(status_code=409, detail=cluster_refusal_text(exc))
     # Remaining LXD errors are user-actionable validation failures.
-    return HTTPException(status_code=400, detail=sanitize_error(msg))
+    return HTTPException(status_code=400, detail=cluster_refusal_text(exc))
 
 
 def read_timed_out(exc: BaseException) -> bool:

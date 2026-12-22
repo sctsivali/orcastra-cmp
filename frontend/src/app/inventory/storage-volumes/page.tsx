@@ -355,6 +355,9 @@ function volumeSubject(volume: StorageVolumeInfo): UsedBySubject {
       { label: "Type", value: formatLabel(volume.type) },
       { label: "Content Type", value: volume.content_type },
       { label: "Cluster", value: <NodeLink clusterId={volume.node} /> },
+      { label: "Project", value: volume.project || "default" },
+      // The member that holds a local volume. Host detail, so a Tenant's row has none.
+      ...(volume.location ? [{ label: "Cluster Member", value: volume.location }] : []),
     ],
     panels: Object.keys(config).length
       ? [{ id: "config", label: "Configuration", kind: "config", entries: config }]

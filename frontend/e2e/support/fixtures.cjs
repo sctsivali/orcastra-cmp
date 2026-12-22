@@ -125,7 +125,7 @@ async function installApiFixtures(page, role, options = {}) {
     // What the page's Content Security Policy blocked (enforced) or would block (report-only).
     cspViolations: [],
     cspReportOnly: [],
-    metricsMode: "success",
+    metricsMode: options.metricsMode ?? "success",
     metricsCalls: [],
     detailCalls: 0,
     // The Monitoring page's fleet instance list: `true` answers it, "unavailable"
@@ -529,7 +529,7 @@ async function installApiFixtures(page, role, options = {}) {
       } else {
         body = {
           total: 1,
-          vms: [fullInstance(state.instanceStatus)],
+          vms: [{ ...fullInstance(state.instanceStatus), ...(options.instancePatch || {}) }],
           nodes: ["cluster-a"],
           lxd_count: 1,
           microcloud_count: 0,
@@ -543,7 +543,7 @@ async function installApiFixtures(page, role, options = {}) {
       }
     } else if (path === "/instances/tenant-owned-vm") {
       state.detailCalls += 1;
-      body = fullInstance(state.instanceStatus);
+      body = { ...fullInstance(state.instanceStatus), ...(options.instancePatch || {}) };
     } else if (path === "/vms/cluster-a/tenant-owned-vm/metrics") {
       const call = state.metricsCalls.length + 1;
       state.metricsCalls.push(entry);

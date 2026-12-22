@@ -24,8 +24,6 @@ from app.models.schemas import (
     VMActionResponse,
     VMStatus,
     InstanceMetrics,
-    InstanceLimitSpecification,
-    InstanceRootDiskSpecification,
     InstanceSpecification,
     InstanceSpecificationsResponse,
 )
@@ -49,8 +47,12 @@ from app.core.database import get_db
 from app.core.error_sanitizer import sanitize_error
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core.api_key_capabilities import is_valid_project_name
+from app.services.instance_effective import gpu_devices, limit_specification, root_disk_specification
 from app.core.host_detail import metrics_for_tier, vm_for_tier, vm_list_for_tier
 from app.core.task_scope import caller_tier
+from app.core.tenant_errors import cluster_refusal_text
+from app.services.instance_refusal import instance_refusal
+from app.services.lxd.exceptions import InstanceRefusedError
 from app.core.org_scope import (
     can_view_instance,
     check_tenant_permission,
@@ -132,69 +134,8 @@ class InstanceWritePolicyResponse(BaseModel):
     can_use_advanced_create: bool
 
 
-def _limit_specification(
-    vm: VMInfo,
-    config_key: str,
-    effective_value: Optional[str],
-) -> InstanceLimitSpecification:
-    configured = (vm.config or {}).get(config_key) if isinstance(vm.config, dict) else None
-    if configured not in (None, ""):
-        return InstanceLimitSpecification(value=str(configured), source="explicit")
-    if vm.effective_limits_known:
-        if effective_value not in (None, ""):
-            return InstanceLimitSpecification(value=str(effective_value), source="inherited")
-        # LXD VMs have daemon defaults even when neither the instance nor a profile names a
-        # limit. Containers do not. Keep that provenance distinct from both "unlimited" and
-        # an inherited value so the UI does not invent host capacity or misstate the purchase.
-        if vm.type == "virtual-machine":
-            defaults = {"limits.cpu": "1", "limits.memory": "1GiB"}
-            if config_key in defaults:
-                return InstanceLimitSpecification(
-                    value=defaults[config_key], source="default"
-                )
-        return InstanceLimitSpecification(value=None, source="unlimited")
-    return InstanceLimitSpecification(value=None, source="unknown")
-
-
-def _root_device(devices: Optional[dict]) -> Optional[dict]:
-    if not isinstance(devices, dict):
-        return None
-    for device in devices.values():
-        if not isinstance(device, dict) or device.get("type") != "disk":
-            continue
-        # Device names are operator-controlled. A data disk can legitimately be named "root";
-        # only the mount path identifies the instance root disk.
-        if device.get("path") == "/":
-            return device
-    return None
-
-
-def _root_disk_specification(vm: VMInfo) -> InstanceRootDiskSpecification:
-    explicit = _root_device(vm.devices)
-    effective = _root_device(vm.expanded_devices)
-    pool = (effective or explicit or {}).get("pool")
-    explicit_size = (explicit or {}).get("size")
-    effective_size = (effective or {}).get("size")
-    if explicit_size not in (None, ""):
-        return InstanceRootDiskSpecification(
-            value=str(explicit_size), pool=pool, source="explicit"
-        )
-    if effective_size not in (None, ""):
-        return InstanceRootDiskSpecification(
-            value=str(effective_size), pool=pool, source="inherited"
-        )
-    if vm.expanded_devices_known and effective is not None:
-        return InstanceRootDiskSpecification(value=None, pool=pool, source="pool_default")
-    return InstanceRootDiskSpecification(value=None, pool=pool, source="unknown")
-
-
 def _instance_specification(vm: VMInfo) -> InstanceSpecification:
-    expanded = vm.expanded_devices if isinstance(vm.expanded_devices, dict) else {}
-    gpu_devices = sorted(
-        name
-        for name, device in expanded.items()
-        if isinstance(device, dict) and device.get("type") == "gpu"
-    )
+    gpus = gpu_devices(vm)
     return InstanceSpecification(
         name=vm.name,
         host=vm.host,
@@ -202,11 +143,11 @@ def _instance_specification(vm: VMInfo) -> InstanceSpecification:
         status=vm.status,
         type=vm.type,
         architecture=vm.architecture or None,
-        cpu=_limit_specification(vm, "limits.cpu", vm.effective_cpu_limit),
-        memory=_limit_specification(vm, "limits.memory", vm.effective_memory_limit),
-        root_disk=_root_disk_specification(vm),
-        gpu_count=len(gpu_devices),
-        gpu_devices=gpu_devices,
+        cpu=limit_specification(vm, "limits.cpu", vm.effective_cpu_limit),
+        memory=limit_specification(vm, "limits.memory", vm.effective_memory_limit),
+        root_disk=root_disk_specification(vm),
+        gpu_count=len(gpus),
+        gpu_devices=gpus,
     )
 
 
@@ -546,9 +487,7 @@ async def get_instance(
         logger.warning(f"LXD connection error: {e}")
         raise HTTPException(status_code=503, detail=str(e))
     except LXDOperationError as e:
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, instance_name, host)
     except Exception as e:
         logger.error(f"Error getting instance {instance_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1076,6 +1015,8 @@ async def start_instance(
             result="failure",
             error_message=str(e),
         )
+        if isinstance(e, InstanceRefusedError):
+            raise instance_refusal(e, instance_name, request.host)
         raise lxd_http_error(e, "Instance", instance_name)
     except Exception as e:
         logger.error(f"Error starting instance {instance_name}: {e}")
@@ -1449,9 +1390,7 @@ async def get_instance_metrics(
     except HTTPException:
         raise
     except LXDOperationError as e:
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, instance_name, host)
     except Exception as e:
         logger.error(f"Error getting metrics for {instance_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1569,7 +1508,7 @@ async def set_instance_nic_address(
                 detail=f"Lost the connection to {request.host}; refresh the instance before retrying.",
             ) from None
         raise HTTPException(
-            status_code=400, detail=f"The cluster refused the change: {exc}"
+            status_code=400, detail=f"The cluster refused the change: {cluster_refusal_text(exc)}"
         ) from None
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
         # important: keep ConnectionError. The pooled session mounts a urllib3 Retry, and with a

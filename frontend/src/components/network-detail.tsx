@@ -35,6 +35,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { Role } from "@/types/rbac";
 import { NetworkInfo } from "@/types/api";
 import { EMPTY_VALUE, formatLabel } from "@/lib/utils";
+import { NodeLink } from "@/components/ui/node-link";
 import type { ByteFormat } from "@/lib/byte-format";
 import { networkStatusDisplay } from "@/lib/resource-status";
 import { AlertTriangle, Network, Box, Layers, Trash2, Loader2 } from "lucide-react";
@@ -69,6 +70,15 @@ function parseUsedBy(url: string): UsedByRef {
 function formatCounter(fmt: ByteFormat, bytes?: number): string | null {
   if (bytes == null || Number.isNaN(bytes)) return null;
   return fmt.formatBytes(bytes);
+}
+
+/** "IPv4 on, IPv6 off", from the keys the network sets. */
+function addressSwitches(config: Record<string, string>, key: "nat" | "dhcp"): string {
+  const stated = (["4", "6"] as const).flatMap((version) => {
+    const value = config[`ipv${version}.${key}`];
+    return value ? [`IPv${version} ${/^(true|1|yes|on)$/i.test(value) ? "on" : "off"}`] : [];
+  });
+  return stated.join(", ") || EMPTY_VALUE;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -303,10 +313,16 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
           <Field label="Type">
             {formatLabel(network.type)}
           </Field>
+          <Field label="Cluster"><NodeLink clusterId={host} /></Field>
+          <Field label="Project">{network.project || project || "default"}</Field>
           <Field label="Description">{network.description || EMPTY_VALUE}</Field>
           <Field label="ACLs">{config["security.acls"] || EMPTY_VALUE}</Field>
           <Field label="IPv4 Address">{config["ipv4.address"] || EMPTY_VALUE}</Field>
           <Field label="IPv6 Address">{config["ipv6.address"] || EMPTY_VALUE}</Field>
+          {/* Only what the config states: an unset key has a default that differs per network type. */}
+          <Field label="NAT">{addressSwitches(config, "nat")}</Field>
+          <Field label="DHCP">{addressSwitches(config, "dhcp")}</Field>
+          <Field label="MTU">{config["bridge.mtu"] || config["mtu"] || state?.mtu || EMPTY_VALUE}</Field>
           <Field label="RX">
             {rx != null
               ? `${rx} (${counters.packets_received ?? 0} packets)`

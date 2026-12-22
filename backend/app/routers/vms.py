@@ -28,6 +28,7 @@ from app.services.lxd_service import (
     LXDGracefulTimeoutError,
     get_lxd_service,
 )
+from app.services.instance_refusal import instance_refusal
 from app.core.single_flight import single_flight
 from app.services.remote_image_catalog import target_engine, validate_image_server
 from app.core.type_utils import normalize_node_type
@@ -37,6 +38,7 @@ from app.core.dependencies import check_read_only_mode, require_tenant, require_
 from app.core.database import get_db
 from app.core.host_detail import metrics_for_tier, vm_for_tier, vm_list_for_tier
 from app.core.task_scope import caller_tier
+from app.core.tenant_errors import cluster_refusal_text
 from app.core.org_scope import (
     can_view_instance,
     org_scope_dependency,
@@ -559,7 +561,7 @@ async def get_vm(
         # falls to `except Exception` below and answers 500.
         raise HTTPException(status_code=503, detail=str(e))
     except LXDOperationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=cluster_refusal_text(e))
     except Exception as e:
         logger.error(f"Error getting VM {vm_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -621,7 +623,7 @@ async def create_vm(
         )
         raise HTTPException(
             status_code=503 if temporarily_unavailable else 400,
-            detail=str(e),
+            detail=str(e) if temporarily_unavailable else cluster_refusal_text(e),
         )
     except LXDConnectionError as e:
         raise HTTPException(status_code=503, detail=str(e))
@@ -706,9 +708,7 @@ async def start_vm(
             result="failure",
             error_message=str(e)
         )
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, vm_name, request.host)
     except Exception as e:
         logger.error(f"Error starting VM {vm_name}: {e}")
         activity_logger.log_activity(
@@ -811,9 +811,7 @@ async def stop_vm(
             result="failure",
             error_message=str(e)
         )
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, vm_name, request.host)
     except Exception as e:
         logger.error(f"Error stopping VM {vm_name}: {e}")
         activity_logger.log_activity(
@@ -917,9 +915,7 @@ async def restart_vm(
             result="failure",
             error_message=str(e)
         )
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, vm_name, request.host)
     except Exception as e:
         logger.error(f"Error restarting VM {vm_name}: {e}")
         activity_logger.log_activity(
@@ -1025,9 +1021,7 @@ async def delete_vm(
             result="failure",
             error_message=str(e)
         )
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, vm_name, host)
     except Exception as e:
         logger.error(f"Error deleting VM {vm_name}: {e}")
         activity_logger.log_activity(
@@ -1082,9 +1076,7 @@ async def get_instance_metrics(
         logger.warning("Instance metrics temporarily unavailable: %s", e)
         raise HTTPException(status_code=503, detail="Instance metrics are temporarily unavailable")
     except LXDOperationError as e:
-        if "not found" in str(e).lower():
-            raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=400, detail=str(e))
+        raise instance_refusal(e, instance_name, host)
     except Exception as e:
         logger.error(f"Error getting metrics for {instance_name}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

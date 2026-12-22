@@ -9,7 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.core.task_scope import caller_tier
-from app.core.error_sanitizer import sanitize_error
+from app.core.tenant_errors import cluster_refusal_text
 from app.core.lxd_errors import lxd_http_error
 from app.core.lxd_names import LXD_NAME_DESCRIPTION, LXD_NAME_PATTERN
 from app.core.lxd_path import safe_segment
@@ -130,5 +130,5 @@ async def read_snapshot_operation(
         status_code=raw_code if isinstance(raw_code, int) else None,
         # important: a 200 never reaches the 5xx sanitizer, so the daemon's text is redacted here,
         # as /operations/{id} does (lxd_operations.py).
-        err=sanitize_error(metadata.get("err"), limit=500) if metadata.get("err") else None,
+        err=cluster_refusal_text(metadata.get("err"), limit=500) if metadata.get("err") else None,
     )

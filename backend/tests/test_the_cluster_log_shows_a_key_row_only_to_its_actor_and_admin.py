@@ -31,7 +31,7 @@ ROWS: List[Dict[str, Any]] = [
     {"id": "cleanup-theirs", "cluster_id": None, "project": None, "resource_type": "ssh_key_cleanup", "resource_name": None, "actor_email": OTHER},
     {"id": "instance-row", "cluster_id": "nuc1", "project": "default", "resource_type": "instance", "resource_name": "web-01", "actor_email": OTHER},
 ]
-COLUMNS = ("id", "cluster_id", "project", "resource_type", "resource_name", "actor_email")
+COLUMNS = ("id", "cluster_id", "project", "resource_type", "resource_name", "actor_email", "action")
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,7 @@ def engine():
         conn.execute(text(f"CREATE TABLE cluster_log ({', '.join(c + ' TEXT' for c in COLUMNS)})"))
         conn.execute(
             text(f"INSERT INTO cluster_log ({', '.join(COLUMNS)}) VALUES ({', '.join(':' + c for c in COLUMNS)})"),
-            ROWS,
+            [{"action": "ssh_key.create", **row} for row in ROWS],
         )
     return engine
 

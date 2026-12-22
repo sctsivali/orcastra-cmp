@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pylxd.exceptions import LXDAPIException
 
 from app.core.task_scope import caller_tier
+from app.core.tenant_errors import cluster_refusal_text
 from app.core.cache import get_cache_manager
 from app.core.config import get_settings
 from app.core.dependencies import (
@@ -460,7 +461,7 @@ def _raise_create_refused(
             "it isolates."
         )
     else:
-        message = f"The cluster refused the snapshot: {sanitize_error(reason, limit=200)}"
+        message = f"The cluster refused the snapshot: {cluster_refusal_text(reason, limit=200)}"
     _audit(
         "instance.snapshot.create",
         instance_name,
@@ -628,7 +629,7 @@ async def create_snapshot(
             status_code=502,
             detail={
                 "error": "snapshot_terminal_failure",
-                "message": f"The cluster refused the snapshot: {failure_detail}",
+                "message": f"The cluster refused the snapshot: {cluster_refusal_text(failure_detail)}",
             },
         )
 
@@ -791,7 +792,7 @@ async def delete_snapshot(
         )
         raise HTTPException(
             status_code=502,
-            detail=f"The cluster refused the deletion: {failure_detail}",
+            detail=f"The cluster refused the deletion: {cluster_refusal_text(failure_detail)}",
         )
 
     _audit(
@@ -975,7 +976,7 @@ async def restore_snapshot(
             raise HTTPException(status_code=409, detail={**refusal, "message": refusal["message"] + kept})
         raise HTTPException(
             status_code=502,
-            detail=f"The cluster refused the restore: {failure_detail}.{kept}",
+            detail=f"The cluster refused the restore: {cluster_refusal_text(failure_detail).rstrip(".")}.{kept}",
         )
 
     _audit(

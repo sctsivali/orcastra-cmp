@@ -19,6 +19,8 @@ from app.services.lxd_service import (
 )
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core.whole_cluster_access import verify_default_project_write
+from app.core.host_detail import acl_for_tier
+from app.core.task_scope import caller_tier
 from app.core.org_scope import (
     org_scope_dependency,
     verify_cluster_access,
@@ -348,6 +350,8 @@ async def list_network_acls(
                 if acl.used_by:
                     visible_acls.append(acl)
             all_acls = visible_acls
+        tier = caller_tier()
+        all_acls = [acl_for_tier(acl, tier) for acl in all_acls]
         
         return NetworkACLListResponse(
             total=len(all_acls),
@@ -404,7 +408,7 @@ async def get_network_acl(
             raise HTTPException(status_code=403, detail="Access denied to this network ACL")
         if etag:
             http_response.headers["ETag"] = etag
-        return NetworkACLDetail(
+        detail = NetworkACLDetail(
             name=acl_data.get('name', ''),
             description=acl_data.get('description', ''),
             ingress=acl_data.get('ingress', []),
@@ -415,6 +419,7 @@ async def get_network_acl(
             project=acl_data.get('project') or owner,
             etag=etag,
         )
+        return acl_for_tier(detail, caller_tier())
     except HTTPException:
         raise
     except Exception as e:
