@@ -220,6 +220,7 @@ async def run_blocking(
     max_in_flight: Optional[int] = None,
     concurrency_key: Optional[str] = None,
     max_in_flight_per_key: Optional[int] = None,
+    on_abandoned: Optional[Callable[["asyncio.Future[Any]"], None]] = None,
     **kwargs: Any,
 ) -> T:
     """Run ``fn(*args, **kwargs)`` on ``executor`` and stop waiting after ``timeout`` seconds.
@@ -230,6 +231,9 @@ async def run_blocking(
 
     ``concurrency_key`` and ``max_in_flight_per_key`` add a second bound for one upstream
     peer. This prevents a single unavailable cluster from consuming the entire shared pool.
+
+    ``on_abandoned`` receives the still-running call when the caller is cancelled, so a write can
+    act once it ends; a timeout hands the same call over as ``BlockingTimeout.pending``.
 
     Raises BlockingTimeout on expiry and BlockingPoolFull when either bound is saturated.
     Any exception raised by ``fn`` propagates unchanged.
@@ -287,6 +291,8 @@ async def run_blocking(
         raise BlockingTimeout(label, timeout, pending=future) from None
     except asyncio.CancelledError:
         report_late_failure(future, f"blocking call {label}")
+        if on_abandoned is not None:
+            on_abandoned(future)
         raise
     except Exception:
         logger.debug(

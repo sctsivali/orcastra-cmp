@@ -373,15 +373,19 @@ def test_a_failing_audit_writer_leaves_the_answer_unchanged(door: Any, monkeypat
         assert (seen.status, seen.text) == (expected.status_code, str(expected.detail)) and seen.cluster.untouched
 
 
-# Refusals that come before the trust surface stay unrecorded.
+# A refusal that comes before the trust surface is recorded as what it is, never as a trust-store
+# refusal; a malformed request names nothing and is not recorded.
 
 
-def test_refusals_before_the_trust_surface_are_not_recorded(door: Any) -> None:
+def test_refusals_before_the_trust_surface_are_recorded_as_a_missing_grant(door: Any) -> None:
     other = {**EVERY, "cluster_permissions": [{"cluster_id": "cluster-b", "permissions": ["read"], "projects": ["*"]}]}
-    for api_key, method, project, status in ((other, "GET", None, 403), (NARROW, "GET", "tenant-b", 403),
-                                             (EVERY, "HEAD", None, 400), (EVERY, "OPTIONS", None, 400)):
-        seen = door.raw(api_key, method, "/1.0/certificates", project=project)
-        assert seen.status == status and seen.records == [] and seen.cluster.untouched, (seen.status, seen.text)
+    for api_key, project in ((other, None), (NARROW, "tenant-b")):
+        seen = door.raw(api_key, "GET", "/1.0/certificates", project=project)
+        assert seen.status == 403 and seen.cluster.untouched, (seen.status, seen.text)
+        assert [reason for reason, _action in seen.refusals] == ["forbidden"] and len(seen.records) == 1
+    for method in ("HEAD", "OPTIONS"):
+        seen = door.raw(EVERY, method, "/1.0/certificates")
+        assert seen.status == 400 and seen.records == [] and seen.cluster.untouched, (seen.status, seen.text)
 
 
 @pytest.mark.parametrize("path", ["/1.0/./certificates", "/1.0/certificates/..", "/1.0/auth/%2e%2e/instances",
