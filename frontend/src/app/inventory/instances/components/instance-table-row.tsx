@@ -1,6 +1,5 @@
 "use client";
 
-import type { ByteFormat } from "@/lib/byte-format";
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { Lock, Settings } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +12,7 @@ import { TableEmptyValue, TableSubText } from "@/components/ui/table-text";
 import { TagBadge } from "@/components/tag-manager";
 import { useConsoleStore } from "@/lib/console-store";
 import { useTerminalStore } from "@/lib/terminal-store";
+import { hasFixedAddress, rootDiskLabel } from "@/lib/instance-specification";
 import { formatInstanceType } from "@/lib/utils";
 import type { VMInfo } from "@/types/api";
 import { instanceRowActions, type InstancePermission } from "./instance-row-actions";
@@ -49,38 +49,6 @@ export interface InstanceTableRowProps {
   onMove: (instance: VMInfo) => void;
   onRebuild: (instance: VMInfo) => void;
   onDelete: (instance: VMInfo) => void;
-}
-
-/**
- * Whether any NIC on this instance pins its own IPv4 instead of taking one from DHCP.
- *
- * Reads the instance's own devices and its expanded set, because the NIC usually comes from a
- * profile and only appears in the expanded view. An operator reconciling against an IPAM
- * catalogue needs to see which addresses are planned and which are only current.
- */
-function hasFixedAddress(instance: Pick<VMInfo, "devices" | "expanded_devices">): boolean {
-  const sets = [instance.expanded_devices, instance.devices];
-  for (const devices of sets) {
-    for (const device of Object.values(devices ?? {})) {
-      if (device?.type === "nic" && device["ipv4.address"]) return true;
-    }
-  }
-  return false;
-}
-
-// The root disk an instance runs on, after profile expansion: the size, or the pool default
-// when none is set, over the name of the pool it lives in. Whether the size came from the
-// instance or a profile is the Devices tab's question (instance-devices-tab.tsx). The pool is a
-// bare identifier because "Pool <name>" wraps onto two lines at the table's container width.
-function rootDiskLabel(
-  instance: Pick<VMInfo, "devices" | "expanded_devices">,
-  fmt: ByteFormat,
-): { value: string; pool?: string } | null {
-  const effective = instance.expanded_devices?.root ?? instance.devices?.root;
-  if (!effective) return null;
-  const size = String(effective.size ?? "").trim();
-  const pool = String(effective.pool ?? "").trim();
-  return { value: size ? fmt.formatLxdSize(size) : "Pool default", pool: pool || undefined };
 }
 
 const IN_FLIGHT: Record<InstanceAction, string> = {

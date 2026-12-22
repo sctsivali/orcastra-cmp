@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Guard the instance detail split: Overview is static row detail, while Metrics owns live reads.
+ * Guard the instance detail split: Overview and Metrics share one live read, which stops on every
+ * other tab; the specification itself comes from the row and costs no request.
  * The Monitoring chart is the one exception: its top-consumer row is partial, so it opts into
  * hydration unless the cached instance list already holds the full record. This keeps that
  * exception explicit and keeps a dialog opening from making an eager detail request.
@@ -78,9 +79,10 @@ const checks = [
     "Monitoring does not limit hydration to an incomplete top-consumer summary",
   ],
   [
-    /isOpen && !!record && tab === "metrics" && pageVisible,/.test(bodies.dialog) &&
-      !/tab === "metrics" && pageVisible && \w+\.status === "Running"/.test(bodies.dialog),
-    "metrics must be gated by the open Metrics tab and visibility, never by a row status captured at click time",
+    /isOpen && !!record && showsLiveReadings && pageVisible,/.test(bodies.dialog) &&
+      /const showsLiveReadings = tab === "overview" \|\| tab === "metrics";/.test(bodies.dialog) &&
+      !/showsLiveReadings && pageVisible && \w+\.status === "Running"/.test(bodies.dialog),
+    "metrics must be gated by the open Overview or Metrics tab and visibility, never by a row status captured at click time",
   ],
   [
     /live:\s*5 \* 1000/.test(bodies.queryConfig) &&

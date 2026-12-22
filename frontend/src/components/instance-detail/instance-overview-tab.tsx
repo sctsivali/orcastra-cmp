@@ -7,26 +7,40 @@ import { DetailField, DetailGrid, DetailSection } from "@/components/detail/deta
 import { TagBadge } from "@/components/tag-manager";
 import { formatDateTime, formatInstanceType } from "@/lib/utils";
 import { instanceStatusDisplay } from "@/lib/instance-status";
-import type { VMInfo } from "@/types/api";
+import type { InstanceMetrics, VMInfo } from "@/types/api";
 import { inventoryLinks } from "@/lib/inventory-links";
 import { NodeLink } from "@/components/ui/node-link";
 import { usePermissions } from "@/hooks/use-permissions";
+import { BootSecuritySection } from "./overview/boot-security-section";
+import { LiveUsageSection } from "./overview/live-usage-section";
+import { NetworkSection } from "./overview/network-section";
+import { SpecificationsSection } from "./overview/specifications-section";
 
-// What the row already carries: description, architecture, project, timestamps, profiles, tags,
-// the cluster member, and the image the instance came from.
-export function InstanceOverviewTab({ instance }: { instance: VMInfo }) {
+// What this machine is, from the row, then what it is doing, from the dialog's live reading.
+export function InstanceOverviewTab({
+  instance,
+  metrics,
+  metricsError,
+}: {
+  instance: VMInfo;
+  metrics?: InstanceMetrics;
+  metricsError: unknown;
+}) {
   const baseImage = instance.config?.["volatile.base_image"];
   const statusDisplay = instanceStatusDisplay(instance.status);
   // The cluster member is host detail a Tenant does not receive.
   const { isPartner } = usePermissions();
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      <SpecificationsSection instance={instance} />
+      <LiveUsageSection instance={instance} metrics={metrics} error={metricsError} />
+      <NetworkSection instance={instance} />
+      <BootSecuritySection instance={instance} />
+
       <DetailSection title="Identity">
         <DetailGrid cols={3}>
           <DetailField label="Type" value={formatInstanceType(instance.type)} />
-          {/* Raw: formatLabel would render x86_64 as "X86 64". */}
-          <DetailField label="Architecture" value={instance.architecture} mono />
           <DetailField
             label="Status"
             value={<Badge variant={statusDisplay.tone}>{statusDisplay.label}</Badge>}

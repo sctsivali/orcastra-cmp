@@ -74,6 +74,36 @@ class InstanceSpecification(BaseModel):
     gpu_devices: List[str] = Field(default_factory=list)
 
 
+class InstanceInterface(BaseModel):
+    """One network interface after profile expansion, with the addresses the guest reports on it."""
+
+    name: str = Field(..., description="Device name")
+    network: Optional[str] = Field(None, description="Managed network")
+    parent: Optional[str] = Field(None, description="Host interface or bridge; null for Tenant callers")
+    mac: Optional[str] = None
+    ipv4: Optional[List[str]] = Field(None, description="Null when the guest's addresses were not read")
+    ipv6: Optional[List[str]] = None
+    fixed_ipv4: Optional[str] = Field(None, description="IPv4 address reserved on the device")
+    fixed_ipv6: Optional[str] = Field(None, description="IPv6 address reserved on the device")
+
+
+class InstanceEffective(BaseModel):
+    """What an instance runs with once its profiles are applied. Null means not reported."""
+
+    cpu: InstanceLimitSpecification
+    memory: InstanceLimitSpecification
+    root_disk: InstanceRootDiskSpecification
+    gpu_count: Optional[int] = None
+    gpu_devices: List[str] = Field(default_factory=list)
+    autostart: Optional[Literal["on", "off", "unset"]] = Field(
+        None, description="`unset`: a reboot of the host restores the state the instance had before it"
+    )
+    secure_boot: Optional[bool] = Field(None, description="Virtual machines only")
+    nesting: Optional[bool] = Field(None, description="Containers only; null for Tenant callers")
+    privileged: Optional[bool] = Field(None, description="Containers only; null for Tenant callers")
+    interfaces: Optional[List[InstanceInterface]] = None
+
+
 class InstanceSpecificationsResponse(BaseModel):
     """Visible instance specifications plus clusters that could not be read."""
 
@@ -125,6 +155,9 @@ class VMInfo(BaseModel):
             "Devices after profile expansion: what LXD actually applies. Read the effective "
             "root disk from here, since an instance that overrides nothing still has one."
         ),
+    )
+    effective: Optional[InstanceEffective] = Field(
+        None, description="Specifications after profile expansion; absent when the read did not carry them"
     )
     # Internal-only effective values used by the tenant-safe specifications projection. They are
     # excluded from VMInfo responses so the general instance list does not grow a second wire
