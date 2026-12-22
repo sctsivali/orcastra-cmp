@@ -588,6 +588,18 @@ async def create_storage_volume(
         ) from None
 
 
+def _config_to_send(
+    asked: Optional[Dict[str, str]], current: Optional[Dict[str, str]]
+) -> Optional[Dict[str, str]]:
+    """The whole config a volume PUT carries.
+
+    LXD refuses a PUT that drops a `volatile.` key it set itself, so those are carried over.
+    """
+    if asked is None:
+        return current
+    return {**{key: value for key, value in (current or {}).items() if key.startswith("volatile.")}, **asked}
+
+
 @router.put(
     "/{volume_type}/{volume_name}",
     response_model=dict,
@@ -631,10 +643,9 @@ async def update_storage_volume(
         params = _address_params(owner, location) or None
         current = node.get(params=params).json().get("metadata") or {}
         body: Dict[str, object] = {}
-        if config is not None:
-            body["config"] = config
-        elif current.get("config") is not None:
-            body["config"] = current.get("config")
+        kept = _config_to_send(config, current.get("config"))
+        if kept is not None:
+            body["config"] = kept
         if description is not None:
             body["description"] = description
         elif current.get("description") is not None:

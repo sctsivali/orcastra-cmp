@@ -4,7 +4,7 @@ Provides endpoints for managing LXD identities and groups.
 """
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Body
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Literal, Optional, Set
 import logging
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -123,6 +123,19 @@ def _get_auth_type_from_type(identity_type: str) -> str:
         return "oidc"
     # Default to tls for certificate-based types
     return "tls"
+
+
+def _identity_record(client: Any, identity_id: str, auth_type: Optional[str]) -> Dict[str, Any]:
+    """One LXD identity. The daemon files it under its auth method, tried in turn when not named."""
+    for method in (auth_type,) if auth_type else ("tls", "oidc"):
+        try:
+            response = client.api["auth"]["identities"][method][safe_segment(identity_id)].get(timeout=DAEMON_TIMEOUT)
+        except LXDAPIException as refusal:
+            if getattr(refusal.response, "status_code", None) != 404:
+                raise
+            continue
+        return response.json().get("metadata") or {}
+    raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
 
 
 def _known_incus(client: Any) -> bool:
@@ -365,6 +378,7 @@ async def get_identity(
     lxd_service: LXDService = Depends(get_lxd_service),
     db: AsyncSession = Depends(get_db),
     user: AuthenticatedUser = Depends(get_current_user),
+    auth_type: Optional[Literal["tls", "oidc"]] = Query(None, description="Authentication method; both are tried when omitted"),
 ):
     """Get details for a specific identity."""
     verify_cluster_access(host)
@@ -378,10 +392,7 @@ async def get_identity(
                 # The daemon resolves a prefix; only the exact entry is the one asked for.
                 raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
             return _certificate_row(entry, host)
-        response = client.api["auth"]["identities"][safe_segment(identity_id)].get()
-        if response.status_code != 200:
-            raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-        identity_data = response.json().get('metadata', {})
+        identity_data = _identity_record(client, identity_id, auth_type)
         # Same shape as the list route: auth_type is derived from the type, and node is the
         # host validated above.
         return IdentityInfo(

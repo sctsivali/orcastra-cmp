@@ -180,8 +180,15 @@ def audit_error_code(exc: BaseException) -> str:
         return "UNREACHABLE"
     if isinstance(exc, HTTPException):
         return _REFUSAL_CODES.get(exc.status_code, f"HTTP_{exc.status_code}")
-    return type(exc).__name__
+    behind = _wrapped_transport_failure(exc)
+    return audit_error_code(behind) if behind is not None else type(exc).__name__
 
+
+def _wrapped_transport_failure(exc: BaseException) -> Optional[BaseException]:
+    """The transport failure a service-layer error was raised from; a daemon's own answer has none."""
+    if isinstance(exc, (LXDAPIException, HTTPException)):
+        return None
+    return transport_failure_behind(exc)
 
 
 def log_lxd_failure(log: logging.Logger, what: str, exc: BaseException) -> None:
@@ -217,6 +224,9 @@ def cluster_call_error(
         return HTTPException(status_code=503, detail=f"Could not reach {host} while {action}")
     if isinstance(exc, LXDAPIException):
         return lxd_http_error(exc, noun, name)
+    behind = _wrapped_transport_failure(exc)
+    if behind is not None:
+        return lxd_transport_error(behind, host, action)
     return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
 
 

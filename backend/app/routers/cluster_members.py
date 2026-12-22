@@ -17,6 +17,7 @@ from app.services.lxd_service import (
 from pydantic import BaseModel, Field
 from pylxd.exceptions import LXDAPIException
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking, run_peer_read
+from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_errors import cluster_call_error, lxd_transport_error
 from app.core.single_flight import single_flight
 from app.core.cache import (
@@ -481,19 +482,17 @@ async def get_member_resources(
                 status_code=404,
                 detail=f"'{member_name}' is not a cluster member of '{node}'",
             )
-        logger.error(f"Error getting resources for member {member_name} from {node}: {e}")
+        logger.warning(f"{node} refused the resources of member {member_name}: {e}")
         raise HTTPException(
             status_code=502,
-            detail=f"Cluster '{node}' rejected the member resource request: {str(e)}",
-        )
+            detail=f"Cluster '{node}' rejected the member resource request: {sanitize_error(str(e))}",
+        ) from None
     except (requests_exc.ConnectionError, requests_exc.Timeout) as e:
         # important: a read timeout arrives as ConnectionError, not ReadTimeout, because the
         # pooled adapter runs Retry(read=0); lxd_errors.read_timed_out tells the two apart.
-        logger.error(f"Transport failure reading resources for {member_name} from {node}: {e}")
+        logger.warning(f"Transport failure reading resources for {member_name} from {node}: {e}")
         raise lxd_transport_error(e, node, f"reading resources for '{member_name}'") from None
     except Exception as e:
-        logger.error(f"Error getting resources for member {member_name} from {node}: {e}")
-        raise HTTPException(
-            status_code=503,
-            detail=f"Could not get resources for member '{member_name}': {str(e)}"
-        )
+        raise cluster_call_error(
+            logger, e, host=node, action="reading the member resources", noun="Member", name=member_name
+        ) from None

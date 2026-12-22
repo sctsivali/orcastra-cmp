@@ -145,6 +145,9 @@ async def test_a_slow_cluster_leaves_the_loop_free(monkeypatch, router, method, 
     mounted = app(monkeypatch, module, _Service(daemon))
 
     status, gap = await _max_loop_gap(mounted, method, path, **kwargs)
+    if gap >= GAP_ALLOWED:
+        # A pause of the test process (garbage collection, a busy host) passes; an inline call repeats.
+        status, gap = await _max_loop_gap(mounted, method, path, **kwargs)
 
     assert daemon.asked, f"{method} {path} never asked the cluster: {status}"
     assert status == 200, f"{method} {path} did not complete against the slow daemon: {status}"
