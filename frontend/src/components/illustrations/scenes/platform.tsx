@@ -181,7 +181,7 @@ export function MonitoringIllustration(props: IllustrationProps) {
       field="teal"
       backdrop={
         <>
-          <Fill tone="teal-deep" d="M-60 150C-20 84 24 128 70 118C128 105 132 40 230 60V400H-60Z" />
+          <Fill tone="teal-deep" d="M-60 150C-20 84 24 128 70 118C128 105 132 40 230 60V1020H-60Z" />
           <Fill tone="aqua" d={ellipse(168, -4, 20)} />
           <Stars at={[[-20, 20, 10], [-4, 104, 6], [178, 96, 8]]} tone="mustard" />
         </>
@@ -218,7 +218,7 @@ export function SecurityIllustration(props: IllustrationProps) {
       backdrop={
         <>
           <g className="illo-tint">
-            <Fill tone="cream" d={rays(80, 62, 420, 14, 0.5, 6)} />
+            <Fill tone="cream" d={rays(80, 62, 1800, 14, 0.5, 6)} />
           </g>
           <Stars at={[[-14, 22, 9], [176, 88, 10], [168, 12, 6]]} tone="terracotta" />
         </>
@@ -250,8 +250,8 @@ export function GetStartedIllustration(props: IllustrationProps) {
         <>
           <Fill tone="mustard" d={ellipse(214, 30, 40)} />
           <Sputnik cx={214} cy={30} inner={46} outer={62} count={16} tone="terracotta" />
-          <Fill tone="aqua" d="M-900 60C-700 10 -560 40 -420 62C-300 80 -210 20 -110 40C-20 58 20 90 120 74C230 56 300 26 420 52C560 84 700 20 1060 50V130H-900Z" />
-          <Fill tone="teal" d="M-900 96C-640 60 -420 104 -260 84C-150 70 -60 78 30 96C160 118 280 72 440 88C620 104 780 70 1060 92V130H-900Z" />
+          <Fill tone="aqua" d="M-1500 60H-900C-700 10 -560 40 -420 62C-300 80 -210 20 -110 40C-20 58 20 90 120 74C230 56 300 26 420 52C560 84 700 20 1060 50H1660V130H-1500Z" />
+          <Fill tone="teal" d="M-1500 96H-900C-640 60 -420 104 -260 84C-150 70 -60 78 30 96C160 118 280 72 440 88C620 104 780 70 1060 92H1660V130H-1500Z" />
           <Fill tone="terracotta" d={FLOOR_FIELD} />
           <Fill tone="terracotta-deep" d="M52 110H96L150 220H-40Z" />
           {[[-210, 62], [-188, 84], [-164, 56], [-74, 70], [256, 66], [278, 92], [304, 60], [388, 76]].map(([x, h]) => (

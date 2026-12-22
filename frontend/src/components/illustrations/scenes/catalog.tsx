@@ -60,7 +60,7 @@ export function EcosystemIllustration(props: IllustrationProps) {
       patch={1}
       backdrop={
         <>
-          <Fill tone="cream" d="M-60 132C-30 96 10 122 50 112C100 100 130 124 220 92V400H-60Z" />
+          <Fill tone="cream" d="M-60 132C-30 96 10 122 50 112C100 100 130 124 220 92V1020H-60Z" />
           <Line d="M80 4V-900" />
           <Stars at={[[-18, 6, 8], [178, 14, 9], [176, 78, 6]]} tone="terracotta" />
         </>
@@ -127,7 +127,7 @@ export function KeyVaultIllustration(props: IllustrationProps) {
       field="blush"
       backdrop={
         <>
-          <Fill tone="terracotta" d="M-60 90C-10 60 30 104 80 88C130 72 160 96 240 70V400H-60Z" />
+          <Fill tone="terracotta" d="M-60 90C-10 60 30 104 80 88C130 72 160 96 240 70V1020H-60Z" />
           <Fill tone="mustard" d={ellipse(160, 112, 24)} />
           <Stars at={[[-20, 42, 7], [180, 40, 9], [4, 118, 6]]} />
         </>

@@ -1,8 +1,8 @@
 /* Card illustrations: flat, mid-century modern prints.
 
-   A short set of inks (indigo, mustard, terracotta, teal, walnut and their tints, on cream paper) with a dark key line.
-   Indigo is the brand's and turns by --personalization-accent-hue-shift (0deg for the shipped
-   accent), so a deployment branded red gets red where Orcastra has indigo. The other inks stay as
+   A short set of inks (indigo, mustard, terracotta, teal, walnut and their tints, on cream paper)
+   with a dark key line. Indigo is the brand's and turns by --personalization-accent-hue-shift
+   (0deg for the shipped accent), so a deployment branded red gets red where Orcastra has indigo. The other inks stay as
    mixed: turning all of them together would keep neither the brand nor the harmony. The orca loader
    is the brand mark and never turns.
 
