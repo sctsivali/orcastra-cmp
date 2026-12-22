@@ -34,6 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import {
+  isWriteOutcomeUnknown,
   useCreateNetworkACL,
   useNetworkACLForEdit,
   useProjects,
@@ -236,6 +237,12 @@ export function AclFormDialog({
         // Someone saved this ACL after it was read. The form keeps the operator's edits on
         // screen until they choose Reload, so nothing is lost silently either way.
         setStale(true);
+      } else if (isWriteOutcomeUnknown(e)) {
+        // The rules stay on screen: if the save did not land, nothing is lost.
+        setError(
+          `${host} has not confirmed the save yet, so it may still be applying. ` +
+            "The ACL list refreshes on its own; check it before saving again.",
+        );
       } else {
         setError(e instanceof Error ? e.message : "Failed to save the network ACL");
       }

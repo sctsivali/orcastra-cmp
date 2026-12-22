@@ -46,6 +46,7 @@ import { useToast } from "@/hooks/use-toast";
 import { getResourceBasePath, getValidEntitlements, getEntitlementLabel } from "@/lib/lxd-entitlements";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { 
+  isWriteOutcomeUnknown,
   useCreateGroup, 
   useProjects, 
   useInstances, 
@@ -306,6 +307,13 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
       onOpenChange(false);
       onSaved?.(created);
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still creating group",
+          description: `${formData.node} has not confirmed it yet. Check the group list before trying again.`,
+        });
+        return;
+      }
       toast({
         title: "Could not create group",
         description: error.message || "Try again.",

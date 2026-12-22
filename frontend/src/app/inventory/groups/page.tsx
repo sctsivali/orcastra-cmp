@@ -50,7 +50,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { IdentityInfo, IdentityListResponse } from "@/types/api";
 import { useToast } from "@/hooks/use-toast";
-import { useGroups, useDeleteGroup, useIdentities } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useGroups, useDeleteGroup, useIdentities } from "@/hooks/use-lxd";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { useRequireRole } from "@/hooks/use-require-role";
 import { Role } from "@/types/rbac";
@@ -196,6 +196,12 @@ function GroupsContent() {
 
       refetch();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still deleting group",
+          description: `${groupToDelete.node} has not confirmed it yet. "${groupToDelete.name}" leaves the list when the delete finishes.` });
+        return;
+      }
       toast({
         title: "Could not delete group",
         description: error.message || "Try again.",

@@ -35,7 +35,7 @@ import {
 import { Info, Trash2, MoreVertical } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
-import { useIdentities, useDeleteIdentity } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useIdentities, useDeleteIdentity } from "@/hooks/use-lxd";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { useRequireRole } from "@/hooks/use-require-role";
 import { Role } from "@/types/rbac";
@@ -133,6 +133,12 @@ function IdentitiesContent() {
         title: "Identity deleted" });
       refetch();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still deleting identity",
+          description: `${identityToDelete.node} has not confirmed it yet. The identity leaves the list when the delete finishes.` });
+        return;
+      }
       toast({
         title: "Could not delete identity",
         description: error.message || "Try again.",

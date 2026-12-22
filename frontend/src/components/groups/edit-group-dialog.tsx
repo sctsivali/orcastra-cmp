@@ -59,7 +59,8 @@ import {
   useStoragePools,
   useIdentities,
   useGroup,
-  useClusters
+  useClusters,
+  isWriteOutcomeUnknown,
 } from "@/hooks/use-lxd";
 import { GroupInfo, IdentityInfo, IdentityListResponse } from "@/types/api";
 import { cn, plural } from "@/lib/utils";
@@ -289,6 +290,13 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
       await refetchGroup();
       onRefresh();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still updating group description",
+          description: `${workingNode} has not confirmed it yet. Reopen the group in a moment to check it.`,
+        });
+        return;
+      }
       toast({
         title: "Could not update group description",
         description: error.message || "Try again.",
@@ -299,7 +307,7 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
 
   const handleSavePermissions = async () => {
     try {
-      await updateGroupMutation.mutateAsync({
+      const saved = await updateGroupMutation.mutateAsync({
         name: currentGroup?.name || group?.name || "",
         data: {
           permissions,
@@ -307,9 +315,22 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
         host: workingNode,
       });
 
-      toast({
-        title: "Group permissions updated",
-      });
+      // LXD refuses a permission on its own (ex; one in a project the group cannot view) and
+      // keeps the others.
+      const notSaved: Permission[] = saved?.not_saved ?? [];
+      if (notSaved.length > 0) {
+        toast({
+          title: `${plural(notSaved.length, "permission")} not saved`,
+          description: `The cluster did not accept ${notSaved
+            .map((p) => `${p.entitlement} on ${p.entity_type} ${getResourceNameFromUrl(p.url)}`)
+            .join(", ")}. The others are saved.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Group permissions updated",
+        });
+      }
 
       setIsPermissionsDirty(false);
       
@@ -325,6 +346,13 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
       
       onRefresh();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still saving group permissions",
+          description: `${workingNode} has not confirmed it yet, and permissions are saved one at a time. Your list stays here; reopen the group in a moment to check it.`,
+        });
+        return;
+      }
       toast({
         title: "Could not save group permissions",
         description: error.message || "Try again.",
@@ -458,6 +486,13 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
       
       onRefresh();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still adding identity to group",
+          description: `${workingNode} has not confirmed it yet. The list refreshes on its own.`,
+        });
+        return;
+      }
       toast({
         title: "Could not add identity to group",
         description: error.message || "Try again.",
@@ -505,6 +540,13 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
       
       onRefresh();
     } catch (error: any) {
+      if (isWriteOutcomeUnknown(error)) {
+        toast({
+          title: "Still removing identity from group",
+          description: `${workingNode} has not confirmed it yet. The list refreshes on its own.`,
+        });
+        return;
+      }
       toast({
         title: "Could not remove identity from group",
         description: error.message || "Try again.",
