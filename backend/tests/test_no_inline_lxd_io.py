@@ -127,15 +127,15 @@ BASELINE = {
     "app/routers/networks.py": 0,
     "app/routers/profiles.py": 0,
     "app/routers/storage_pools.py": 0,
+    "app/routers/network_acls.py": 0,
+    "app/routers/storage_volumes.py": 0,
     # Still inline: each a stall of up to the socket timeout per request on a slow cluster.
-    "app/routers/cluster_members.py": 2,
+    "app/routers/cluster_members.py": 0,
     "app/routers/cluster_registration.py": 1,
-    "app/routers/lxd_server.py": 2,
-    "app/routers/lxd_warnings.py": 3,
+    "app/routers/lxd_server.py": 0,
+    "app/routers/lxd_warnings.py": 0,
     "app/routers/my_keys.py": 2,
-    "app/routers/network_acls.py": 12,
     "app/routers/permissions.py": 23,
-    "app/routers/storage_volumes.py": 4,
     "app/services/tag_service.py": 9,
 }
 

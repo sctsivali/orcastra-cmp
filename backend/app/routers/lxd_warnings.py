@@ -1,7 +1,7 @@
 """LXD warnings, and the combined system feed (certificates, connectivity, host kernels)."""
 
 from fastapi import APIRouter, HTTPException, Depends, Query
-from typing import Dict, Optional, List
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 from datetime import datetime, timezone
@@ -30,7 +30,10 @@ from app.core.org_scope import (
     apply_cluster_filter,
     project_is_visible,
 )
-from app.services.lxd.lazy_client import client_for
+from app.core.blocking import run_peer_read, run_peer_write
+from app.core.lxd_errors import cluster_call_error
+from app.services.lxd.lazy_client import connect_or_get_client
+from app.services.write_audit import audited_write, current_write
 from app.models.kernel_advisory_schemas import KernelAdvisoryWarning
 from app.services.kernel_advisory_report import (
     build_kernel_report,
@@ -62,6 +65,11 @@ KERNEL_FEED_WALL_SECONDS = 12.0
 # is kept for less, so a recovery shows within the healer's cadence.
 WARNINGS_CACHE_TTL = 60
 WARNINGS_DEGRADED_TTL = 30
+
+
+# One delete with a 30 s read timeout. Several rows are dismissed at once, so they take turns.
+WARNING_WRITE_WALL_SECONDS = 40.0
+WARNING_TURN_SECONDS = 20.0
 
 
 class WarningInfo(BaseModel):
@@ -251,40 +259,43 @@ async def get_warning(
     lxd_service: LXDService = Depends(get_lxd_service),
 ):
     """Get details for a specific warning."""
-    try:
-        verify_cluster_access(host)
-        client = require_client(await client_for(lxd_service, host), host)
-        warning_response = client.api.warnings[safe_segment(warning_uuid)].get(timeout=(5, 30))
-        
-        if warning_response.status_code == 200:
-            warning_data = warning_response.json().get('metadata', {})
-            # LXD reports location "none" on a standalone server; use the cluster name.
-            raw_location = warning_data.get('location', '')
-            location = raw_location if raw_location and raw_location.lower() != "none" else host
-            project = warning_data.get('project', '') or 'default'
-            if not check_tenant_permission(host, project, None, "view"):
-                raise HTTPException(status_code=403, detail="Access denied to this warning")
-            
-            return WarningInfo(
-                uuid=warning_data.get('uuid', ''),
-                location=location,
-                source_node=host,
-                project=project,
-                type=warning_data.get('type', ''),
-                count=warning_data.get('count', 0),
-                first_seen_at=warning_data.get('first_seen_at', ''),
-                last_seen_at=warning_data.get('last_seen_at', ''),
-                last_message=warning_data.get('last_message', ''),
-                severity=warning_data.get('severity', ''),
-                status=warning_data.get('status', '')
-            )
-        else:
+    verify_cluster_access(host)
+
+    def _read() -> Dict[str, Any]:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
+        response = client.api.warnings[safe_segment(warning_uuid)].get(timeout=(5, 30))
+        if response.status_code != 200:
             raise HTTPException(status_code=404, detail=f"Warning {warning_uuid} not found")
+        return response.json().get('metadata', {})
+
+    try:
+        warning_data = await run_peer_read(_read, peer=host, label=f"warning.read[{host}]")
+        # LXD reports location "none" on a standalone server; use the cluster name.
+        raw_location = warning_data.get('location', '')
+        location = raw_location if raw_location and raw_location.lower() != "none" else host
+        project = warning_data.get('project', '') or 'default'
+        if not check_tenant_permission(host, project, None, "view"):
+            raise HTTPException(status_code=403, detail="Access denied to this warning")
+
+        return WarningInfo(
+            uuid=warning_data.get('uuid', ''),
+            location=location,
+            source_node=host,
+            project=project,
+            type=warning_data.get('type', ''),
+            count=warning_data.get('count', 0),
+            first_seen_at=warning_data.get('first_seen_at', ''),
+            last_seen_at=warning_data.get('last_seen_at', ''),
+            last_message=warning_data.get('last_message', ''),
+            severity=warning_data.get('severity', ''),
+            status=warning_data.get('status', '')
+        )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting warning {warning_uuid}: {e}")
-        raise HTTPException(status_code=404, detail=f"Warning {warning_uuid} not found")
+        raise cluster_call_error(
+            logger, e, host=host, action="reading the warning", noun="Warning", name=warning_uuid
+        ) from None
 
 
 @router.delete(
@@ -293,6 +304,7 @@ async def get_warning(
     summary="Delete warning",
     description="Delete/dismiss a warning.",
 )
+@audited_write("warning.delete", "warning", target="warning_uuid")
 async def delete_warning(
     warning_uuid: str,
     host: str = Query(..., description="Target cluster"),
@@ -303,43 +315,58 @@ async def delete_warning(
 ):
     """Delete a warning."""
     verify_cluster_access(host)
+
+    def _read() -> Tuple[Any, Dict[str, Any]]:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
+        stored = client.api.warnings[safe_segment(warning_uuid)].get(timeout=(5, 30))
+        return client, ((stored.json() or {}).get("metadata") or {} if stored.status_code == 200 else {})
+
+    def _delete(client: Any) -> None:
+        response = client.api.warnings[safe_segment(warning_uuid)].delete(timeout=(5, 30))
+        if response.status_code not in (200, 202):
+            raise HTTPException(status_code=500, detail="Could not delete warning")
+        current_write().succeeded()
+
+    def _forget() -> None:
+        # Both warning feeds are cached; the dismissed row must not come back on them.
+        get_cache_manager().invalidate_resource_cache("warnings")
+
     try:
-        client = require_client(await client_for(lxd_service, host), host)
         # important: judged by the warning's own project before it is dismissed. The list hides
         # another project's warnings, and a server-scope one (no project) belongs to the whole
         # cluster, so a UUID alone must not dismiss either on a cluster another party holds.
-        try:
-            stored = client.api.warnings[safe_segment(warning_uuid)].get(timeout=(5, 30))
-        except Exception as exc:  # noqa: BLE001 - pylxd raises on a 404 rather than returning it
-            missing = getattr(getattr(exc, "response", None), "status_code", None) == 404
-            raise HTTPException(
-                status_code=404 if missing else 502,
-                detail="Warning not found" if missing else "Could not read the warning from the cluster",
-            ) from exc
-        warning = (stored.json() or {}).get("metadata") or {} if stored.status_code == 200 else {}
+        client, warning = await run_peer_read(_read, peer=host, label=f"warning.read[{host}]")
         if not warning:
             raise HTTPException(status_code=404, detail="Warning not found")
+        current_write().details.update(type=warning.get("type") or "")
         if warning.get("project"):
+            current_write().project = warning["project"]
             if not project_is_visible(host, warning["project"]):
                 raise HTTPException(status_code=404, detail="Warning not found")
         else:
             await verify_whole_cluster_access(host, db, _rbac)
-        response = client.api.warnings[safe_segment(warning_uuid)].delete(timeout=(5, 30))
-        
-        if response.status_code in [200, 202]:
-            # Both warning feeds are cached; the dismissed row must not come back on them.
-            get_cache_manager().invalidate_resource_cache("warnings")
-            return {
-                "success": True,
-                "message": f"Warning {warning_uuid} deleted successfully"
-            }
-        else:
-            raise HTTPException(status_code=500, detail="Could not delete warning")
+        await run_peer_write(
+            _delete,
+            client,
+            peer=host,
+            lane="warning",
+            label=f"warning.delete[{host}]",
+            timeout=WARNING_WRITE_WALL_SECONDS,
+            wait_for_turn=WARNING_TURN_SECONDS,
+            after_cancel=_forget,
+        )
+        _forget()
+        return {
+            "success": True,
+            "message": f"Warning {warning_uuid} deleted successfully"
+        }
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error deleting warning {warning_uuid}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        current_write().failed(e)
+        raise cluster_call_error(
+            logger, e, host=host, action="dismissing the warning", noun="Warning", name=warning_uuid
+        ) from None
 
 
 @router.get(

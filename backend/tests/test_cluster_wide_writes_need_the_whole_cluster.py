@@ -125,6 +125,9 @@ def test_every_network_and_acl_write_asks_after_resolving_the_owner() -> None:
                            (network_acls, ("create_network_acl", "update_network_acl", "delete_network_acl"))):
         for name in writes:
             source = inspect.getsource(getattr(module, name))
+            if module is network_acls:
+                assert "await _acl_write_target(lxd_service, host, project, db, _rbac)" in source, name
+                source = inspect.getsource(network_acls._acl_write_target).replace("db, user)", "db, _rbac)")
             assert "await verify_default_project_write(host, owner, db, _rbac)" in source, name
             assert source.index("project_is_visible(host, owner)") < source.index("verify_default_project_write"), name
 
@@ -158,10 +161,10 @@ async def test_a_warning_outside_ones_reach_is_not_dismissed(scope, monkeypatch,
 
     db, warnings = await _world(), _Warnings(project)
 
-    async def _client(_service: Any, _host: str) -> Any:
+    def _client(_service: Any, _host: str) -> Any:
         return SimpleNamespace(api=SimpleNamespace(warnings=warnings))
 
-    monkeypatch.setattr(lxd_warnings, "client_for", _client)
+    monkeypatch.setattr(lxd_warnings, "connect_or_get_client", _client)
     with pytest.raises(HTTPException) as caught:
         await lxd_warnings.delete_warning("w1", cluster, None, None, _user(SELLER), db)
     assert caught.value.status_code == expected and warnings.deleted == []
@@ -172,10 +175,10 @@ async def test_a_warning_in_ones_own_reach_is_dismissed(scope, monkeypatch) -> N
 
     db, warnings = await _world(), _Warnings("")
 
-    async def _client(_service: Any, _host: str) -> Any:
+    def _client(_service: Any, _host: str) -> Any:
         return SimpleNamespace(api=SimpleNamespace(warnings=warnings))
 
-    monkeypatch.setattr(lxd_warnings, "client_for", _client)
+    monkeypatch.setattr(lxd_warnings, "connect_or_get_client", _client)
     monkeypatch.setattr(lxd_warnings, "get_cache_manager", lambda: SimpleNamespace(invalidate_resource_cache=lambda *a, **k: None))
     await lxd_warnings.delete_warning("w1", OWN, None, None, _user(SELLER), db)
     assert warnings.deleted == ["w1"]

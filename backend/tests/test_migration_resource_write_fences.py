@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.services import write_audit
 from app.core import blocking
 from app.core.blocking import BlockingTimeout
 from app.routers import lxd_server, network_acls, networks, profiles, projects
@@ -44,6 +45,13 @@ WRITE_HANDLERS = (
 )
 
 
+# The step these handlers share to resolve and check a write's owner; it holds the fence.
+SHARED_TARGETS = {
+    network_acls: network_acls._acl_write_target,
+    storage_volumes: storage_volumes._volume_write_target,
+}
+
+
 def _call_names(function: Any) -> list[tuple[str, ast.Call]]:
     tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
     calls: list[tuple[str, ast.Call]] = []
@@ -69,6 +77,14 @@ def test_every_migration_sensitive_write_uses_the_request_db_and_cluster_seriali
     assert isinstance(serializer_calls[0].args[0], ast.Name)
     assert serializer_calls[0].args[0].id == "db"
 
+    target = SHARED_TARGETS.get(inspect.getmodule(handler))
+    if target is not None:
+        locked = next(
+            node for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(handler))))
+            if isinstance(node, ast.AsyncWith)
+        )
+        assert target.__name__ in ast.unparse(locked.body[0]), "the fence must be read first, under the lock"
+        calls = _call_names(target)
     fence_calls = [call for name, call in calls if name.startswith("assert_") and "migration_fenced" in name]
     assert fence_calls
     for call in fence_calls:
@@ -249,7 +265,7 @@ async def test_acl_delete_checks_the_effective_inherited_owner_inside_the_lock(
 
     client = SimpleNamespace(api=API())
 
-    async def get_client(*_args: Any, **_kwargs: Any) -> Any:
+    def get_client(*_args: Any, **_kwargs: Any) -> Any:
         assert state["held"]
         return client
 
@@ -269,14 +285,14 @@ async def test_acl_delete_checks_the_effective_inherited_owner_inside_the_lock(
         events.append("wait")
 
     monkeypatch.setattr(network_acls, "serialize_cluster_configuration", configuration_lock)
-    monkeypatch.setattr(network_acls, "client_for", get_client)
+    monkeypatch.setattr(network_acls, "connect_or_get_client", get_client)
     monkeypatch.setattr(network_acls, "require_client", lambda value, _host: value)
     monkeypatch.setattr(network_acls, "resolve_owner", owner)
     monkeypatch.setattr(network_acls, "project_is_visible", lambda *_args: True)
     monkeypatch.setattr(network_acls, "verify_cluster_access", lambda _host: None)
     monkeypatch.setattr(network_acls, "assert_project_not_migration_fenced", fence)
     monkeypatch.setattr(network_acls, "wait_for_lxd_operation", wait)
-    monkeypatch.setattr(network_acls.activity_logger, "log_activity", lambda **_kwargs: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **_kwargs: None)
 
     result = await network_acls.delete_network_acl(
         acl_name="allow-web",
@@ -321,11 +337,11 @@ async def test_volume_update_addresses_and_fences_the_effective_owner(
             seen["get_params"] = params
             return _Response({"config": {}, "description": "before"})
 
-        def put(self, *, json: dict[str, Any], params: dict[str, str]) -> None:
+        def put(self, *, json: dict[str, Any], params: dict[str, str], timeout: Any = None) -> None:
             assert state["held"]
             seen["put"] = (json, params)
 
-    async def get_client(*_args: Any, **_kwargs: Any) -> object:
+    def get_client(*_args: Any, **_kwargs: Any) -> object:
         return object()
 
     async def fence(**kwargs: Any) -> None:
@@ -333,7 +349,7 @@ async def test_volume_update_addresses_and_fences_the_effective_owner(
         seen.setdefault("fences", []).append(kwargs)
 
     monkeypatch.setattr(storage_volumes, "serialize_cluster_configuration", configuration_lock)
-    monkeypatch.setattr(storage_volumes, "client_for", get_client)
+    monkeypatch.setattr(storage_volumes, "connect_or_get_client", get_client)
     monkeypatch.setattr(storage_volumes, "require_client", lambda value, _host: value)
     monkeypatch.setattr(storage_volumes, "resolve_owner", lambda *_args: "default")
     monkeypatch.setattr(storage_volumes, "project_is_visible", lambda *_args: True)
@@ -399,7 +415,7 @@ async def test_server_config_waits_for_completion_under_the_cluster_fence(
             events.append("put")
             return response
 
-    async def get_client(*_args: Any, **_kwargs: Any) -> Any:
+    def get_client(*_args: Any, **_kwargs: Any) -> Any:
         return SimpleNamespace(api=API())
 
     def wait(_client: Any, observed: Any, **_kwargs: Any) -> None:
@@ -409,7 +425,7 @@ async def test_server_config_waits_for_completion_under_the_cluster_fence(
 
     monkeypatch.setattr(lxd_server, "serialize_cluster_configuration", configuration_lock)
     monkeypatch.setattr(lxd_server, "assert_cluster_not_migration_fenced", fence)
-    monkeypatch.setattr(lxd_server, "client_for", get_client)
+    monkeypatch.setattr(lxd_server, "connect_or_get_client", get_client)
     monkeypatch.setattr(lxd_server, "require_client", lambda value, _host: value)
     monkeypatch.setattr(lxd_server, "wait_for_lxd_operation", wait)
     monkeypatch.setattr(lxd_server, "verify_cluster_access", lambda _host: None)

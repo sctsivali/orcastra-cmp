@@ -4,7 +4,7 @@ Cluster member endpoints: the member list, one member's record and one member's 
 
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Depends, Query
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 
 import requests.exceptions as requests_exc
@@ -16,8 +16,8 @@ from app.services.lxd_service import (
 )
 from pydantic import BaseModel, Field
 from pylxd.exceptions import LXDAPIException
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
-from app.core.lxd_errors import lxd_transport_error
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking, run_peer_read
+from app.core.lxd_errors import cluster_call_error, lxd_transport_error
 from app.core.single_flight import single_flight
 from app.core.cache import (
     CAPACITY_GENERATION_KIND,
@@ -46,7 +46,7 @@ from app.core.org_scope import (
     project_is_visible,
 )
 from app.core.tenant_visibility import tenant_acl_has_permission
-from app.services.lxd.lazy_client import client_for
+from app.services.lxd.lazy_client import connect_or_get_client
 from app.core.lxd_path import safe_segment
 from app.core.member_names import member_name_path
 from app.services.lxd.node_resources import PoolReading
@@ -156,16 +156,24 @@ async def list_cluster_members(
         return ClusterMembersResponse(**cached_data)
     members_generation = _resource_generation(cache, _CLUSTER_MEMBERS_CACHE_KIND)
     
-    try:
+    def _read() -> Optional[List[Any]]:
+        """The cluster's member records, or None when the host is not clustered."""
         # important: an unreachable cluster answers 503. is_clustered=False would render as
         # "Not a Clustered Node" and make an outage read as a configuration fact.
-        client = require_client(await client_for(lxd_service, node), node)
+        client = require_client(connect_or_get_client(lxd_service, node), node)
+        if not client.host_info.get("environment", {}).get("server_clustered", False):
+            return None
+        # Without recursion=1 LXD returns member URLs instead of full objects.
+        body = client.api.cluster.members.get(params={"recursion": 1}).json()
+        records = body.get("metadata") if isinstance(body, dict) else body
+        if not isinstance(records, list):
+            # important: never an empty list. "No members" on a clustered host reads as a fact.
+            raise HTTPException(status_code=502, detail=f"{node} did not return a member list")
+        return records
 
-        host_info = client.host_info
-        environment = host_info.get("environment", {})
-        is_clustered = environment.get("server_clustered", False)
-        
-        if not is_clustered:
+    try:
+        records = await run_peer_read(_read, peer=node, label=f"cluster_members.read[{node}]")
+        if records is None:
             return ClusterMembersResponse(
                 node=node,
                 is_clustered=False,
@@ -173,83 +181,54 @@ async def list_cluster_members(
                 members=[],
                 total=0
             )
-        
-        try:
-            # Without recursion=1 LXD returns member URLs instead of full objects.
-            response = client.api.cluster.members.get(params={"recursion": 1})
-            response_data = response.json()
 
-            if isinstance(response_data, dict):
-                members_data = response_data.get("metadata", [])
-            elif isinstance(response_data, list):
-                members_data = response_data
-            else:
-                logger.warning(f"Unexpected response format: {type(response_data)}")
-                members_data = []
-            
-            logger.info(f"Got {len(members_data)} cluster members from {node}")
-            
-            members = []
-            for member_data in members_data:
-                if not isinstance(member_data, dict):
-                    logger.warning(f"Skipping non-dict member data: {member_data}")
-                    continue
-
-                # LXD reports roles as a list, ex; ["database-leader", "database"].
-                roles = member_data.get("roles", [])
-                
-                member = ClusterMember(
-                    server_name=member_data.get("server_name", "unknown"),
-                    url=member_data.get("url", ""),
-                    database=member_data.get("database", False),
-                    status=member_data.get("status", "Online"),
-                    message=member_data.get("message", "Fully operational"),
-                    roles=roles,
-                    architecture=member_data.get("architecture"),
-                    failure_domain=member_data.get("failure_domain", "default"),
-                    description=member_data.get("description"),
-                    groups=member_data.get("groups", [])
-                )
-                members.append(member)
-                logger.debug(f"Added member: {member.server_name} with roles: {roles}")
-            
-            response = ClusterMembersResponse(
-                node=node,
-                is_clustered=True,
-                cluster_enabled=True,
-                members=members,
-                total=len(members)
-            )
-            
-            if (
-                _resource_generation(cache, _CLUSTER_MEMBERS_CACHE_KIND)
-                == members_generation
-            ):
-                cache.set("api_responses", cache_key, response.model_dump(), ttl=180)
-                logger.debug("Cached cluster members for 180 seconds")
-            else:
-                logger.info("Not caching cluster members: membership changed during the read")
-            
-            return response
-            
-        except Exception as e:
-            logger.error(f"Error fetching cluster members from {node}: {e}")
-            # Clustered, but the member list could not be read: answer an empty list.
-            return ClusterMembersResponse(
-                node=node,
-                is_clustered=True,
-                cluster_enabled=True,
-                members=[],
-                total=0
-            )
-        
+        members = [
+            _member_of(record, record.get("server_name", "unknown")) for record in records if isinstance(record, dict)
+        ]
+        response = ClusterMembersResponse(
+            node=node,
+            is_clustered=True,
+            cluster_enabled=True,
+            members=members,
+            total=len(members)
+        )
+        if (
+            _resource_generation(cache, _CLUSTER_MEMBERS_CACHE_KIND)
+            == members_generation
+        ):
+            cache.set("api_responses", cache_key, response.model_dump(), ttl=180)
+            logger.debug("Cached cluster members for 180 seconds")
+        else:
+            logger.info("Not caching cluster members: membership changed during the read")
+        return response
     except HTTPException:
         # important: let require_client's 503 through; the broad handler below would turn it
         # into a 500.
         raise
     except Exception as e:
-        logger.error(f"Error getting cluster members for {node}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise cluster_call_error(
+            logger, e, host=node, action="reading the cluster members", noun="Cluster", name=node
+        ) from None
+
+
+def _member_of(record: Dict[str, Any], name: str) -> ClusterMember:
+    """One member as LXD records it.
+
+    Roles come from LXD as a list, ex; ["database-leader", "database"]. The `database` flag is set
+    on every database member, so a role derived from it would name each of them leader.
+    """
+    return ClusterMember(
+        server_name=record.get("server_name", name),
+        url=record.get("url", ""),
+        database=record.get("database", False),
+        status=record.get("status", "Online"),
+        message=record.get("message", "Fully operational"),
+        roles=record.get("roles", []) or [],
+        architecture=record.get("architecture"),
+        failure_domain=record.get("failure_domain", "default"),
+        description=record.get("description"),
+        groups=record.get("groups", [])
+    )
 
 
 @router.get(
@@ -265,34 +244,21 @@ async def get_cluster_member(
 ):
     """Get details for a specific cluster member."""
     verify_cluster_access(node)
+
+    def _read() -> Dict[str, Any]:
+        client = require_client(connect_or_get_client(lxd_service, node), node)
+        return client.api.cluster.members[safe_segment(member_name)].get().json().get("metadata", {})
+
     try:
-        client = require_client(await client_for(lxd_service, node), node)
-
-        response = client.api.cluster.members[safe_segment(member_name)].get()
-        member_data = response.json().get("metadata", {})
-
-        # Roles come from LXD, as in the list above. The `database` flag is set on every
-        # database member, so a role derived from it would name each of them leader.
-        return ClusterMember(
-            server_name=member_data.get("server_name", member_name),
-            url=member_data.get("url", ""),
-            database=member_data.get("database", False),
-            status=member_data.get("status", "Online"),
-            message=member_data.get("message", "Fully operational"),
-            roles=member_data.get("roles", []) or [],
-            architecture=member_data.get("architecture"),
-            failure_domain=member_data.get("failure_domain", "default"),
-            description=member_data.get("description"),
-            groups=member_data.get("groups", [])
-        )
-        
+        return _member_of(await run_peer_read(_read, peer=node, label=f"cluster_member.read[{node}]"), member_name)
     except HTTPException:
         # important: let require_client's 503 through, so an offline cluster does not read as a
-        # missing member. The broad handler below would turn it into a 404.
+        # missing member.
         raise
     except Exception as e:
-        logger.error(f"Error getting cluster member {member_name} from {node}: {e}")
-        raise HTTPException(status_code=404, detail=f"Member '{member_name}' not found")
+        raise cluster_call_error(
+            logger, e, host=node, action="reading the cluster member", noun="Member", name=member_name
+        ) from None
 
 
 @router.get(

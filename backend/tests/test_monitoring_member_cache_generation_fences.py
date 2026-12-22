@@ -236,13 +236,13 @@ def _members_client(cache: _GenerationCache, advance: bool) -> SimpleNamespace:
 def test_member_list_only_caches_the_generation_it_read(monkeypatch, advance: bool) -> None:
     cache = _GenerationCache()
 
-    async def client_for(_service: Any, _node: str) -> Any:
+    def client_for(_service: Any, _node: str) -> Any:
         return _members_client(cache, advance)
 
     monkeypatch.setattr(cluster_members, "get_cache_manager", lambda: cache)
     monkeypatch.setattr(cluster_members, "get_scope_cache_key", _scoped)
     monkeypatch.setattr(cluster_members, "verify_cluster_access", lambda _node: None)
-    monkeypatch.setattr(cluster_members, "client_for", client_for)
+    monkeypatch.setattr(cluster_members, "connect_or_get_client", client_for)
 
     result = asyncio.run(
         cluster_members.list_cluster_members(
@@ -268,13 +268,13 @@ def test_member_list_cache_hit_is_exactly_scope_bound(monkeypatch) -> None:
     ).model_dump()
     cache = _GenerationCache({("api_responses", key): cached})
 
-    async def fail_client_for(_service: Any, _node: str) -> Any:
+    def fail_client_for(_service: Any, _node: str) -> Any:
         raise AssertionError("a scoped cache hit must not contact the cluster")
 
     monkeypatch.setattr(cluster_members, "get_cache_manager", lambda: cache)
     monkeypatch.setattr(cluster_members, "get_scope_cache_key", _scoped)
     monkeypatch.setattr(cluster_members, "verify_cluster_access", lambda _node: None)
-    monkeypatch.setattr(cluster_members, "client_for", fail_client_for)
+    monkeypatch.setattr(cluster_members, "connect_or_get_client", fail_client_for)
 
     result = asyncio.run(
         cluster_members.list_cluster_members(
