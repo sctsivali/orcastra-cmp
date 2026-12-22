@@ -85,6 +85,10 @@ class World:
     image_type: str = "virtual-machine"
     content_type: str = "application/octet-stream"
     fail_after: Optional[int] = None
+    # False: the cluster ignores Range and answers 200 with the whole image, as one behind an old proxy would.
+    cluster_ranges: bool = True
+    # What the cluster claims to send for a range, when it is not what was asked.
+    wrong_range: Optional[str] = None
     budget_store_down: bool = False
     view_only_default: bool = False
     cluster_down: bool = False
@@ -122,9 +126,17 @@ class _Session:
             }})
         if bare == f"{image_path}/export":
             assert kwargs.get("stream") is True, "an export is never buffered whole"
-            stream = _Response(200, body=self.world.image, fail_after=self.world.fail_after, headers={
-                "Content-Type": self.world.content_type, "Content-Length": str(len(self.world.image)),
-            })
+            wanted = (kwargs.get("headers") or {}).get("Range")
+            status, body = 200, self.world.image
+            headers = {"Content-Type": self.world.content_type}
+            if wanted and self.world.cluster_ranges:
+                start = int(wanted.removeprefix("bytes=").removesuffix("-"))
+                if start >= len(self.world.image):
+                    return _Response(416, headers={"Content-Range": f"bytes */{len(self.world.image)}"})
+                status, body = 206, self.world.image[start:]
+                headers["Content-Range"] = self.world.wrong_range or f"bytes {start}-{len(self.world.image) - 1}/{len(self.world.image)}"
+            headers["Content-Length"] = str(len(body))
+            stream = _Response(status, body=body, fail_after=self.world.fail_after, headers=headers)
             self.world.streams.append(stream)
             return stream
         return _Response(404, json_body={"error": "not found"})
@@ -210,9 +222,9 @@ def client(w: World) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def ask(http: TestClient, fingerprint: str = FINGERPRINT, **params: Any) -> Any:
+def ask(http: TestClient, fingerprint: str = FINGERPRINT, range_header: Optional[str] = None, **params: Any) -> Any:
     query = {"cluster_id": CLUSTER, "project": PROJECT, **params}
-    return http.get(f"/api/v1/integrations/image-exports/{fingerprint}", params=query, headers=HEADERS)
+    return http.get(f"/api/v1/integrations/image-exports/{fingerprint}", params=query, headers={**HEADERS, **({"Range": range_header} if range_header else {})})
 
 
 # ── the vocabulary ─────────────────────────────────────────────────────────────────────────
@@ -377,6 +389,72 @@ def test_a_stream_that_breaks_ends_short_and_is_audited_as_a_failure(world: Worl
     assert record["result"] == "failure" and "stream failed" in record["error_message"]
     assert record["details"]["bytes"] == 2 * exports.CHUNK_BYTES
     assert all(stream.closed for stream in world.streams)
+
+
+# ── picking up a download part-way ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("start", [1, len(IMAGE) // 2, len(IMAGE) - 1])
+def test_a_range_sends_the_rest_of_the_image(world: World, start: int) -> None:
+    response = ask(client(world), range_header=f"bytes={start}-")
+    assert response.status_code == 206, response.text
+    assert IMAGE[:start] + response.content == IMAGE
+    assert response.headers["content-range"] == f"bytes {start}-{len(IMAGE) - 1}/{len(IMAGE)}"
+    assert response.headers["content-length"] == str(len(IMAGE) - start)
+    assert response.headers["x-image-fingerprint"] == FINGERPRINT
+    [record] = world.actions()
+    assert record["result"] == "success" and record["details"]["bytes"] == len(IMAGE) - start
+    assert record["details"]["start"] == start, "the trail says which part left"
+    assert exports._active == 0 and all(stream.closed for stream in world.streams)
+
+
+def test_a_whole_answer_says_ranges_are_welcome(world: World) -> None:
+    response = ask(client(world))
+    assert response.status_code == 200 and response.headers["accept-ranges"] == "bytes"
+    assert "content-range" not in response.headers
+
+
+def test_a_range_from_the_first_byte_is_the_whole_image(world: World) -> None:
+    response = ask(client(world), range_header="bytes=0-")
+    assert response.status_code == 200 and response.content == IMAGE
+
+
+def test_a_cluster_without_ranges_answers_the_whole_image(world: World) -> None:
+    """200 tells the caller to drop the part it has. A 206 with the wrong bytes would corrupt it."""
+    world.cluster_ranges = False
+    response = ask(client(world), range_header="bytes=1000-")
+    assert response.status_code == 200 and response.content == IMAGE
+
+
+def test_a_cluster_that_sends_another_part_is_refused(world: World) -> None:
+    world.wrong_range = f"bytes 5-{len(IMAGE) - 1}/{len(IMAGE)}"
+    response = ask(client(world), range_header="bytes=1000-")
+    assert response.status_code == 502 and response.json()["detail"]["code"] == "cluster_refused"
+    assert exports._active == 0 and all(stream.closed for stream in world.streams)
+
+
+@pytest.mark.parametrize("bad", ["bytes=-500", "bytes=0-10", "bytes=5-10", "bytes=1-,5-", "bytes=x-", "items=5-", "bytes=" + "9" * 40 + "-"])
+def test_only_one_open_ended_range_is_accepted(world: World, bad: str) -> None:
+    response = ask(client(world), range_header=bad)
+    assert response.status_code == 416, response.text
+    assert response.json()["detail"]["code"] == "range_not_supported"
+    assert world.requests == [] and exports._active == 0
+
+
+def test_a_range_past_the_end_is_416_with_the_size(world: World) -> None:
+    response = ask(client(world), range_header=f"bytes={len(IMAGE)}-")
+    assert response.status_code == 416 and response.json()["detail"]["code"] == "range_past_end"
+    assert response.headers["content-range"] == f"bytes */{len(IMAGE)}"
+    assert exports._active == 0
+
+
+def test_a_range_costs_what_a_whole_export_costs(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gates do not care which part is asked for: the capability, and one start of the hourly budget."""
+    monkeypatch.setattr(exports.get_settings(), "image_export_starts_per_key_per_hour", 1)
+    http = client(world)
+    assert [ask(http, range_header="bytes=10-").status_code for _ in range(2)] == [206, 429]
+    world.key = make_key(capabilities=("inventory.read",))
+    assert ask(http, range_header="bytes=10-").status_code == 403
 
 
 # ── a caller that goes away ────────────────────────────────────────────────────────────────
