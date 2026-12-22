@@ -7,6 +7,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ExternalLink, Check } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { IllustrationPanel } from "@/components/illustrations/illustration-frame";
 import { EcosystemIllustration } from "@/components/illustrations/scenes/catalog";
 import { Button } from "@/components/ui/button";
 
@@ -138,16 +139,16 @@ export default function ServiceProvidersPage() {
         ))}
       </div>
 
-      <Card className="illo-launch bg-muted/50 border-dashed">
-        <CardContent className="flex items-center gap-6 p-6">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-semibold mb-2">Growing Ecosystem</h3>
-            <p className="text-muted-foreground">
-              We are continuously expanding our network of service providers. Check back regularly to discover new partners joining the Orcastra platform, each bringing unique expertise and innovative solutions to help businesses thrive in the cloud.
-            </p>
-          </div>
-          <EcosystemIllustration size="md" />
+      <Card className="illo-launch flex overflow-hidden bg-muted/50 border-dashed">
+        <CardContent className="min-w-0 flex-1 self-center p-6">
+          <h3 className="text-lg font-semibold mb-2">Growing Ecosystem</h3>
+          <p className="text-muted-foreground">
+            We are continuously expanding our network of service providers. Check back regularly to discover new partners joining the Orcastra platform, each bringing unique expertise and innovative solutions to help businesses thrive in the cloud.
+          </p>
         </CardContent>
+        <IllustrationPanel>
+          <EcosystemIllustration size="poster" />
+        </IllustrationPanel>
       </Card>
     </div>
   );

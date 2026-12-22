@@ -13,7 +13,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { cssImageUrl } from "@/lib/branding-images";
 import { useAllProjects, useInstances, useNodeAvailability } from "@/hooks/use-lxd";
 import { EMPTY_VALUE } from "@/components/ui/table-text";
-import { IllustrationFallback } from "@/components/illustrations/illustration-frame";
+import { IllustrationFallback, IllustrationPanel } from "@/components/illustrations/illustration-frame";
 import { ClustersIllustration, InstancesIllustration, RunningIllustration } from "@/components/illustrations/scenes/kpi";
 import {
   GetStartedIllustration,
@@ -237,49 +237,52 @@ export default function HomePage() {
           </p>
         </div>
 
-        {/* Launcher cards, text beside the scene, two a row from xl. A card narrower than 440px
-            steps its scene down (illustrations.css, illo-launch). */}
+        {/* Launcher cards, text beside a poster panel, two a row from xl. The panel's width follows
+            the card's own width (illustrations.css, illo-launch). */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
           {features.map((feature) => {
             const Icon = feature.icon;
             const Scene = feature.illustration;
-            // The card is a flex row so the inner row stretches to the tallest card in its grid row and
-            // the scenes centre on one line. The padding stays inside: the card's own width is what the
-            // scene's container query reads.
+            // The card is a flex row so the panel runs its full height. The padding stays on the text:
+            // the card's own width is what the panel's container query reads.
             return (
-              <Card key={feature.title} className="illo-launch flex">
-                <div className="flex flex-1 items-center gap-6 p-6">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <IllustrationFallback>
-                      <Icon className="mb-3 h-9 w-9 text-foreground" aria-hidden="true" />
-                    </IllustrationFallback>
-                    <CardTitle className="text-lg">{feature.title}</CardTitle>
-                    <CardDescription>{feature.description}</CardDescription>
-                  </div>
-                  <Scene size="md" />
+              <Card key={feature.title} className="illo-launch flex overflow-hidden">
+                <div className="min-w-0 flex-1 self-center space-y-1.5 p-6">
+                  <IllustrationFallback>
+                    <Icon className="mb-3 h-9 w-9 text-foreground" aria-hidden="true" />
+                  </IllustrationFallback>
+                  <CardTitle className="text-lg">{feature.title}</CardTitle>
+                  <CardDescription>{feature.description}</CardDescription>
                 </div>
+                <IllustrationPanel>
+                  <Scene size="poster" />
+                </IllustrationPanel>
               </Card>
             );
           })}
         </div>
       </section>
 
-      <section className="text-center space-y-6 py-12 rounded-lg border bg-card">
-        <GetStartedIllustration size="xl" className="mx-auto" />
-        <div className="space-y-2">
-          <h2 className="text-3xl font-bold">Ready to Get Started?</h2>
-          <p className="text-muted-foreground mx-auto text-lg max-w-none px-8">
-            Watch the health of your fleet, or dive into the technologies powering {settings.branding.appName || "Orcastra"}
-          </p>
-        </div>
-        {/* The hero above already opens the inventory, so these two lead elsewhere. */}
-        <div className="flex flex-wrap items-center justify-center gap-4">
-          <Button asChild size="lg" variant="default">
-            <Link href="/inventory/monitoring">Open Monitoring</Link>
-          </Button>
-          <Button asChild size="lg" variant="outline">
-            <Link href="/technologies">Explore Technologies</Link>
-          </Button>
+      <section className="overflow-hidden rounded-lg border bg-card text-center">
+        <IllustrationPanel className="h-48 sm:h-60">
+          <GetStartedIllustration size="poster" />
+        </IllustrationPanel>
+        <div className="space-y-6 py-12">
+          <div className="space-y-2">
+            <h2 className="text-3xl font-bold">Ready to Get Started?</h2>
+            <p className="text-muted-foreground mx-auto text-lg max-w-none px-8">
+              Watch the health of your fleet, or dive into the technologies powering {settings.branding.appName || "Orcastra"}
+            </p>
+          </div>
+          {/* The hero above already opens the inventory, so these two lead elsewhere. */}
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <Button asChild size="lg" variant="default">
+              <Link href="/inventory/monitoring">Open Monitoring</Link>
+            </Button>
+            <Button asChild size="lg" variant="outline">
+              <Link href="/technologies">Explore Technologies</Link>
+            </Button>
+          </div>
         </div>
       </section>
       </div>

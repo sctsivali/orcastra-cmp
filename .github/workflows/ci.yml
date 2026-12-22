@@ -239,8 +239,9 @@ jobs:
       # Icon-only buttons need an accessible name; a Radix Tooltip only adds a description.
       - name: Icon button names
         run: node scripts/checks/check-icon-button-names.mjs .
-      # Card illustrations are decoration in one palette: colour only in their stylesheet, flat,
-      # one aria-hidden svg root, hideable from the first byte, and never used as an icon.
+      # Card illustrations are flat decoration in one palette: colour only in their stylesheet, only
+      # the indigo inks follow the accent, one aria-hidden svg root, hideable from the first byte,
+      # and never used as an icon.
       # check-semantic-colour.mjs does not read SVG fill or stroke attributes.
       - name: Card illustrations
         run: node scripts/checks/check-illustrations.mjs .

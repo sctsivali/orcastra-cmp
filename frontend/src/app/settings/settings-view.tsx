@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { IllustrationPanel } from "@/components/illustrations/illustration-frame";
 import { ExtensionsIllustration, KeyVaultIllustration } from "@/components/illustrations/scenes/catalog";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -103,8 +104,8 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
             {/* Extensions is a route rather than a tab: a refresh inside a tab would destroy
                 the one-time credential an install shows. */}
             {isPartner && (
-            <Card className="illo-launch illo-host hover:shadow-lg transition-shadow cursor-pointer" onClick={() => navigate('/extensions')}>
-              <div className="flex items-center">
+            <Card className="illo-launch illo-host overflow-hidden hover:shadow-lg transition-shadow cursor-pointer" onClick={() => navigate('/extensions')}>
+              <div className="flex">
                 <div className="min-w-0 flex-1">
                   <CardHeader>
                     <CardTitle>Extensions</CardTitle>
@@ -132,14 +133,16 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
                     </div>
                   </CardContent>
                 </div>
-                <ExtensionsIllustration size="lg" className="mr-6" />
+                <IllustrationPanel>
+                  <ExtensionsIllustration size="poster" />
+                </IllustrationPanel>
               </div>
             </Card>
             )}
 
             {isPartner && (
-            <Card className="illo-launch illo-host hover:shadow-lg transition-shadow cursor-pointer" onClick={() => navigate('/my-keys')}>
-              <div className="flex items-center">
+            <Card className="illo-launch illo-host overflow-hidden hover:shadow-lg transition-shadow cursor-pointer" onClick={() => navigate('/my-keys')}>
+              <div className="flex">
                 <div className="min-w-0 flex-1">
                   <CardHeader>
                     <CardTitle>
@@ -169,7 +172,9 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
                     </div>
                   </CardContent>
                 </div>
-                <KeyVaultIllustration size="lg" className="mr-6" />
+                <IllustrationPanel>
+                  <KeyVaultIllustration size="poster" />
+                </IllustrationPanel>
               </div>
             </Card>
             )}

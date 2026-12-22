@@ -13,8 +13,8 @@ const { installSettingsFixtures, expectCleanSettingsHarness } = require("./suppo
 
 // Card illustrations (components/illustrations): decoration that names a card's subject. A scene is
 // hidden from assistive technology and takes no focus, sits in its own slot inside the card's
-// padding without covering text, lines up with the scenes beside it at one weight, paints its
-// theme's tokens, does not move after it lands, and is absent from the first byte of HTML when the
+// padding (or, as a poster, fills a panel flush with the card's edge) without covering text, lines
+// up with the scenes beside it at one weight, paints its theme's inks, does not move after it lands, and is absent from the first byte of HTML when the
 // organization hides it, with the card's classic icon back and no gap. The choice lives only in
 // Settings > Personalization and is off until an organization or the deployment turns it on; the
 // theme menu offers none.
@@ -22,8 +22,8 @@ const { installSettingsFixtures, expectCleanSettingsHarness } = require("./suppo
 const SCENE = '[data-slot="card-illustration"]';
 const FALLBACK = '[data-slot="illustration-fallback"]';
 const HINT = "orcastra-personalization";
-// The hero face, read from illustrations.css: #46309A on light, #B7A6FF on dark.
-const HERO_FACE = { light: "rgb(70, 48, 154)", dark: "rgb(183, 166, 255)" };
+// The brand ink, read from illustrations.css: #4B36A3 on light, #8B78E6 on dark.
+const INDIGO = { light: [75, 54, 163], dark: [139, 120, 230] };
 
 const themeOf = (testInfo) => (testInfo.project.name.includes("dark") ? "dark" : "light");
 const isMobile = (testInfo) => testInfo.project.name.startsWith("mobile");
@@ -126,9 +126,10 @@ async function expectDecorative(page) {
 }
 
 /**
- * Every visible scene sits in its own slot at least 12px inside its card (no bleed into the edge) and
- * covers no text in it: each text run's box (a Range over the text node, so a long label is measured
- * where it wraps) against the scene's box.
+ * Every visible scene sits in its own slot at least 12px inside its card and covers no text in it:
+ * each text run's box (a Range over the text node, so a long label is measured where it wraps)
+ * against the scene's box. A poster is the exception to the inset: its panel meets the card's edge
+ * exactly, and the card clips it.
  */
 async function expectFitted(page) {
   const problems = await page.locator(SCENE).evaluateAll((nodes) => nodes
@@ -139,7 +140,15 @@ async function expectFitted(page) {
       const s = node.getBoundingClientRect();
       const c = card.getBoundingClientRect();
       const out = [];
-      const inset = Math.min(s.left - c.left, c.right - s.right, s.top - c.top, c.bottom - s.bottom);
+      const panel = node.closest('[data-slot="illustration-panel"]');
+      if (panel) {
+        const p = panel.getBoundingClientRect();
+        const gaps = [p.top - c.top, c.right - p.right].map((gap) => Math.abs(gap - 1));
+        if (Math.max(...gaps) > 1) out.push(`a poster panel stands ${gaps.map(Math.round)}px off its card's edge`);
+        if (getComputedStyle(card).overflow !== "hidden") out.push("a card does not clip its poster");
+        if (Math.abs(s.width - p.width) > 1 || Math.abs(s.height - p.height) > 1) out.push("a poster does not fill its panel");
+      }
+      const inset = panel ? 12 : Math.min(s.left - c.left, c.right - s.right, s.top - c.top, c.bottom - s.bottom);
       if (inset < 12) out.push(`a ${Math.round(s.width)}px scene is ${Math.round(inset)}px from its card's edge`);
       const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
       for (let text = walker.nextNode(); text; text = walker.nextNode()) {
@@ -160,7 +169,8 @@ async function expectFitted(page) {
  * Cards of one kind in one row hold their scenes alike: the slot at the same offset from the card's
  * top and right edge, the objects standing on one ground line, and every silhouette at a similar
  * weight. The weight is the share of the slot the objects paint (contact shadows left out), read by
- * drawing the scene with its computed paint onto a canvas.
+ * drawing the scene with its computed paint onto a canvas. A poster paints its whole panel, so only
+ * its place is compared.
  */
 async function expectRows(page, kind) {
   const cards = await page.locator(kind).evaluateAll(async (nodes) => {
@@ -202,10 +212,10 @@ async function expectRows(page, kind) {
       const s = svg.getBoundingClientRect();
       let ground = -Infinity;
       for (const shape of svg.querySelectorAll("polygon, polyline, path, ellipse, circle")) {
-        if (shape.closest(".illo-shadow") || getComputedStyle(shape).display === "none") continue;
+        if (shape.closest(".illo-shadow, .illo-backdrop") || getComputedStyle(shape).display === "none") continue;
         ground = Math.max(ground, shape.getBoundingClientRect().bottom);
       }
-      out.push({ top: Math.round(c.top), slotTop: s.top - c.top, gutter: c.right - s.right, ground: ground - c.top, weight: await paint(svg) });
+      out.push({ top: Math.round(c.top), slotTop: s.top - c.top, gutter: c.right - s.right, ground: ground - c.top, poster: svg.dataset.size === "poster", weight: await paint(svg) });
     }
     return out;
   });
@@ -218,6 +228,7 @@ async function expectRows(page, kind) {
     for (const card of row) {
       expect(Math.abs(card.slotTop - first.slotTop), `${kind}: slots share a top line`).toBeLessThanOrEqual(1);
       expect(Math.abs(card.gutter - first.gutter), `${kind}: slots share a right gutter`).toBeLessThanOrEqual(1);
+      if (card.poster) continue;
       expect(Math.abs(card.ground - first.ground), `${kind}: objects stand on one ground line`).toBeLessThanOrEqual(2);
       expect(card.weight / median, `${kind}: a silhouette weighs about as much as its neighbours`).toBeGreaterThanOrEqual(0.65);
       expect(card.weight / median, `${kind}: a silhouette weighs about as much as its neighbours`).toBeLessThanOrEqual(1.35);
@@ -259,8 +270,8 @@ async function expectKpiTiles(page) {
 }
 
 /**
- * Launcher cards (Home features, Settings, footers): the 168px scene beside the text, 96px below a
- * 440px card, and the classic icon in its place below 300px. Data cards (Technologies): the small
+ * Launcher cards (Home features, Settings, footers): a poster panel 38% of the card wide, from 104px
+ * to 280px, and the classic icon in its place below 300px. Data cards (Technologies): the small
  * scene beside the title down to 260px, then the icon tile.
  */
 async function expectSideScenes(page, kind) {
@@ -273,7 +284,6 @@ async function expectSideScenes(page, kind) {
       shown: getComputedStyle(scene).display !== "none",
       icon: fallback ? getComputedStyle(fallback).display !== "none" : null,
       sceneWidth: Math.round(s.width),
-      size: scene.dataset.size,
     };
   }));
   expect(cards.length, `the page has ${kind} cards`).toBeGreaterThan(0);
@@ -281,16 +291,25 @@ async function expectSideScenes(page, kind) {
   for (const card of cards) {
     expect(card.shown, `a ${card.width}px card`).toBe(card.width >= (launcher ? 300 : 260));
     if (card.icon !== null) expect(card.icon, `a ${card.width}px card shows its icon in the scene's place`).toBe(!card.shown);
-    if (card.shown && launcher && card.width < 440) expect(card.sceneWidth, `a ${card.width}px card steps its scene down`).toBe(96);
-    if (card.shown && launcher && card.width >= 440) expect(card.sceneWidth).toBe({ md: 168, lg: 192 }[card.size]);
+    if (card.shown && launcher) {
+      const share = Math.min(280, Math.max(104, (card.width - 2) * 0.38));
+      expect(Math.abs(card.sceneWidth - share), `a ${card.width}px card gives its poster ${Math.round(share)}px`).toBeLessThanOrEqual(1);
+    }
     if (card.shown && !launcher) expect(card.sceneWidth).toBe(88);
   }
   await expectRows(page, kind);
   return cards;
 }
 
-async function heroFill(page) {
-  return page.locator(`${SCENE} .illo-face.illo-ink.illo-left`).first().evaluate((node) => getComputedStyle(node).fill);
+/** The painted colour of an ink, as [r, g, b]. */
+async function ink(page, tone) {
+  const fill = await page.locator(`${SCENE} .illo-fill.illo-${tone}`).first().evaluate((node) => getComputedStyle(node).fill);
+  return fill.match(/[\d.]+/g).slice(0, 3).map(Number);
+}
+
+function expectInk(actual, expected, message) {
+  // The token is an HSL triplet rounded to a tenth, so a channel can land one step off its hex.
+  actual.forEach((channel, i) => expect(Math.abs(channel - expected[i]), `${message}: ${actual}`).toBeLessThanOrEqual(1));
 }
 
 async function sceneBoxes(page) {
@@ -315,7 +334,7 @@ test("admin: Home fills each feature card, the call to action and the totals wit
   await expectFitted(page);
   await expectKpiTiles(page);
   await expectSideScenes(page, ".illo-launch");
-  expect(await heroFill(page), "the hero face paints the theme's token").toBe(HERO_FACE[themeOf(testInfo)]);
+  expectInk(await ink(page, "indigo"), INDIGO[themeOf(testInfo)], "the brand ink paints the theme's token");
   const fallbacks = await page.locator(FALLBACK).evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).display));
   expect(fallbacks, "the classic icons wait behind the scenes").toEqual(Array(6).fill("none"));
 
@@ -380,6 +399,22 @@ test("an organization that hides scenes gets the classic cards from the first by
 
   await expectNoHorizontalOverflow(page);
   await capture(page, testInfo, "home-hidden");
+  await expectCleanHarness(api);
+});
+
+test("a rebranded accent turns the indigo and leaves the other inks as mixed", async ({ page }, testInfo) => {
+  await authenticate(page.context(), "partner");
+  const api = await installApiFixtures(page, "partner", HOME);
+  await answerProjects(page);
+  await installBranding(page, "partner", SHOWN);
+  await openHome(page);
+  const drawn = { mustard: await ink(page, "mustard"), teal: await ink(page, "teal"), terracotta: await ink(page, "terracotta") };
+
+  await installBranding(page, "partner", { organization: { ...SHOWN.organization, colors: { accentColor: "#c62828" } } });
+  await openHome(page);
+  await expect.poll(async () => { const [r, , b] = await ink(page, "indigo"); return r > b; }, { message: "a red brand prints its own ink red" }).toBe(true);
+  for (const [tone, colour] of Object.entries(drawn)) expect(await ink(page, tone), `${tone} stays as mixed`).toEqual(colour);
+  await capture(page, testInfo, "home-red-accent");
   await expectCleanHarness(api);
 });
 
@@ -552,7 +587,7 @@ test("partner: first-run empty states in Settings draw their scene above the tex
     await expect(scene, `${title} draws its scene`).toHaveCount(1);
     const [s, h] = [await scene.boundingBox(), await heading.boundingBox()];
     expect(s.y + s.height, `${title}: the scene sits above its heading`).toBeLessThanOrEqual(h.y + 1);
-    expect(s.width, `${title}: the empty-state scene is the medium size`).toBe(168);
+    expect(s.width, `${title}: the empty-state scene is the medium size`).toBe(192);
     await expectDecorative(page);
     await expectFitted(page);
     await expectNoHorizontalOverflow(page);

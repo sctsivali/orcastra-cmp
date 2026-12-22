@@ -1,117 +1,104 @@
 import * as React from "react";
+import { ellipse, FLOOR, halfDisc, poly, polar, rect } from "../flat/geometry";
+import { Cabinet, Certificate, Key, Legs, Monitor, RecordPlayer, StatusToken, type TokenGlyph } from "../flat/parts";
+import { Fill, Line, Print, Shadow } from "../flat/shapes";
 import { IllustrationFrame, type IllustrationProps } from "../illustration-frame";
-import { ARROW_DOWN, ARROW_UP, Certificate, Key, Monitor, ServerStack, StatusToken, type TokenGlyph } from "../iso/parts";
-import { IsoBox, IsoExtrude, IsoFlat, IsoGlyph, IsoInset, IsoShadow } from "../iso/primitives";
-import { circleOutline } from "../iso/projection";
 
-// KPI tiles show these at 64px, so each is one or two large forms and its fine detail drops out.
-// A scene names the tile's subject; the number beside it is the only thing that changes.
+// Data tiles show these at 88px, so each is one or two large forms and its fine lines drop out. A
+// scene names the tile's subject; the number beside it is the only thing that changes.
 
 export function ClustersIllustration(props: IllustrationProps) {
-  // The second cluster stands half a step behind the first so the pair reads as one form.
-  const unit = { units: 2, w: 24, d: 16, h: 8, gap: 2 } as const;
   return (
-    <IllustrationFrame {...props} view={[22.5, 19, 114.5, 86]}>
-      <IsoShadow box={[-8.5, -21, 24, 16]} />
-      <IsoShadow box={[-15.5, 5, 24, 16]} />
-      <ServerStack at={[-8.5, -21, 0]} hero={1} {...unit} />
-      <ServerStack at={[-15.5, 5, 0]} {...unit} />
+    <IllustrationFrame {...props} field="aqua">
+      <Shadow cx={80} w={120} />
+      <Cabinet x={24} w={56} units={4} unit={20} tone="indigo" />
+      <Cabinet x={86} w={50} units={2} unit={20} tone="terracotta" />
     </IllustrationFrame>
   );
 }
 
+/** A console set, screen lit, with a container standing on it: machines and containers together. */
 export function InstancesIllustration(props: IllustrationProps) {
-  const face = [-28, 14, 0] as const;
   return (
-    <IllustrationFrame {...props} view={[18, -1, 128.5, 96.5]}>
-      <IsoShadow box={[6, -26, 14, 14]} />
-      <IsoShadow box={[-28, -6, 26, 20]} />
-      <IsoBox at={[6, -26, 0]} size={[14, 14, 14]} material="tint" />
-      <IsoBox at={[6, -26, 14]} size={[14, 14, 14]} material="ink" />
-      <IsoBox at={[-28, -6, 0]} size={[26, 20, 26]} material="paper" />
-      <IsoInset plane="left" origin={face} rect={[3.5, 8, 19, 13]} kind="panel" />
+    <IllustrationFrame {...props} field="mustard">
+      <Shadow cx={80} w={124} />
+      <Legs x={22} w={116} y={FLOOR - 12} h={12} />
+      <Print tone="teal" d={rect(20, 38, 120, 60, 6)} />
+      <Fill tone="teal-deep" d={rect(110, 38, 30, 60, 6)} />
+      <Fill tone="cream" d="M30 50C50 46 82 46 102 50C105 60 105 76 102 86C82 90 50 90 30 86C27 76 27 60 30 50Z" />
+      <Line kind="mark" bold d="M42 60L52 68L42 76M58 77H74" />
+      <Fill tone="mustard" d={ellipse(125, 56, 6) + ellipse(125, 74, 6)} />
+      <Print tone="indigo" d={rect(34, 10, 30, 28, 2)} />
+      <Fill tone="indigo-deep" d={rect(49, 10, 15, 28, 2)} />
+      <Print tone="terracotta" d={rect(68, 18, 22, 20, 2)} />
+      <Fill tone="terracotta-deep" d={poly([79, 18], [90, 18], [90, 38], [79, 38])} />
     </IllustrationFrame>
   );
 }
 
-const BLOCK = { at: [-20, -15, 0] as const, size: [40, 30, 24] as const };
-const FRONT = [BLOCK.at[0], BLOCK.at[1] + BLOCK.size[1], 0] as const;
-
+/** The needle is down: something is playing. */
 export function RunningIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} view={[14, 10.5, 132.5, 99.5]}>
-      <IsoShadow box={[-20, -15, 40, 30]} />
-      <IsoBox at={BLOCK.at} size={BLOCK.size} material="tint" />
-      {/* The apex is lifted by half its run to undo the face's skew, so the mark reads as a play
-          sign at 64px instead of a corner wedge. */}
-      <IsoFlat plane="left" origin={FRONT} outline={[[15, 4], [15, 20], [29, 19]]} kind="detail" />
+    <IllustrationFrame {...props} field="blush">
+      <Shadow cx={80} w={130} />
+      <RecordPlayer playing />
     </IllustrationFrame>
   );
 }
 
+/** The same turntable at rest, its arm parked. */
 export function StoppedIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} view={[14, 10.5, 132.5, 99.5]}>
-      <IsoShadow box={[-20, -15, 40, 30]} />
-      <IsoBox at={BLOCK.at} size={BLOCK.size} material="tint" />
-      <IsoInset plane="left" origin={FRONT} rect={[13, 5, 5, 14]} kind="detail" />
-      <IsoInset plane="left" origin={FRONT} rect={[22, 5, 5, 14]} kind="detail" />
+    <IllustrationFrame {...props} field="aqua">
+      <Shadow cx={80} w={130} />
+      <RecordPlayer playing={false} />
     </IllustrationFrame>
   );
 }
 
-/** A warning sign on its post, in front of the server it is about. */
+/** A roadside warning sign. */
 export function WarningsIllustration(props: IllustrationProps) {
-  const sign = [-11, 6, 12] as const;
   return (
-    <IllustrationFrame {...props} view={[18.5, 15, 117.5, 88]}>
-      <IsoShadow box={[-30, -20, 24, 16]} />
-      <IsoShadow box={[-4, -2, 20, 12]} />
-      <ServerStack at={[-30, -20, 0]} units={2} w={24} d={16} h={8} />
-      <IsoBox at={[-4, -2, 0]} size={[20, 12, 3]} material="paper" />
-      <IsoBox at={[4.5, 2.5, 3]} size={[3, 3, 9]} material="paper" />
-      <IsoExtrude plane="left" origin={sign} outline={[[0, 0], [34, 0], [17, 29]]} depth={4} material="tint" />
-      <IsoInset plane="left" origin={sign} rect={[15.2, 10, 3.6, 11]} kind="detail" />
-      <IsoInset plane="left" origin={sign} rect={[15.2, 3.5, 3.6, 3.6]} kind="detail" />
+    <IllustrationFrame {...props} field="blush">
+      <Shadow cx={80} w={84} />
+      <Fill tone="wood" d={poly([48, 82], [56, 82], [44, FLOOR], [40, FLOOR]) + poly([104, 82], [112, 82], [120, FLOOR], [116, FLOOR])} />
+      <Print tone="indigo" d="M74 9C77 4 83 4 86 9L134 84C137 90 134 95 128 95H32C26 95 23 90 26 84Z" />
+      <Fill tone="mustard" d="M80 19L122 86H38Z" />
+      <Fill tone="mustard-deep" d="M80 19L122 86H80Z" />
+      <Fill tone="mark" d={poly([75, 40], [85, 40], [82.5, 66], [77.5, 66]) + ellipse(80, 75, 4.6)} />
     </IllustrationFrame>
   );
 }
 
-// Key and certificate tiles: the thing itself, and for a status tile a token in front of it. The
-// helpers draw the objects; each scene keeps its own frame and measured view.
+// Key and certificate tiles: the thing itself, and for a status tile a seal in front of it.
 
 function KeyStatus({ glyph }: { glyph: TokenGlyph }) {
   return (
     <>
-      <IsoShadow box={[-22, -14, 36, 24]} />
-      <IsoShadow box={[6, 11, 18.4, 3]} />
-      <IsoBox at={[-22, -14, 0]} size={[36, 24, 5]} material="paper" />
-      <Key origin={[-13, 0, 2.5]} material="tint" scale={0.62} />
-      <StatusToken origin={[6, 14, 0]} glyph={glyph} />
+      <Key cx={46} cy={31} length={52} radius={28} shaft={14} />
+      <StatusToken cx={110} cy={74} glyph={glyph} radius={35} />
     </>
   );
 }
 
 export function KeysActiveIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[18.5, 19, 118.5, 89]}><KeyStatus glyph="check" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="blush"><KeyStatus glyph="check" /></IllustrationFrame>;
 }
 
 export function KeysExpiredIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[18.5, 19, 118.5, 89]}><KeyStatus glyph="clock" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="aqua"><KeyStatus glyph="clock" /></IllustrationFrame>;
 }
 
 export function KeysRevokedIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[18.5, 19, 118.5, 89]}><KeyStatus glyph="cross" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="mustard"><KeyStatus glyph="cross" /></IllustrationFrame>;
 }
 
-/** Certificates held for the fleet: one behind another. */
+/** Certificates held for the fleet: one framed behind another. */
 export function CertificatesIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} view={[17, 7.5, 126.5, 95]}>
-      <IsoShadow box={[-20, -9, 26, 3]} />
-      <IsoShadow box={[-8, 3, 26, 3]} />
-      <Certificate origin={[-20, -6, 0]} />
-      <Certificate origin={[-8, 6, 0]} material="tint" />
+    <IllustrationFrame {...props} field="mustard">
+      <Certificate x={18} y={10} w={86} h={62} tone="teal" />
+      <Certificate x={50} y={36} w={92} h={66} />
     </IllustrationFrame>
   );
 }
@@ -119,79 +106,83 @@ export function CertificatesIllustration(props: IllustrationProps) {
 function CertificateStatus({ glyph }: { glyph: TokenGlyph }) {
   return (
     <>
-      <IsoShadow box={[-18, -1, 26, 3]} />
-      <IsoShadow box={[4, 9, 18.4, 3]} />
-      <Certificate origin={[-18, 2, 0]} />
-      <StatusToken origin={[4, 12, 0]} glyph={glyph} />
+      <Certificate x={18} y={14} w={100} h={74} />
+      <StatusToken cx={112} cy={78} glyph={glyph} radius={31} />
     </>
   );
 }
 
 export function CertificatesValidIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[15.5, 14, 122, 91.5]}><CertificateStatus glyph="check" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="blush"><CertificateStatus glyph="check" /></IllustrationFrame>;
 }
 
 export function CertificatesExpiringIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[15.5, 14, 122, 91.5]}><CertificateStatus glyph="clock" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="aqua"><CertificateStatus glyph="clock" /></IllustrationFrame>;
 }
 
 export function CertificatesExpiredIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} view={[15.5, 14, 122, 91.5]}><CertificateStatus glyph="cross" /></IllustrationFrame>;
+  return <IllustrationFrame {...props} field="mustard"><CertificateStatus glyph="cross" /></IllustrationFrame>;
 }
 
-// Session tiles: a console open on a screen, and data leaving or arriving.
+// Session tiles: a console open on a screen, time spent in it, and data leaving or arriving.
 
 export function SessionsActiveIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} view={[27.5, 13, 105, 79]}>
-      <IsoShadow box={[-6, -8, 12, 12]} />
-      <Monitor at={[-20, -2, 0]} mark="prompt" />
+    <IllustrationFrame {...props} field="mustard">
+      <Shadow cx={80} w={90} />
+      <Monitor>
+        <Line kind="mark" bold d="M46 42L58 52L46 62M66 62H86" />
+        <Fill tone="teal" d={ellipse(115, 38, 5)} />
+      </Monitor>
     </IllustrationFrame>
   );
 }
 
-function Tray() {
+function Tray({ down }: { down: boolean }) {
+  const tone = down ? "indigo" : "terracotta";
+  const arrow = down
+    ? poly([60, 6], [100, 6], [100, 40], [124, 40], [80, 82], [36, 40], [60, 40])
+    : poly([80, 4], [124, 46], [100, 46], [100, 82], [60, 82], [60, 46], [36, 46]);
+  const shade = down
+    ? poly([80, 6], [100, 6], [100, 40], [124, 40], [80, 82])
+    : poly([80, 4], [124, 46], [100, 46], [100, 82], [80, 82]);
   return (
     <>
-      <IsoShadow box={[-17, -13, 34, 26]} />
-      <IsoBox at={[-17, -13, 0]} size={[34, 26, 6]} material="paper" open />
+      <Shadow cx={80} w={124} />
+      <Fill tone="cream-deep" d={poly([28, 66], [132, 66], [142, 80], [18, 80])} />
+      <Print tone={tone} d={arrow} />
+      <Fill tone={down ? "indigo-deep" : "terracotta-deep"} d={shade} />
+      <Print tone="teal" d={poly([18, 78], [142, 78], [136, 102], [24, 102])} />
+      <Fill tone="teal-deep" d={poly([92, 78], [142, 78], [136, 102], [76, 102])} />
+      <Fill tone="mustard" d={rect(66, 86, 28, 7, 3.5)} />
+      <Fill tone="wood" d={poly([32, 102], [40, 102], [36, FLOOR], [33, FLOOR]) + poly([120, 102], [128, 102], [127, FLOOR], [124, FLOOR])} />
     </>
   );
 }
 
 export function DownloadIllustration(props: IllustrationProps) {
-  return (
-    <IllustrationFrame {...props} view={[25.5, 23, 109, 82]}>
-      <Tray />
-      <IsoExtrude plane="left" origin={[-10, 2, 4]} outline={ARROW_DOWN} depth={4} material="ink" />
-    </IllustrationFrame>
-  );
+  return <IllustrationFrame {...props} field="mustard"><Tray down /></IllustrationFrame>;
 }
 
 export function UploadIllustration(props: IllustrationProps) {
-  return (
-    <IllustrationFrame {...props} view={[27.5, 25.5, 105, 79]}>
-      <Tray />
-      <IsoExtrude plane="left" origin={[-10, 2, 6]} outline={ARROW_UP} depth={4} material="ink" />
-    </IllustrationFrame>
-  );
+  return <IllustrationFrame {...props} field="aqua"><Tray down={false} /></IllustrationFrame>;
 }
 
-const DIAL_FACE = circleOutline(14, 16, 14, 32);
-
-/** A clock on its stand, for time spent in sessions. */
+/** A desk clock on splayed legs. */
 export function DurationIllustration(props: IllustrationProps) {
-  const face = [-14, 4, 4] as const;
   return (
-    <IllustrationFrame {...props} view={[28.5, 24.5, 101, 75.5]}>
-      <IsoShadow box={[-16, -6, 32, 14]} />
-      <IsoBox at={[-16, -6, 0]} size={[32, 14, 4]} material="paper" />
-      <IsoExtrude plane="left" origin={face} outline={DIAL_FACE} depth={5} material="ink" />
-      {[0, 90, 180, 270].map((deg) => {
-        const t = (deg * Math.PI) / 180;
-        return <IsoGlyph key={deg} plane="left" origin={face} path={[[14 + Math.cos(t) * 10, 16 + Math.sin(t) * 10], [14 + Math.cos(t) * 12, 16 + Math.sin(t) * 12]]} onInk />;
+    <IllustrationFrame {...props} field="blush">
+      <Shadow cx={80} w={90} />
+      <Fill tone="wood" d={poly([48, 80], [58, 88], [42, FLOOR], [38, FLOOR]) + poly([112, 80], [102, 88], [118, FLOOR], [122, FLOOR])} />
+      <Print tone="indigo" d={ellipse(80, 54, 46)} />
+      <Fill tone="indigo-deep" d={halfDisc(80, 54, 46)} />
+      <Fill tone="cream" d={ellipse(80, 54, 35)} />
+      {Array.from({ length: 12 }, (_, i) => {
+        const [cx, cy] = polar(80, 54, 28, i * 30);
+        return <Fill key={i} tone={i % 3 === 0 ? "terracotta" : "mustard"} d={ellipse(cx, cy, i % 3 === 0 ? 3.4 : 2)} />;
       })}
-      <IsoGlyph plane="left" origin={face} path={[[14, 24], [14, 16], [20, 12.5]]} onInk />
+      <Line kind="mark" bold d="M80 54V33M80 54L96 63" />
+      <Fill tone="mark" d={ellipse(80, 54, 4)} />
     </IllustrationFrame>
   );
 }

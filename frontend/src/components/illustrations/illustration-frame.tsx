@@ -1,27 +1,41 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { CANVAS } from "./iso/projection";
-
-/** sm sits in the corner of a KPI tile or beside a data card's title; md and up hold a card's side. */
-export type IllustrationSize = "sm" | "md" | "lg" | "xl";
-
-// Fixed boxes at the canvas's 4:3 ratio, so the card reserves the same room before and after
-// hydration and a scene never shifts the text beside it. A card kind may step a size down by its own
-// width (illustrations.css), which the stylesheet also resolves before first paint.
-const SIZE: Record<IllustrationSize, string> = {
-  sm: "h-[66px] w-[88px]",
-  md: "h-[126px] w-[168px]",
-  lg: "h-36 w-48",
-  xl: "h-[174px] w-[232px]",
-};
+import { rect } from "./flat/geometry";
 
 /**
- * A crop of the canvas, [x, y, width, height] in canvas units, measured per scene from the rendered
- * silhouette. Each silhouette covers 30% of its frame, centred, on a ground line 12% above the
- * bottom, so scenes in one row share a weight and a baseline; a scene too tall or too wide for that
- * is fitted inside an 8% margin instead. Re-measure after moving geometry.
+ * How much of the scene a surface has room for.
+ *   sm      the object alone, in the corner of a data tile or beside a title
+ *   md, lg  a medallion: the object on an organic patch, above an empty state or a gate message
+ *   poster  the whole print, filling an IllustrationPanel to its edges
  */
-export type IllustrationView = readonly [number, number, number, number];
+export type IllustrationSize = "sm" | "md" | "lg" | "poster";
+
+/** The colour a scene is printed on. Neighbouring posters use different ones. */
+export type IllustrationField = "mustard" | "terracotta" | "teal" | "aqua" | "blush" | "indigo";
+
+// Fixed boxes at 4:3, so a card reserves the same room before and after hydration. A card kind may
+// step a size down by its own width (illustrations.css), also before first paint.
+const SIZE: Record<IllustrationSize, string> = {
+  sm: "h-[66px] w-[88px]",
+  md: "h-[144px] w-48",
+  lg: "h-[174px] w-[232px]",
+  poster: "absolute inset-0 h-full w-full",
+};
+
+// The canvas is 160 by 120. A medallion and a poster stand back from it to leave air around the
+// object; what a poster draws beyond its view box still shows, out to the panel's edge.
+const VIEW: Record<IllustrationSize, string> = {
+  sm: "0 0 160 120",
+  md: "-28 -20 216 162",
+  lg: "-28 -20 216 162",
+  poster: "-14 -14 188 141",
+};
+
+// Cut-paper patches for the medallion, one per lean, so a page of empty states is not one stamp.
+const PATCH = [
+  "M14 84C-14 52 10 2 58 -6C96 -13 118 8 148 14C184 22 190 74 164 102C142 126 108 116 78 122C48 127 32 106 14 84Z",
+  "M-6 40C2 4 44 -14 84 -8C112 -4 132 -16 154 4C186 34 178 92 142 112C108 130 84 112 52 120C14 128 -16 88 -6 40Z",
+] as const;
 
 export interface IllustrationProps {
   size?: IllustrationSize;
@@ -36,21 +50,48 @@ export interface IllustrationProps {
  */
 export function IllustrationFrame({
   size = "md",
-  view = [0, 0, CANVAS.width, CANVAS.height],
+  field,
+  patch = 0,
+  backdrop,
   className,
   children,
-}: IllustrationProps & { view?: IllustrationView; children: React.ReactNode }) {
+}: IllustrationProps & {
+  field: IllustrationField;
+  patch?: 0 | 1;
+  /** Drawn behind the object on a poster only, as far past the canvas as it likes. */
+  backdrop?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <svg
-      viewBox={view.join(" ")}
+      viewBox={VIEW[size]}
       aria-hidden="true"
       focusable="false"
       data-slot="card-illustration"
       data-size={size}
       className={cn("pointer-events-none shrink-0 select-none overflow-visible", SIZE[size], className)}
     >
+      {size === "poster" && (
+        <g className="illo-backdrop">
+          <path className={`illo-fill illo-field-${field}`} d={rect(-1500, -900, 3160, 1920)} />
+          {backdrop}
+        </g>
+      )}
+      {(size === "md" || size === "lg") && <path className={`illo-backdrop illo-fill illo-field-${field}`} d={PATCH[patch]} />}
       <g className="illo-scene">{children}</g>
     </svg>
+  );
+}
+
+/**
+ * The region of a card a poster fills, flush with the card's edge. The card clips it, so the card
+ * needs `overflow-hidden`; its width follows the card (illustrations.css, illo-launch).
+ */
+export function IllustrationPanel({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <div data-slot="illustration-panel" className={cn("relative shrink-0 self-stretch overflow-hidden", className)}>
+      {children}
+    </div>
   );
 }
 
