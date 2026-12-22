@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pylxd import exceptions as pylxd_exceptions
 
+from app.services import write_audit
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
@@ -27,7 +28,7 @@ from app.services.lxd_service import get_lxd_service
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db, _host):
+async def _no_configuration_lock(_db, _host, **_kwargs):
     yield
 
 
@@ -142,7 +143,7 @@ def _networks_app(monkeypatch, async_writes: bool):
         "serialize_cluster_configuration",
         _no_configuration_lock,
     )
-    monkeypatch.setattr(networks_module.activity_logger, "log_activity", lambda **kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kw: None)
     monkeypatch.setattr(
         networks_module, "get_cache_manager",
         lambda: SimpleNamespace(invalidate_resource_cache=lambda *a, **k: None,
@@ -303,7 +304,7 @@ def _acl_app(monkeypatch, post_answer=None):
         "serialize_cluster_configuration",
         _no_configuration_lock,
     )
-    monkeypatch.setattr(acls_module.activity_logger, "log_activity", lambda **kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kw: None)
     monkeypatch.setattr(
         acls_module, "get_cache_manager",
         lambda: SimpleNamespace(invalidate_resource_cache=lambda *a, **k: None,

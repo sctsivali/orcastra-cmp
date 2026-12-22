@@ -46,7 +46,11 @@ from app.services.instance_security_policy import (
     validate_target_project_isolation,
     validate_project_update,
 )
-from app.services.shared_cluster_audit import ClusterConfigurationBusy, serialize_cluster_configuration
+from app.services.shared_cluster_audit import (
+    CONFIGURATION_LOCK_WAIT_SECONDS,
+    ClusterConfigurationBusy,
+    serialize_cluster_configuration,
+)
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.api_key_capabilities import is_valid_project_name
@@ -599,7 +603,7 @@ async def create_project(
             # Without a resource read, skip the cap check and continue.
             logger.warning(f"Could not validate resources for {request.host}, proceeding anyway")
 
-        async with serialize_cluster_configuration(db, request.host):
+        async with serialize_cluster_configuration(db, request.host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             policy = await _cluster_write_policy(user, request.host, db)
             project_config = prepare_project_create_config(policy, request.config or {})
             validate_target_project_isolation(policy, project_config)
@@ -792,7 +796,7 @@ async def update_project(
     # `default` carries the other party's instances where another party holds the cluster.
     refuse_default_operation(host, project_name)
     try:
-        async with serialize_cluster_configuration(db, host):
+        async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             policy = await _cluster_write_policy(user, host, db)
 
             # This exact daemon record is both the update target and the isolation evidence.

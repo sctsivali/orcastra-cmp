@@ -26,7 +26,24 @@ from typing import List
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
+SAVED_MODELS = {"project", "profile", "network", "pool", "instance", "container", "volume", "acl"}
+
 BLOCKING_HELPERS = {
+    "_authenticate_cluster",
+    "_dashboard_fingerprints",
+    "_delete_incus_certificate",
+    "_remove_orphaned_groups",
+    "connect_or_get_client",
+    "connect_with_vault_cert",
+    "delete_certificate",
+    "get_node_resources",
+    "probe_connection",
+    "read_key_roster",
+    "replace_permissions",
+    "set_description",
+    "vault_kv_put",
+    "vault_read",
+    "wait_for_operation",
     "resolve_owner",
     "wait_for_lxd_operation",
     "is_clustered",
@@ -69,7 +86,14 @@ def _is_daemon_call(call: ast.Call) -> bool:
         return func.id in BLOCKING_HELPERS
     if not isinstance(func, ast.Attribute):
         return False
+    if func.attr in BLOCKING_HELPERS:
+        return True
     chain = _chain(func)
+    # A node held in a variable or returned by a helper: `node.put(...)`, `_volume_node(...).get(...)`.
+    if len(chain) >= 2 and chain[-1] in HTTP_VERBS and chain[-2].split("_")[-1] == "node":
+        return True
+    if chain[-1] == "save" and len(chain) >= 2 and chain[-2] in SAVED_MODELS:
+        return True
     if "api" in chain[:-1] and chain[-1] in HTTP_VERBS:
         return True
     if len(chain) >= 2 and chain[-2] in COLLECTIONS and chain[-1] in COLLECTION_CALLS:
@@ -127,16 +151,19 @@ BASELINE = {
     "app/routers/networks.py": 0,
     "app/routers/profiles.py": 0,
     "app/routers/storage_pools.py": 0,
-    # Still inline: each a stall of up to the socket timeout per request on a slow cluster.
-    "app/routers/cluster_members.py": 2,
-    "app/routers/cluster_registration.py": 1,
-    "app/routers/lxd_server.py": 2,
-    "app/routers/lxd_warnings.py": 3,
-    "app/routers/my_keys.py": 2,
-    "app/routers/network_acls.py": 12,
-    "app/routers/permissions.py": 23,
-    "app/routers/storage_volumes.py": 4,
-    "app/services/tag_service.py": 9,
+    "app/routers/network_acls.py": 0,
+    "app/routers/storage_volumes.py": 0,
+    "app/routers/cluster_members.py": 0,
+    "app/routers/cluster_registration.py": 0,
+    "app/routers/lxd_server.py": 0,
+    "app/routers/lxd_warnings.py": 0,
+    # my_keys and cert_manager: a Vault read or write, not a daemon call. main: the reconnect of
+    # stored clusters at startup, before the worker serves anything.
+    "app/routers/my_keys.py": 1,
+    "app/routers/cert_manager.py": 2,
+    "app/main.py": 1,
+    "app/routers/permissions.py": 0,
+    "app/services/tag_service.py": 0,
 }
 
 
@@ -194,10 +221,14 @@ async def handler(client, project):
         client.api.networks["x"].delete()
     await something(client.api.instances.get())
     data.get("key")
+    _volume_node(client, "p").get(params={})
+    cert_manager.vault.vault_read("path")
+    project.save()
+    body.get("node")
 '''
         flagged = _offending_calls(ast.parse(source))
         # resolve_owner, api get, collection get, save(wait), and the argument evaluated on the loop
-        self.assertEqual([3, 4, 5, 6, 10], flagged)
+        self.assertEqual([3, 4, 5, 6, 10, 12, 13, 14], flagged)
 
 
 if __name__ == "__main__":  # pragma: no cover

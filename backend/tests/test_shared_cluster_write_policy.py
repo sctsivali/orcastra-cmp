@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from app.services import write_audit
 from app.services import instance_security_policy as isp
 from fastapi import HTTPException
 
@@ -404,7 +405,7 @@ def _wire_profile_route(monkeypatch, policy: ClusterWritePolicy) -> None:
         lambda client: {"default": dict(SAFE_SHARED_PROJECT_CONFIG)},
     )
     monkeypatch.setattr(profiles_module, "project_is_visible", lambda *args: True)
-    monkeypatch.setattr(profiles_module.activity_logger, "log_activity", lambda **kwargs: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kwargs: None)
     monkeypatch.setattr(
         profiles_module,
         "get_cache_manager",
@@ -414,7 +415,7 @@ def _wire_profile_route(monkeypatch, policy: ClusterWritePolicy) -> None:
 
 def _record_configuration_lock(monkeypatch, module, events: list[str], state: dict[str, bool]):
     @asynccontextmanager
-    async def lock(db, host):
+    async def lock(db, host, **_kwargs):
         assert not state["held"]
         state["held"] = True
         events.append("lock-enter")
@@ -637,7 +638,7 @@ async def test_profile_timeout_keeps_share_lock_until_worker_exits(monkeypatch) 
     lock = asyncio.Lock()
 
     @asynccontextmanager
-    async def configuration_lock(db, host):
+    async def configuration_lock(db, host, **_kwargs):
         async with lock:
             yield
 

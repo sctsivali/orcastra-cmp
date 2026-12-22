@@ -506,10 +506,10 @@ def test_the_volume_detail_ignores_a_tenant_member_probe(monkeypatch):
     monkeypatch.setattr(volumes_module, "project_is_visible", lambda host, project: True)
     monkeypatch.setattr(volumes_module, "filter_visible_lxd_references", lambda host, refs: refs)
 
-    async def client_for(_service, _host):
+    def client_for(_service, _host):
         return object()
 
-    monkeypatch.setattr(volumes_module, "client_for", client_for)
+    monkeypatch.setattr(volumes_module, "connect_or_get_client", client_for)
     monkeypatch.setattr(volumes_module, "require_client", lambda client, host: client)
     monkeypatch.setattr(volumes_module, "_volume_node", lambda *args: _Node())
     import asyncio

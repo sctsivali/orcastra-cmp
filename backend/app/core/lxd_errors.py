@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pylxd.exceptions import LXDAPIException
 from urllib3.exceptions import MaxRetryError
 
-from app.core.error_sanitizer import sanitize_error
+from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +33,24 @@ _IN_USE = ("in use", "is used by", "is busy", "busy running")
 _UNREACHABLE = ("connect", "connection", "unreachable", "timed out", "timeout")
 
 
+class OperationStillRunning(LXDAPIException):
+    """The wait for an LXD operation ran out while the daemon was still working on it.
+
+    important: not a refusal. The change may still be applied, so it is answered 504, as a read
+    timeout is, and never as a failure the caller may simply repeat.
+    """
+
+
+STILL_RUNNING_DETAIL = "The cluster is still working on this change; check it again before retrying"
+
+
 def lxd_http_error(exc: Exception, noun: str, name: str) -> HTTPException:
     """Map an LXD/daemon error onto a meaningful status instead of a blanket 500.
 
     `noun` and `name` only shape the 404 and 409 wording, ex; ("Image", fingerprint).
     """
+    if isinstance(exc, OperationStillRunning):
+        return HTTPException(status_code=504, detail=STILL_RUNNING_DETAIL)
     msg = str(exc)
     low = msg.lower()
     if any(t in low for t in _NOT_FOUND):
@@ -113,7 +126,7 @@ def lxd_offload_error(exc: BaseException, host: str, action: str) -> HTTPExcepti
 
     if isinstance(exc, BlockingTimeout):
         return HTTPException(status_code=504, detail=f"{host} did not finish {action} in time")
-    if isinstance(exc, BlockingPoolFull):
+    if isinstance(exc, BlockingPoolFull) or type(exc).__name__ == "ClusterConfigurationBusy":
         # The bound that shed it may be this cluster's or the whole pool's, so name neither.
         return HTTPException(
             status_code=503,
@@ -131,25 +144,51 @@ _TRANSPORT_FAILURES = (
     urllib3_exc.ReadTimeoutError,
 )
 
+_REFUSAL_CODES = {
+    400: "INVALID_REQUEST",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "CONFLICT",
+    412: "PreconditionFailed",
+    428: "PRECONDITION_REQUIRED",
+    503: "UNAVAILABLE",
+    504: "LXD_TIMEOUT",
+}
+
+
+# Codes of a write that never reached the daemon.
+REFUSED_BEFORE_SENDING = frozenset({"BUSY", "FORBIDDEN", "HTTP_422", "PRECONDITION_REQUIRED", "UNAVAILABLE"})
+
+
 def audit_error_code(exc: BaseException) -> str:
     """One activity-log error code per kind of daemon failure, so an alert can match on it.
 
     LXD_TIMEOUT: the cluster was slow (a wall clock or a socket read ran out). BUSY: the call was
-    shed before it started. UNREACHABLE: no usable connection. Anything else keeps its type name.
+    shed before it started. UNREACHABLE: no usable connection. A refusal a route raised as an
+    HTTPException is named by its status. Anything else keeps its type name.
     """
     from app.core.blocking import BlockingPoolFull, BlockingTimeout
 
-    if isinstance(exc, BlockingPoolFull):
+    if isinstance(exc, BlockingPoolFull) or type(exc).__name__ == "ClusterConfigurationBusy":
         return "BUSY"
-    if isinstance(exc, BlockingTimeout) or read_timed_out(exc):
+    if isinstance(exc, (BlockingTimeout, OperationStillRunning)) or read_timed_out(exc):
         return "LXD_TIMEOUT"
     if isinstance(exc, _TRANSPORT_FAILURES) or type(exc).__name__ in (
         "LXDConnectionError",
         "ClientConnectionFailed",
     ):
         return "UNREACHABLE"
-    return type(exc).__name__
+    if isinstance(exc, HTTPException):
+        return _REFUSAL_CODES.get(exc.status_code, f"HTTP_{exc.status_code}")
+    behind = _wrapped_transport_failure(exc)
+    return audit_error_code(behind) if behind is not None else type(exc).__name__
 
+
+def _wrapped_transport_failure(exc: BaseException) -> Optional[BaseException]:
+    """The transport failure a service-layer error was raised from; a daemon's own answer has none."""
+    if isinstance(exc, (LXDAPIException, HTTPException)):
+        return None
+    return transport_failure_behind(exc)
 
 
 def log_lxd_failure(log: logging.Logger, what: str, exc: BaseException) -> None:
@@ -165,6 +204,30 @@ def log_lxd_failure(log: logging.Logger, what: str, exc: BaseException) -> None:
         log.warning(f"{what} was refused by the cluster: {exc}")
     else:
         log.error(f"{what} failed: {exc}", exc_info=True)
+
+
+def cluster_call_error(
+    log: logging.Logger, exc: BaseException, *, host: str, action: str, noun: str, name: str
+) -> HTTPException:
+    """Log a failed cluster call once, at the level its cause deserves, and map it to its status.
+
+    504 the cluster was slow, 503 it was busy or could not be reached, the daemon's own refusal by
+    its meaning (404 only when it says the object is not there), and 500 with a fixed sentence for
+    a fault of this service, whose text stays in the log. `action` reads as "deleting the volume".
+    """
+    log_lxd_failure(log, f"{action[:1].upper()}{action[1:]} {name} on {host}".replace("  ", " "), exc)
+    if audit_error_code(exc) == "BUSY" or type(exc).__name__ == "BlockingTimeout":
+        return lxd_offload_error(exc, host, action)
+    if isinstance(exc, _TRANSPORT_FAILURES):
+        return lxd_transport_error(exc, host, action)
+    if type(exc).__name__ in ("LXDConnectionError", "ClientConnectionFailed"):
+        return HTTPException(status_code=503, detail=f"Could not reach {host} while {action}")
+    if isinstance(exc, LXDAPIException):
+        return lxd_http_error(exc, noun, name)
+    behind = _wrapped_transport_failure(exc)
+    if behind is not None:
+        return lxd_transport_error(behind, host, action)
+    return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
 
 
 def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:

@@ -19,7 +19,7 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { IsoUploadDialog } from "@/components/iso-upload-dialog";
-import { useDeleteStorageVolume, useStorageVolumes } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useDeleteStorageVolume, useStorageVolumes } from "@/hooks/use-lxd";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -230,6 +230,14 @@ function IsoImagesContent() {
       closeDelete();
       refetch();
     } catch (err) {
+      if (isWriteOutcomeUnknown(err)) {
+        toast({
+          title: "Still deleting ISO",
+          description: `${deleteTarget.node} has not confirmed it yet. ${deleteTarget.name} leaves the list once the delete goes through.`,
+        });
+        closeDelete();
+        return;
+      }
       // Stay open and say why. Closing on failure loses both the message and the row it was
       // about, and the message here is the actionable half: which instance to detach first.
       setDeleteError(err instanceof Error ? err.message : "Could not delete the ISO");

@@ -355,7 +355,7 @@ def test_a_refused_reach_into_a_guest_is_recorded() -> None:
     ]
     assert guarded, "the guest-access refusal is raised without an audit record"
     handled = "\n".join(ast.unparse(h) for h in guarded[0].handlers)
-    assert "_audit_key_action" in handled, "the refusal is re-raised without being recorded"
+    assert "_audit_raw_refusal" in handled, "the refusal is re-raised without being recorded"
     assert "raise" in handled, "the refusal is recorded but swallowed"
 
 
@@ -392,7 +392,11 @@ def test_both_doors_record_a_refused_reach_into_a_guest() -> None:
             if isinstance(node, ast.Try)
             and len(node.body) == 1
             and "assert_" in ast.unparse(node.body[0])
-            and "_audit_key_action" in "\n".join(ast.unparse(h) for h in node.handlers)
+            and any(
+                recorder in ast.unparse(h)
+                for h in node.handlers
+                for recorder in ("_audit_key_action", "_audit_raw_refusal")
+            )
         ]
         assert refusal_audits, f"{handler_name} refuses guest access without recording it"
 

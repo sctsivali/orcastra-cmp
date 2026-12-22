@@ -36,6 +36,7 @@ RETRY_DELAYS_S = (0.5, 1.0, 2.0)
 DROP_WARNING_INTERVAL_S = 60.0
 STOP_DRAIN_S = 5.0
 ORG_MEMO_TTL_S = 60.0
+ORG_MEMO_MAX = 2000
 
 
 class JournalSink:
@@ -269,7 +270,8 @@ class JournalSink:
             )
             if closed:
                 return closed
-        if task.mode not in (MODE_UPLOAD_OPEN, MODE_UPLOAD_CLOSE):
+        # A refused request started no operation, so it must not put its name on someone else's.
+        if task.mode not in (MODE_UPLOAD_OPEN, MODE_UPLOAD_CLOSE) and not task.refused:
             claimed = await repository.claim_operation_for_audit(
                 db, key=task.key, actor=actor, result=task.result,
                 audit_error=task.audit_error, extra=task.extra, kind=task.kind,
@@ -314,6 +316,8 @@ class JournalSink:
             resolved = await resolve_cluster_org(cluster_id, db)
         except Exception:  # noqa: BLE001 - an unknown cluster is a row without an org
             resolved = (None, None)
+        if len(self._org_memo) >= ORG_MEMO_MAX:
+            self._org_memo.clear()
         self._org_memo[cluster_id] = (now + ORG_MEMO_TTL_S, resolved)
         return resolved
 

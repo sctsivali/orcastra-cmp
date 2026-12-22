@@ -669,13 +669,22 @@ export interface InstanceListOptions extends ReadOptions {
 // reads the backend's answer (the real result, or a 504 saying the change may still land) rather
 // than the browser giving up first. POST, PUT and PATCH also meet the proxy route's 100 s header
 // deadline (app/api/v1/[[...path]]/route.ts answers 502 there); a DELETE may run to its 300 s.
-// Backend walls: network write 90 s, storage pool write 180 s, profile write 240 s.
+// Backend walls: network write 90 s, storage pool and volume write 180 s, ACL write 150 s, profile
+// write 240 s, group and identity write 90 s after up to 60 s in the queue (a group edit adds 3 s
+// per permission), warning dismissal 40 s after up to 20 s.
 const NETWORK_WRITE_TIMEOUT_MS = 100_000;
 const POOL_WRITE_TIMEOUT_MS = 105_000;
 const POOL_DELETE_TIMEOUT_MS = 190_000;
 const PROFILE_WRITE_TIMEOUT_MS = 105_000;
 const PROFILE_DELETE_TIMEOUT_MS = 250_000;
 const NIC_ADDRESS_TIMEOUT_MS = 105_000;
+const ACL_WRITE_TIMEOUT_MS = 105_000;
+const ACL_DELETE_TIMEOUT_MS = 160_000;
+const VOLUME_WRITE_TIMEOUT_MS = 105_000;
+const VOLUME_DELETE_TIMEOUT_MS = 190_000;
+const PERMISSION_WRITE_TIMEOUT_MS = 105_000;
+const PERMISSION_DELETE_TIMEOUT_MS = 160_000;
+const WARNING_DELETE_TIMEOUT_MS = 65_000;
 
 // Endpoints that fan out across every cluster. Cached they are fast; forced
 // fresh they are slow (/regions takes 15 to 45 s cold), and the default 45 s
@@ -1789,7 +1798,7 @@ export const networkACLAPI = {
     return fetchAPI(withQuery("/network-acls", { host, project }), {
       method: "POST",
       body: JSON.stringify(data),
-    });
+    }, ACL_WRITE_TIMEOUT_MS);
   },
 
   /** `etag` is what the single read answered; with it the write is refused (412) if the ACL changed since. */
@@ -1798,13 +1807,13 @@ export const networkACLAPI = {
       method: "PUT",
       body: JSON.stringify(data),
       ...(etag ? { headers: { "If-Match": etag } } : {}),
-    });
+    }, ACL_WRITE_TIMEOUT_MS);
   },
 
   delete: async (name: string, host: string, project?: string) => {
     return fetchAPI(withQuery(`/network-acls/${name}`, { host, project }), {
       method: "DELETE",
-    });
+    }, ACL_DELETE_TIMEOUT_MS);
   },
 };
 
@@ -1884,7 +1893,7 @@ export const storageVolumeAPI = {
     return fetchAPI(`/storage/volumes?${volumeQuery(host, undefined, address)}`, {
       method: "POST",
       body: JSON.stringify(data),
-    });
+    }, VOLUME_WRITE_TIMEOUT_MS);
   },
 
   update: async (
@@ -1898,13 +1907,13 @@ export const storageVolumeAPI = {
     return fetchAPI(`/storage/volumes/${volumeType}/${name}?${volumeQuery(host, pool, address)}`, {
       method: "PUT",
       body: JSON.stringify(data),
-    });
+    }, VOLUME_WRITE_TIMEOUT_MS);
   },
 
   delete: async (volumeType: string, name: string, host: string, pool: string, address?: StorageVolumeAddress) => {
     return fetchAPI(`/storage/volumes/${volumeType}/${name}?${volumeQuery(host, pool, address)}`, {
       method: "DELETE",
-    });
+    }, VOLUME_DELETE_TIMEOUT_MS);
   },
 };
 
@@ -2217,7 +2226,7 @@ export const warningAPI = {
   delete: async (uuid: string, host: string) => {
     return fetchAPI(`/warnings/${uuid}?host=${encodeURIComponent(host)}`, {
       method: "DELETE",
-    });
+    }, WARNING_DELETE_TIMEOUT_MS);
   },
 };
 
@@ -2238,7 +2247,7 @@ export const serverAPI = {
 
   updateConfig: async (nodeName: string, config: any) => {
     return fetchAPI(`/server/${nodeName}/config`, {
-      method: "PUT",
+      method: "PATCH",
       body: JSON.stringify(config),
     });
   },
@@ -2258,7 +2267,8 @@ export const identityAPI = {
   delete: async (authType: string, identityId: string, host: string) => {
     return fetchAPI(
       `/identities/${authType}/${encodeURIComponent(identityId)}?host=${encodeURIComponent(host)}`,
-      { method: "DELETE" }
+      { method: "DELETE" },
+      PERMISSION_DELETE_TIMEOUT_MS,
     );
   },
 };
@@ -2278,21 +2288,22 @@ export const groupAPI = {
     return fetchAPI(`/groups?host=${encodeURIComponent(host)}`, {
       method: "POST",
       body: JSON.stringify(data),
-    });
+    }, PERMISSION_WRITE_TIMEOUT_MS);
   },
 
+  /** `not_saved` names the permissions the cluster refused; the others are saved. */
   update: async (name: string, data: any, host: string) => {
-    return fetchAPI(`/groups/${name}?host=${encodeURIComponent(host)}`, {
+    return fetchAPI<{ message: string; not_saved?: { entity_type: string; url: string; entitlement: string }[] }>(`/groups/${name}?host=${encodeURIComponent(host)}`, {
       method: "PATCH",
       body: JSON.stringify(data),
-    });
+    }, PERMISSION_WRITE_TIMEOUT_MS);
   },
 
   addIdentity: async (groupName: string, authType: "tls" | "oidc", identityId: string, host: string) => {
     return fetchAPI(`/groups/${groupName}/identities?host=${encodeURIComponent(host)}`, {
       method: "POST",
       body: JSON.stringify({ auth_type: authType, identity_id: identityId }),
-    });
+    }, PERMISSION_WRITE_TIMEOUT_MS);
   },
 
   removeIdentity: async (groupName: string, authType: string, identityId: string, host: string) => {
@@ -2300,14 +2311,15 @@ export const groupAPI = {
       `/groups/${groupName}/identities/${authType}/${encodeURIComponent(identityId)}?host=${encodeURIComponent(host)}`,
       {
         method: "DELETE",
-      }
+      },
+      PERMISSION_DELETE_TIMEOUT_MS,
     );
   },
 
   delete: async (name: string, host: string) => {
     return fetchAPI(`/groups/${name}?host=${encodeURIComponent(host)}`, {
       method: "DELETE",
-    });
+    }, PERMISSION_DELETE_TIMEOUT_MS);
   },
 };
 

@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from urllib3.exceptions import MaxRetryError
 
+from app.services import write_audit
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
@@ -51,7 +52,7 @@ def _connect_refused() -> Exception:
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db, _host):
+async def _no_configuration_lock(_db, _host, **_kwargs):
     yield
 
 
@@ -85,7 +86,7 @@ def _app(monkeypatch, exc: Exception):
     monkeypatch.setattr(networks_module, "_uplink_candidates", lambda c, host: {})
     monkeypatch.setattr(networks_module, "verify_cluster_access", lambda host: None)
     monkeypatch.setattr(networks_module, "serialize_cluster_configuration", _no_configuration_lock)
-    monkeypatch.setattr(networks_module.activity_logger, "log_activity", lambda **kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kw: None)
     monkeypatch.setattr(networks_module, "_invalidate_network_lists", lambda: cleared.append(True))
     app = FastAPI()
     app.include_router(networks_module.router)

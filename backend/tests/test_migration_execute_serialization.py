@@ -151,7 +151,7 @@ async def test_migration_cluster_locks_are_sorted_and_unique(
     events: list[str] = []
 
     @asynccontextmanager
-    async def observed_lock(_db: Any, cluster_id: str):
+    async def observed_lock(_db: Any, cluster_id: str, **_kwargs):
         events.append(f"enter:{cluster_id}")
         try:
             yield
@@ -510,7 +510,7 @@ async def test_execute_commits_fences_before_releasing_locks_and_scheduling_work
     )
 
     @asynccontextmanager
-    async def observed_lock(_db: Any, cluster_id: str):
+    async def observed_lock(_db: Any, cluster_id: str, **_kwargs):
         events.append(f"enter:{cluster_id}")
         held.append(cluster_id)
         try:
@@ -632,7 +632,7 @@ async def test_concurrent_hierarchy_drift_revises_plan_without_creating_job(
     )
 
     @asynccontextmanager
-    async def observed_lock(_db: Any, cluster_id: str):
+    async def observed_lock(_db: Any, cluster_id: str, **_kwargs):
         events.append(f"enter:{cluster_id}")
         held.append(cluster_id)
         try:

@@ -24,7 +24,7 @@ from pylxd.exceptions import LXDAPIException
 from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.lxd.proxy_path_params import assert_path_params
 from app.services.lxd.project_scope import resolve_owner
-from app.services import api_key_usage, cluster_generations, instance_grants, project_deletion
+from app.services import api_key_usage, cluster_generations, instance_grants, project_deletion, raw_proxy_audit
 from app.services.integration_cluster_checks import (
     cluster_display_names_sync as _cluster_display_names_sync,
     cluster_infos_sync as _cluster_infos_sync,
@@ -734,13 +734,13 @@ class ProxyRequest(BaseModel):
 
 class RawProxyRequest(BaseModel):
     """Request to proxy a raw HTTP request to LXD."""
-    cluster_id: str = Field(..., description="Target cluster ID")
-    method: str = Field(..., description="HTTP method: GET, POST, PUT, DELETE, PATCH")
+    cluster_id: str = Field(..., max_length=255, description="Target cluster ID")
+    method: str = Field(..., max_length=16, description="HTTP method: GET, POST, PUT, DELETE, PATCH")
     path: str = Field(
         ..., max_length=2048, description="LXD API path, ex;, /1.0/instances"
     )
     body: Optional[Dict[str, Any]] = Field(None, description="Request body for POST/PUT/PATCH")
-    project: Optional[str] = Field(None, description="LXD project (added to query params)")
+    project: Optional[str] = Field(None, max_length=255, description="LXD project (added to query params)")
     external_user_id: Optional[str] = Field(None, description="External user making the request")
     external_user_email: Optional[str] = Field(None, description="External user email")
 
@@ -4257,10 +4257,12 @@ def _proxy_audit_action(method: str, path: str) -> str:
     naming it `integration.proxy.request` would put it outside HIGH_SEVERITY_ACTIONS, hidden from
     anything alerting on `image.delete`. Everything else is ordinary proxy traffic.
     """
-    guest = _PROXY_AUDIT_ACTIONS.get(guest_access_capability_for(path))
-    if guest:
-        return guest
-    return proxy_destructive_action_for(method, path) or "integration.proxy.request"
+    try:
+        guest = _PROXY_AUDIT_ACTIONS.get(guest_access_capability_for(path))
+        return guest or proxy_destructive_action_for(method, path) or "integration.proxy.request"
+    except HTTPException:
+        # A call refused before its path was parsed (no grant on the cluster) is recorded too.
+        return "integration.proxy.request"
 
 
 def _audit_credential_lifecycle(
@@ -4318,7 +4320,7 @@ def _audit_key_action(
     *,
     action: str,
     target_id: str,
-    cluster_id: str,
+    cluster_id: Optional[str],
     project: Optional[str],
     result: str = "success",
     details: Optional[Dict[str, Any]] = None,
@@ -4342,6 +4344,13 @@ def _audit_key_action(
     caller write its own audit entry. It is recorded as an untrusted annotation instead.
     """
     try:
+        refused = (details or {}).get("refused")
+        cluster_id, project, asked = raw_proxy_audit.granted_target(
+            api_key, cluster_id, project,
+            failed=result == "failure", view_only=refused == "default_view_only",
+        )
+        if asked:
+            target_organization_id = target_organization_slug = None
         activity_logger.log_activity(
             action=action,
             target_type="instance" if action.startswith("integration.instance.") else "cluster",
@@ -4354,6 +4363,7 @@ def _audit_key_action(
             target_organization_slug=target_organization_slug,
             details={
                 **(details or {}),
+                **asked,
                 "api_key_id": api_key.get("id"),
                 "app_name": api_key.get("app_name"),
                 "app_type": api_key.get("app_type"),
@@ -4405,6 +4415,7 @@ def _audit_raw_proxy(
     A call that timed out or was shed may still have reached the cluster. Recording only the ones
     that answered would leave the slowest, the ones worth reviewing, out of the index.
     """
+    raw_proxy_audit.mark_recorded()
     _audit_key_action(
         api_key,
         action=_proxy_audit_action(method, request.path),
@@ -4431,6 +4442,7 @@ def _audit_raw_refusal(
     Reads the path, the cluster and the claimed email only, never the body, so a gate that
     runs before the body is held to one spelling may hand it the request.
     """
+    raw_proxy_audit.mark_recorded()
     _audit_key_action(
         api_key,
         action=_proxy_audit_action(method, request.path),
@@ -4441,6 +4453,20 @@ def _audit_raw_refusal(
         details={"method": method, "refused": refused},
         external_user_email=request.external_user_email,
         error_message=str(getattr(refusal, "detail", refusal)),
+    )
+
+
+def _audit_unrecorded_refusal(
+    api_key: Dict[str, Any], request: RawProxyRequest, refusal: HTTPException, code: str
+) -> None:
+    _audit_raw_refusal(api_key, request, request.method.upper(), request.project or "default", refusal, code)
+
+
+def _audit_cancelled_call(api_key: Dict[str, Any], request: RawProxyRequest, may_have_landed: bool) -> None:
+    """The caller went away. The process may be stopping, so this does not wait for the daemon."""
+    _audit_raw_proxy(
+        api_key, request, request.method.upper(), request.project or "default", "failure",
+        error="cancelled_in_flight" if may_have_landed else "cancelled",
     )
 
 
@@ -4938,6 +4964,7 @@ async def get_integration_regions(
     summary="Raw HTTP proxy to LXD",
     description="Execute a raw HTTP request through Orcastra to LXD API. More flexible than the operation-based proxy.",
 )
+@raw_proxy_audit.one_record_per_call(refused=_audit_unrecorded_refusal, cancelled=_audit_cancelled_call)
 async def raw_proxy(
     request: RawProxyRequest,
     api_key: Dict[str, Any] = Depends(require_capability("lxd.proxy")),
@@ -5001,17 +5028,7 @@ async def raw_proxy(
             # A refused attempt to reach inside a guest is the record most worth having: a key
             # trying a path it was never granted is the signal, and it is invisible if only
             # successes are written.
-            _audit_key_action(
-                api_key,
-                action=_proxy_audit_action(method, request.path),
-                target_id=request.path[:512],
-                cluster_id=request.cluster_id,
-                project=project,
-                result="failure",
-                details={"method": method, "refused": "capability_not_granted"},
-                external_user_email=request.external_user_email,
-                error_message=str(refusal.detail),
-            )
+            _audit_raw_refusal(api_key, request, method, project, refusal, "capability_not_granted")
             raise
         if guest_access_capability_for(request.path) or guest_data_path_capability_for(request.path):
             # A purchase past its paid term reads, it does not reach inside (services/key_paid_term.py).
@@ -5294,6 +5311,11 @@ async def raw_proxy(
         sending = False  # the call left for the daemon; a failure before it changed nothing
         sent = False  # the daemon answered with a status: a write it accepted has landed
         audited = False
+        call = raw_proxy_audit.current_call()
+
+        def clear_when_landed(pending: "asyncio.Future[Any]") -> None:
+            # The caller left; the write goes on in its worker and may change what the lists show.
+            pending.add_done_callback(lambda _done: get_cache_manager().invalidate_after_external_write())
 
         # important: this reaches into client.api.session, which bypasses pylxd's _APINode and
         # therefore the timeout _APINode would have injected. The socket timeout is passed
@@ -5377,6 +5399,7 @@ async def raw_proxy(
             deleted_project = raw_project_delete_target(method, request.path)
             if deleted_project is not None:
                 sending = True
+                call.in_flight_write = True
                 deleted = await _raw_project_delete(
                     lxd_service, client, request, api_key, project, deleted_project, full_url
                 )
@@ -5391,6 +5414,7 @@ async def raw_proxy(
                 request.cluster_id, raw_stranding_target(method, request.path, request.body, project)
             )
             sending = True
+            call.in_flight_write = is_write
             response = await run_blocking(
                 raw_request,
                 client.api.session,
@@ -5402,6 +5426,7 @@ async def raw_proxy(
                 label=f"raw_proxy[{method} {request.cluster_id}]",
                 executor=proxy_executor,
                 max_in_flight=PROXY_MAX_IN_FLIGHT,
+                on_abandoned=clear_when_landed if is_write else None,
             )
             health.clear(request.cluster_id)
             sent = True

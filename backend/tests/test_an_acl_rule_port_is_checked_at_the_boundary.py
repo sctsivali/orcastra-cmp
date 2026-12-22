@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.services import write_audit
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
@@ -23,7 +24,7 @@ from app.services.lxd_service import get_lxd_service
 
 
 @asynccontextmanager
-async def _no_configuration_lock(_db, _host):
+async def _no_configuration_lock(_db, _host, **_kwargs):
     yield
 
 
@@ -80,7 +81,7 @@ def _app(monkeypatch):
     )
     monkeypatch.setattr(acls_module, "filter_visible_lxd_references", lambda host, refs: refs)
     monkeypatch.setattr(acls_module, "tenant_acl_active", lambda: False)
-    monkeypatch.setattr(acls_module.activity_logger, "log_activity", lambda **kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kw: None)
     monkeypatch.setattr(
         acls_module, "get_cache_manager",
         lambda: SimpleNamespace(invalidate_resource_cache=lambda *a, **k: None,

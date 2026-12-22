@@ -64,17 +64,17 @@ def lab(monkeypatch):
     client = _Client()
 
     @asynccontextmanager
-    async def unlocked(_db, _host):
+    async def unlocked(_db, _host, **_kwargs):
         yield
 
-    async def _client_for(_service, _host):
+    def _client_for(_service, _host):
         return client
 
     async def _no_fence(**_kwargs):
         return None
 
     monkeypatch.setattr(storage_volumes, "serialize_cluster_configuration", unlocked)
-    monkeypatch.setattr(storage_volumes, "client_for", _client_for)
+    monkeypatch.setattr(storage_volumes, "connect_or_get_client", _client_for)
     monkeypatch.setattr(storage_volumes, "assert_project_not_migration_fenced", _no_fence)
     monkeypatch.setattr(storage_volumes, "schedule_orcahub_event", lambda *a, **k: None)
 

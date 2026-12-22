@@ -6,7 +6,7 @@ certificate and private key stay in Vault for download as a PFX file.
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.responses import StreamingResponse
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from datetime import datetime, timedelta
 from pydantic import BaseModel, Field
 import asyncio
@@ -29,7 +29,10 @@ from app.services.lxd_service import (
 from app.services.lxd.lazy_client import client_for
 from app.core.dependencies import check_read_only_mode, require_admin, require_partner, AuthenticatedUser
 from app.core.api_key_expiry import is_expired as key_expired, now_utc
+from app.core.blocking import run_peer_read, run_peer_write
 from app.core.cache import get_cache_manager, get_resource_list_generation
+from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
+from app.core.lxd_errors import cluster_call_error, log_lxd_failure
 from app.core.vault_client import get_vault_client
 from app.core.config import get_settings
 from app.core.org_scope import (
@@ -43,7 +46,7 @@ from app.services.activity_logger import get_activity_logger
 from app.services import my_keys_registry
 from app.services.lxd_key_bounds import authorize_new_key, refuse_an_unisolated_project
 from app.services.lxd import client_identities
-from pylxd.exceptions import NotFound
+from pylxd.exceptions import LXDAPIException, NotFound
 from app.core.engine_baseline import floor_verdict
 from app.core.lxd_path import safe_segment
 from app.core.database import get_db
@@ -915,6 +918,80 @@ async def delete_key(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# A Vault list and one read per key.
+ROSTER_READ_WALL_SECONDS = 60.0
+# One cluster's list and its deletes, each with a 30 s read timeout.
+GROUP_CLEANUP_WALL_SECONDS = 120.0
+
+
+def _forget_group_lists() -> None:
+    """The same cache families the group and identity routes clear when they remove one."""
+    cache = get_cache_manager()
+    cache.delete_pattern("api_responses", "groups:*")
+    cache.delete_pattern("api_responses", "identities:*")
+
+
+def _just_issued(group_name: str) -> bool:
+    """Whether a key's group (`key_<UTC time>_...`) is so new that its key may not be saved yet.
+
+    important: creating a key makes the group first and writes the key to Vault after it.
+    """
+    try:
+        made = datetime.strptime(group_name.split("_")[1], "%Y%m%d%H%M%S")
+    except (IndexError, ValueError):
+        return False
+    return datetime.utcnow() - made < timedelta(minutes=10)
+
+
+def _groups_of(keys: List[Dict[str, Any]]) -> Set[str]:
+    return {key["group_name"] for key in keys if "group_name" in key}
+
+
+def _remove_orphaned_groups(
+    lxd_service: LXDService, node: str, vault_client: Any, valid_groups: Set[str]
+) -> Tuple[int, List[str]]:
+    """Blocking. Delete one cluster's `key_` groups that no key names: how many, and what failed."""
+    client = require_client(lxd_service.connection_manager.get_client(node), node)
+    if _known_incus(client):
+        # Incus has no groups: a key there is one certificate, removed with the key.
+        return 0, []
+    response = client.api.auth.groups.get(timeout=(5, 30))
+    if response.status_code != 200:
+        return 0, [f"{node}: the group list answered status {response.status_code}"]
+
+    # important: a group created by hand on the cluster (no key_ prefix) is never touched.
+    names = [url.split('/')[-1] for url in response.json().get('metadata') or []]
+    orphans = [name for name in names if name.startswith("key_") and name not in valid_groups]
+    if not orphans:
+        return 0, []
+    # important: asked again after the groups were listed. The roster may be minutes old on the
+    # last cluster, and a key issued since then would lose its permissions.
+    keys, complete = read_key_roster(vault_client)
+    if not complete:
+        return 0, [f"{node}: the key roster could not be read again, so no group was removed"]
+    issued = _groups_of(keys)
+
+    removed, errors = 0, []
+    for group_name in orphans:
+        if group_name in issued or _just_issued(group_name):
+            continue
+        try:
+            logger.info(f"Deleting orphaned group: {group_name} from {node}")
+            answer = client.api.auth.groups[safe_segment(group_name)].delete(timeout=(5, 30))
+            if answer.status_code in (200, 202, 204):
+                removed += 1
+            else:
+                errors.append(f"{node}/{group_name}: Status {answer.status_code}")
+        except LXDAPIException as refusal:
+            logger.warning(f"{node} refused deleting group {group_name}: {refusal}")
+            errors.append(f"{node}/{group_name}: {sanitize_error(str(refusal))}")
+        except Exception as failure:  # noqa: BLE001 - the groups already removed still count
+            log_lxd_failure(logger, f"Cleaning up the key groups on {node}", failure)
+            errors.append(f"{node}: stopped at {group_name}, the cluster did not answer")
+            break
+    return removed, errors
+
+
 @router.post(
     "/cleanup-orphaned-groups",
     response_model=dict,
@@ -931,8 +1008,9 @@ async def cleanup_orphaned_groups(
     
     try:
         # Get all valid group names from Vault keys
-        valid_groups = set()
-        keys_list, complete = read_key_roster(vault_client)
+        keys_list, complete = await run_peer_read(
+            read_key_roster, vault_client, peer="vault", label="my_keys.roster", timeout=ROSTER_READ_WALL_SECONDS
+        )
         if not complete:
             # important: every group the roster does not name gets deleted below, so a partial
             # read would strip the permissions from live keys. Refuse rather than guess.
@@ -949,9 +1027,7 @@ async def cleanup_orphaned_groups(
                 detail="The key roster could not be read completely from Vault, so no group was removed. Try again when Vault is healthy.",
             )
         
-        for key_meta in keys_list:
-            if "group_name" in key_meta:
-                valid_groups.add(key_meta["group_name"])
+        valid_groups = _groups_of(keys_list)
         
         logger.info(f"Found {len(valid_groups)} valid groups in Vault")
         
@@ -959,69 +1035,36 @@ async def cleanup_orphaned_groups(
         nodes = lxd_service.connection_manager.get_node_names()
         
         deleted_count = 0
-        errors = []
-        
+        errors: List[str] = []
+
         for node in nodes:
             try:
-                client = lxd_service.connection_manager.get_client(node)
-                if client is None:
-                    continue
-                if _known_incus(client):
-                    # Incus has no groups: a key there is one certificate, removed with the key.
-                    continue
-                
-                groups_response = client.api.auth.groups.get(timeout=(5, 30))
-                if groups_response.status_code != 200:
-                    logger.warning(f"Failed to get groups from {node}: {groups_response.status_code}")
-                    continue
-                
-                groups_data = groups_response.json().get('metadata', [])
-                
-                # Track statistics
-                _total_groups = len(groups_data)
-                orcastra_groups = 0
-                skipped_groups = 0
-                
-                # Only groups this service created (named key_...) are candidates.
-                for group_url in groups_data:
-                    group_name = group_url.split('/')[-1]
-                    
-                    # important: a group created by hand on the cluster (no key_ prefix) is
-                    # never touched.
-                    if not group_name.startswith("key_"):
-                        skipped_groups += 1
-                        logger.debug(f"Skipping non-Orcastra group: {group_name} (created manually by user)")
-                        continue
-                    
-                    orcastra_groups += 1
-                    
-                    if group_name not in valid_groups:
-                        try:
-                            logger.info(f"Deleting orphaned group: {group_name} from {node}")
-                            delete_response = client.api.auth.groups[safe_segment(group_name)].delete(timeout=(5, 30))
-                            
-                            if delete_response.status_code in [200, 202, 204]:
-                                deleted_count += 1
-                                logger.info(f"Deleted orphaned group: {group_name}")
-                            else:
-                                errors.append(f"{node}/{group_name}: Status {delete_response.status_code}")
-                                
-                        except Exception as e:
-                            error_msg = f"{node}/{group_name}: {str(e)}"
-                            errors.append(error_msg)
-                            logger.error(f"Failed to delete orphaned group: {error_msg}")
-                
+                removed, node_errors = await run_peer_write(
+                    _remove_orphaned_groups,
+                    lxd_service,
+                    node,
+                    vault_client,
+                    valid_groups,
+                    peer=node,
+                    lane="key_groups",
+                    label=f"my_keys.group_cleanup[{node}]",
+                    timeout=GROUP_CLEANUP_WALL_SECONDS,
+                    after_cancel=_forget_group_lists,
+                )
+                deleted_count += removed
+                errors.extend(node_errors)
+            except HTTPException as refused:
+                errors.append(f"{node}: {refused.detail}")
             except Exception as e:
-                error_msg = f"Failed to process cluster {node}: {str(e)}"
-                errors.append(error_msg)
-                logger.error(error_msg)
-        
+                failure = cluster_call_error(
+                    logger, e, host=node, action="cleaning up the key groups", noun="Cluster", name=node
+                )
+                errors.append(f"{node}: {failure.detail}")
+
         logger.info(f"Cleanup summary: Deleted {deleted_count} orphaned Orcastra groups, {len(valid_groups)} valid Orcastra groups retained")
         if deleted_count:
             # The same cache families the group and identity routes clear when they remove one.
-            cache = get_cache_manager()
-            cache.delete_pattern("api_responses", "groups:*")
-            cache.delete_pattern("api_responses", "identities:*")
+            _forget_group_lists()
         
         result = {
             "success": True,
@@ -1048,4 +1091,12 @@ async def cleanup_orphaned_groups(
         raise
     except Exception as e:
         logger.error(f"Error during cleanup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        activity_logger.log_activity(
+            action="user.ssh_key.groups_cleanup",
+            target_type="ssh_key_cleanup",
+            target_id="orphaned-groups",
+            result="failure",
+            error_code=type(e).__name__,
+            error_message=sanitize_error(str(e)),
+        )
+        raise HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)

@@ -182,6 +182,8 @@ def test_a_member_row_puts_its_organization_on_the_callers_side() -> None:
 # Every write to a project-scoped resource must reach one of these `default` gates.
 _GATES = {"verify_project_access", "refuse_default_operation", "_profile_write_target",
           "verify_default_project_write", "verify_whole_cluster_access"}
+# A router's own step that resolves the owner, and the gate it must hold.
+_TARGETS = {"_acl_write_target": "verify_default_project_write", "_volume_write_target": "refuse_default_operation"}
 _WRITE_GATE_EXEMPT = {
     ("projects.py", "create_project"): "makes a new project; `default` already exists",
     ("projects.py", "delete_project"): "LXD refuses to delete `default`",
@@ -205,6 +207,11 @@ def test_every_project_resource_write_reaches_the_default_gate() -> None:
                 continue
             called = {getattr(c.func, "id", None) or getattr(c.func, "attr", None)
                       for c in ast.walk(fn) if isinstance(c, ast.Call)}
+            for target in called & set(_TARGETS):
+                step = next(f for f in tree.body if getattr(f, "name", None) == target)
+                called |= {getattr(c.func, "id", None) for c in ast.walk(step) if isinstance(c, ast.Call)} & {
+                    _TARGETS[target]
+                }
             if not called & _GATES:
                 missing.append(f"{name}::{fn.name}")
     assert not missing, "these writes skip the default gate:\n  " + "\n  ".join(missing)

@@ -24,11 +24,12 @@ from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterator, Mapping, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, peer_turn, run_blocking
 from app.models.db_models import InstanceOperationJob, OrganizationCluster
 from app.services.instance_security_policy import (
     PolicyFinding,
@@ -156,12 +157,23 @@ def _cluster_log_token(cluster_id: str) -> str:
     return hashlib.sha256(cluster_id.encode()).hexdigest()[:12]
 
 
-class ClusterConfigurationBusy(Exception):
-    """Another configuration write held the cluster longer than the caller may wait."""
+# How long a request waits for the other configuration writes on its cluster. Each waiter holds a
+# database connection, so an endless wait on one slow cluster would leave none for the others.
+CONFIGURATION_LOCK_WAIT_SECONDS = 60.0
+
+
+class ClusterConfigurationBusy(HTTPException):
+    """Another configuration write held the cluster longer than the caller may wait.
+
+    A 503 of its own, so a route that lets its HTTPExceptions through answers it as busy.
+    """
 
     def __init__(self, cluster_id: str) -> None:
         self.cluster_id = cluster_id
-        super().__init__(f"Another configuration change on {cluster_id} is still running")
+        super().__init__(
+            status_code=503,
+            detail=f"Another configuration change on {cluster_id} is still running. Try again in a moment",
+        )
 
 
 def _lock_wait_ran_out(exc: DBAPIError) -> bool:
@@ -232,6 +244,40 @@ async def serialize_cluster_configuration(
         yield
     finally:
         lock.release()
+
+
+@asynccontextmanager
+async def serialize_cluster_family(
+    db: AsyncSession, cluster_id: str, family: str, *, wait_seconds: float
+) -> AsyncIterator[None]:
+    """One writer at a time for one family of cluster objects (auth groups, tags), on every worker.
+
+    important: a lock of its own, not serialize_cluster_configuration. A group edit can take most
+    of a minute, and holding the configuration lock for that long would hold up instance creates
+    and OrcaHub purchases on the same cluster, which these writes do not touch.
+
+    Raises BlockingPoolFull when the wait runs out. Waiters queue in this process first with their
+    database connection given back, so a burst of edits costs one connection per worker.
+    """
+    real = _dialect_name(db) == "postgresql"
+    if real:
+        await db.rollback()
+    deadline = time.monotonic() + wait_seconds
+    async with peer_turn(family, cluster_id, wait_seconds):
+        try:
+            async with serialize_cluster_configuration(
+                db, f"{family}:{cluster_id}", wait_seconds=max(1.0, deadline - time.monotonic())
+            ):
+                yield
+        except ClusterConfigurationBusy as busy:
+            raise BlockingPoolFull(f"{family}[{cluster_id}]", 1) from busy
+        finally:
+            if real:
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001 - PostgreSQL drops the lock with the connection
+                    # The write is over; a failed release must not turn its answer into an error.
+                    logger.warning("Could not release the %s lock of a cluster cleanly", family, exc_info=True)
 
 
 @asynccontextmanager

@@ -1,10 +1,11 @@
 """Redis cache with an in-memory fallback."""
 
+import asyncio
 import logging
 import json
 import os
 import time
-from typing import Optional, Any, Dict
+from typing import Any, Callable, Dict, Optional
 from functools import wraps
 from collections import OrderedDict
 import hashlib
@@ -976,6 +977,26 @@ def get_cache_manager() -> CacheManager:
 # Failures clear the instance lists too, but at most this often per worker.
 UNCERTAIN_CLEAR_INTERVAL_SECONDS = 5.0
 _last_uncertain_clear = 0.0
+
+
+# When the lists are cleared again after a write the cluster had not finished. Just before the
+# console re-reads them (use-lxd.ts UNKNOWN_WRITE_REREADS_MS).
+UNFINISHED_WRITE_CLEARS_SECONDS = (25.0, 115.0, 295.0)
+
+
+def clear_lists_while_a_write_lands(clear: Callable[[], None]) -> None:
+    """Clear now and again later, for a change the cluster is still applying.
+
+    One clearance is not enough: a read right after it stores the old state again, and nothing
+    else tells this process when the operation ends. Call it on the event loop.
+    """
+    clear()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for delay in UNFINISHED_WRITE_CLEARS_SECONDS:
+        loop.call_later(delay, clear)
 
 
 def clear_instance_lists_after_failure(error: Optional[BaseException]) -> None:

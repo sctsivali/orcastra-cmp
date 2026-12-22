@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
+from app.services.activity_logger import get_activity_logger
 from app.services.lxd_service import get_lxd_service
 
 HOST = "slow-cluster"
@@ -172,18 +173,19 @@ def app(monkeypatch: pytest.MonkeyPatch, module, service: SlowService) -> FastAP
     }.items():
         if hasattr(module, name):
             monkeypatch.setattr(module, name, value)
-    if hasattr(module, "activity_logger"):
-        monkeypatch.setattr(
-            module.activity_logger, "log_activity", lambda **kw: calls["activity"].append(kw)
-        )
+    monkeypatch.setattr(get_activity_logger(), "log_activity", lambda **kw: calls["activity"].append(kw))
     monkeypatch.setattr(
         module,
         "get_cache_manager",
         lambda: SimpleNamespace(
+            get=lambda *a, **k: None,
+            set=lambda *a, **k: None,
+            get_resource_generation=lambda *a, **k: 0,
             invalidate_resource_cache=lambda *a, **k: calls["invalidated"].extend(a),
             invalidate_instance_cache=lambda *a, **k: calls["invalidated"].append("instances"),
             delete_pattern=lambda *a, **k: None,
         ),
+        raising=False,
     )
 
     async def _db():

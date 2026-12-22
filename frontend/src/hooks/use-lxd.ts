@@ -204,13 +204,18 @@ function reconcile(
   return reconcileMutationImpact(queryClient, impact, { queryKeys });
 }
 
+// What the same-origin proxy answers when the backend did not (app/api/v1/[[...path]]/route.ts).
+const PROXY_GAVE_UP = "Backend unavailable";
+
 /**
  * A write whose answer never arrived: the browser or the proxy route gave up (504, 502), or the
  * backend answered 504 because the cluster had not finished. The change may still land, so the
  * caller says it is still running instead of reporting a failure.
  */
 export function isWriteOutcomeUnknown(error: unknown): boolean {
-  return error instanceof APIError && (error.status === 502 || error.status === 504);
+  if (!(error instanceof APIError)) return false;
+  // A 502 from the backend itself carries the cluster's refusal, which is an answer.
+  return error.status === 504 || (error.status === 502 && error.message === PROXY_GAVE_UP);
 }
 
 // Past the backend's longest write wall (profile writes, 240 s), so the last read sees the end.
@@ -1174,15 +1179,20 @@ export function useStorageVolume(pool: string, type: string, name: string, host:
 
 export function useCreateStorageVolume() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ data, host }: { data: any; host: string }) => api.storageVolumes.create(data, host),
     onSuccess: () => reconcile(queryClient, "storage.volume"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "storage.volume");
+    },
   });
 }
 
 export function useDeleteStorageVolume() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
 
   return useMutation({
     // important: the API argument order differs from the hook's; see useStorageVolume above.
@@ -1202,6 +1212,9 @@ export function useDeleteStorageVolume() {
       location?: string | null;
     }) => api.storageVolumes.delete(type, name, host, pool, { project, location }),
     onSuccess: () => reconcile(queryClient, "storage.volume"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "storage.volume");
+    },
   });
 }
 
@@ -1362,26 +1375,35 @@ export function useNetworkACLForEdit(
 
 export function useCreateNetworkACL() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ data, host, project }: { data: any; host: string; project?: string }) =>
       api.networkACLs.create(data, host, project),
     onSuccess: () => reconcile(queryClient, "network-acl.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "network-acl.write");
+    },
   });
 }
 
 export function useDeleteNetworkACL() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, host, project }: { name: string; host: string; project?: string }) =>
       api.networkACLs.delete(name, host, project),
     onSuccess: () => reconcile(queryClient, "network-acl.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "network-acl.write");
+    },
   });
 }
 
 export function useUpdateNetworkACL() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
 
   return useMutation({
     mutationFn: ({
@@ -1399,6 +1421,9 @@ export function useUpdateNetworkACL() {
       etag?: string | null;
     }) => api.networkACLs.update(name, host, data, project, etag),
     onSuccess: () => reconcile(queryClient, "network-acl.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "network-acl.write");
+    },
   });
 }
 
@@ -1915,11 +1940,15 @@ export function useIdentity(id: string, host: string) {
 
 export function useDeleteIdentity() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ authType, identityId, host }: { authType: string; identityId: string; host: string }) => 
       api.identities.delete(authType, identityId, host),
     onSuccess: () => reconcile(queryClient, "identity.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "identity.write");
+    },
   });
 }
 
@@ -1946,26 +1975,35 @@ export function useGroup(name: string, host: string) {
 
 export function useCreateGroup() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ data, host }: { data: any; host: string }) => 
       api.groups.create(data, host),
     onSuccess: () => reconcile(queryClient, "group.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "group.write");
+    },
   });
 }
 
 export function useUpdateGroup() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, data, host }: { name: string; data: any; host: string }) => 
       api.groups.update(name, data, host),
     onSuccess: () => reconcile(queryClient, "group.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "group.write");
+    },
   });
 }
 
 export function useAddIdentityToGroup() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ groupName, authType, identityId, host }: { 
@@ -1975,11 +2013,15 @@ export function useAddIdentityToGroup() {
       host: string 
     }) => api.groups.addIdentity(groupName, authType, identityId, host),
     onSuccess: () => reconcile(queryClient, "group.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "group.write");
+    },
   });
 }
 
 export function useRemoveIdentityFromGroup() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ groupName, authType, identityId, host }: { 
@@ -1989,16 +2031,23 @@ export function useRemoveIdentityFromGroup() {
       host: string 
     }) => api.groups.removeIdentity(groupName, authType, identityId, host),
     onSuccess: () => reconcile(queryClient, "group.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "group.write");
+    },
   });
 }
 
 export function useDeleteGroup() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   
   return useMutation({
     mutationFn: ({ name, host }: { name: string; host: string }) => 
       api.groups.delete(name, host),
     onSuccess: () => reconcile(queryClient, "group.write"),
+    onError: (error) => {
+      if (isWriteOutcomeUnknown(error)) followUnknownWrite(queryClient, scopeKey, "group.write");
+    },
   });
 }
 

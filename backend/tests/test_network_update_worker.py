@@ -37,7 +37,7 @@ def update_fixture(monkeypatch, *, owner="default", network_type="bridge"):
         state.calls.append({"name": name, "thread": threading.get_ident(), **values})
 
     @asynccontextmanager
-    async def lock(_db, _host):
+    async def lock(_db, _host, **_kwargs):
         state.lock = True
         state.events.append("lock")
         try:

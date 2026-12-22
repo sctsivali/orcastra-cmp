@@ -35,11 +35,11 @@ HOSTILE = [
 
 
 @pytest.fixture(autouse=True)
-def _no_configuration_lock(monkeypatch):
+def _no_configuration_lock(monkeypatch, **_kwargs):
     from app.routers import storage_volumes
 
     @asynccontextmanager
-    async def unlocked(_db, _host):
+    async def unlocked(_db, _host, **_kwargs):
         yield
 
     monkeypatch.setattr(storage_volumes, "serialize_cluster_configuration", unlocked)

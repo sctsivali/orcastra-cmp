@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from app.core.api_key_capabilities import assert_capability
 from app.core.dependencies import check_read_only_mode
 from app.services.activity_logger import get_activity_logger
+from app.services.raw_proxy_audit import granted_target
 from app.services.lxd_service import get_lxd_service
 
 from .auth import current_api_key, current_tool_name
@@ -174,12 +175,13 @@ def _audit_tool_call(
         if isinstance(params.get(field), (str, int))
     }
     try:
+        host, owner, asked = granted_target(api_key, cluster_id, project, failed=outcome != "success")
         get_activity_logger().log_activity(
             action="integration.mcp.tool_call",
             target_type="cluster",
-            target_id=cluster_id,
-            target_host=cluster_id,
-            target_project=project,
+            target_id=host or "not granted",
+            target_host=host,
+            target_project=owner,
             result=outcome,
             error_code=error_code,
             details={
@@ -189,6 +191,7 @@ def _audit_tool_call(
                 "app_name": api_key.get("app_name"),
                 "param_names": sorted(params),
                 **targets,
+                **asked,
                 "via": "mcp",
             },
         )

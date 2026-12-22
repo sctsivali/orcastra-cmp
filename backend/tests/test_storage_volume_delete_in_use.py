@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.services.lxd.lxd_service import LXDService
+from pylxd.exceptions import LXDAPIException
 
 
 HOST = "nuc2"
@@ -38,6 +39,8 @@ class _FakeVolume:
 
 
 class _FakeResponse:
+    status_code = 200
+
     def __init__(self, body):
         self._body = body
 
@@ -62,14 +65,14 @@ class _FakeNode:
     def _resolve(self):
         name = self._path[-1]
         if self._volume is None or name != self._volume.name:
-            raise Exception(f"not found: {name}")
+            raise LXDAPIException(_FakeResponse({"error": f"not found: {name}"}))
         return self._volume
 
     def get(self, params=None):
         volume = self._resolve()
         return _FakeResponse({"metadata": {"used_by": list(volume.used_by)}})
 
-    def delete(self, params=None):
+    def delete(self, params=None, timeout=None):
         self._resolve().delete()
 
 
@@ -110,7 +113,7 @@ def _no_webhook(monkeypatch):
     monkeypatch.setattr(emitter, "emit_resource_event", no_event)
 
     @asynccontextmanager
-    async def no_configuration_lock(_db, _host):
+    async def no_configuration_lock(_db, _host, **_kwargs):
         yield
 
     monkeypatch.setattr(
@@ -174,7 +177,7 @@ def test_a_daemon_refusal_after_the_precheck_is_still_409():
     daemon still owns the race. Losing it still answers 409."""
 
     def _boom():
-        raise Exception("Failed to delete storage volume: volume is in use")
+        raise LXDAPIException(_FakeResponse({"error": "Failed to delete storage volume: volume is in use"}))
 
     volume = _FakeVolume(on_delete=_boom)
     r = _delete(_service(volume))

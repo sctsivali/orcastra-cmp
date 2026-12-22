@@ -30,7 +30,7 @@ import { TableToolbar } from "@/components/ui/table-toolbar";
 import { useTableFilters } from "@/hooks/use-table-filters";
 import { projectsFromUsedBy } from "@/lib/used-by";
 import { defineTable, fromSort } from "@/lib/table-filter";
-import { useDeleteNetworkACL, useNetworkACLs } from "@/hooks/use-lxd";
+import { isWriteOutcomeUnknown, useDeleteNetworkACL, useNetworkACLs } from "@/hooks/use-lxd";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -426,6 +426,13 @@ function NetworkACLsContent() {
                   });
                   refreshNow();
                 } catch (e) {
+                  if (isWriteOutcomeUnknown(e)) {
+                    toast({
+                      title: "Still deleting network ACL",
+                      description: `${target.node} has not confirmed it yet. "${target.name}" leaves the list once the delete goes through.`,
+                    });
+                    return;
+                  }
                   toast({
                     title: "Could not delete network ACL",
                     description:

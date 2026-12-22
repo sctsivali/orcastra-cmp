@@ -26,6 +26,8 @@ _ENDPOINT_SHAPES = (
     (re.compile(r"HTTPS?ConnectionPool\([^)]*\)"), "[redacted]"),
     (re.compile(r"<[\w.]*HTTPS?Connection[^>]*>"), "[redacted]"),
     (re.compile(r"\b(?:host|port)=(?:'[^']*'|\"[^\"]*\"|[^\s,;)]+)"), "[redacted]"),
+    # A bare peer, ex; a daemon's "dial tcp 192.0.2.10:8443: connect: connection refused".
+    (re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b|\[[0-9A-Fa-f:.]+(?:%\w+)?\]:\d{1,5}\b"), "[redacted]"),
     (re.compile(r"(Connection to )\S+( timed out)"), r"\1[redacted]\2"),
     (re.compile(r"(Failed to resolve )'[^']*'"), r"\1[redacted]"),
     (re.compile(r"(not valid for |hostname )'[^']*'"), r"\1[redacted]"),

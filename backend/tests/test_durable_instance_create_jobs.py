@@ -175,7 +175,7 @@ async def test_router_persists_only_safe_intent_before_daemon_mutation(monkeypat
     )
 
     @asynccontextmanager
-    async def configuration_lock(_db, _host):
+    async def configuration_lock(_db, _host, **_kwargs):
         order.append("lock-enter")
         yield
         order.append("lock-exit")
@@ -299,7 +299,7 @@ async def test_create_project_fence_runs_after_authorization_and_before_prefligh
         return None
 
     @asynccontextmanager
-    async def configuration_lock(_db, host):
+    async def configuration_lock(_db, host, **_kwargs):
         order.append(("lock", host))
         yield
 

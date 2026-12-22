@@ -12,6 +12,7 @@
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.write_audit import read_back
 from app.core.lxd_path import safe_segment
 from app.services.lxd.project_scope import project_params
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
@@ -70,7 +71,7 @@ def create_profile_sync(client: Any, owner: str, body: Dict[str, Any]) -> Tuple[
         json=body, params=project_params(owner), timeout=write_timeout(PROFILE_WRITE_WAIT_SECONDS)
     )
     wait_for_lxd_operation(client, response, timeout=PROFILE_WRITE_WAIT_SECONDS)
-    return read_profile_sync(client, body["name"], owner)
+    return read_back(lambda: read_profile_sync(client, body["name"], owner))
 
 
 def update_profile_sync(
@@ -111,7 +112,7 @@ def update_profile_sync(
         put_kwargs["headers"] = {"If-Match": if_match}
     response = client.api["profiles"][safe_segment(name)].put(**put_kwargs)
     wait_for_lxd_operation(client, response, timeout=PROFILE_WRITE_WAIT_SECONDS)
-    return read_profile_sync(client, name, owner)
+    return read_back(lambda: read_profile_sync(client, name, owner))
 
 
 def delete_profile_sync(client: Any, name: str, owner: str, visible_used_by: List[str]) -> None:

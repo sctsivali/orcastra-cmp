@@ -15,6 +15,10 @@ const PROFILE = {
   name: "qa-prof", description: "QA profile", config: {}, devices: {}, used_by: [], node: HOST, project: "default",
 };
 
+const VIEW = { entity_type: "project", url: "/1.0/projects/default", entitlement: "can_view" };
+const HIDDEN = { entity_type: "instance", url: "/1.0/instances/hidden-vm", entitlement: "can_view" };
+const GROUP = { name: "qa-group", description: "", identities: { tls: [], oidc: [] }, permissions: [VIEW, HIDDEN], node: HOST };
+
 async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
   const base = await installApiFixtures(page, role);
   const state = { base, writes: [], reads: [], refused: [] };
@@ -24,7 +28,7 @@ async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const owned = [
       "/nodes/names", "/projects/cluster-a", "/networks", "/networks/qa-net", "/networks/qa-net/state",
-      "/profiles", "/profiles/qa-prof",
+      "/profiles", "/profiles/qa-prof", "/groups", "/groups/qa-group", "/identities", "/clusters",
     ];
     if (!owned.includes(path)) return route.fallback();
     expect(namesActor(request, role), `${request.url()} names ${role} and carries no bearer`).toBe(true);
@@ -35,7 +39,8 @@ async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
       try { body = request.postDataJSON(); } catch { body = null; }
       const entry = { method, path, host: url.searchParams.get("host"), project: url.searchParams.get("project"), body };
       const declared = (method === "DELETE" && (path === "/networks/qa-net" || path === "/profiles/qa-prof")) ||
-        (method === "PUT" && path === "/profiles/qa-prof");
+        (method === "PUT" && path === "/profiles/qa-prof") ||
+        (["DELETE", "PATCH"].includes(method) && path === "/groups/qa-group");
       if (!declared || entry.host !== HOST) {
         state.refused.push(entry);
         return send({ detail: "Undeclared mutation" }, 405);
@@ -56,6 +61,12 @@ async function installWriteFixtures(page, role, { writeStatus, writeBody }) {
     if (path === "/profiles") {
       return send({ total: 1, profiles: [PROFILE], nodes: [HOST], unreachable_nodes: [], partial_nodes: [] });
     }
+    if (path === "/groups") {
+      return send({ total: 1, groups: [GROUP], nodes: [HOST], unreachable_nodes: [], partial_nodes: [], unsupported_nodes: [] });
+    }
+    if (path === "/groups/qa-group") return send(GROUP);
+    if (path === "/clusters") return send({ clusters: [], total: 0 });
+    if (path === "/identities") return send({ total: 0, identities: [], nodes: [HOST], unreachable_nodes: [], partial_nodes: [] });
     if (path === "/profiles/qa-prof") return send({ ...PROFILE, etag: "qa-etag" });
   });
   return state;
@@ -187,3 +198,47 @@ for (const status of [504, 409]) {
     await expectCleanHarness(api);
   });
 }
+
+async function openGroupAction(page, item) {
+  await page.goto("/inventory/groups");
+  await page.getByRole("button", { name: /actions for .*qa-group/i }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
+for (const { name, status, body, unknown } of [
+  { name: "the cluster has not confirmed", status: 504, body: { detail: `${HOST} did not finish deleting the group in time` }, unknown: true },
+  { name: "the proxy stopped waiting for", status: 502, body: { error: "Backend unavailable" }, unknown: true },
+  { name: "the cluster itself failed", status: 502, body: { detail: "database is locked" }, unknown: false },
+]) {
+  test(`a group delete ${name} is reported as ${unknown ? "still running" : "a failure"}`, async ({ page }) => {
+    await authenticate(page.context(), "partner");
+    const api = await installWriteFixtures(page, "partner", { writeStatus: status, writeBody: body });
+    await openGroupAction(page, /delete/i);
+    await page.getByRole("dialog").getByRole("button", { name: /delete/i }).click();
+    const [shown, absent] = unknown
+      ? ["Still deleting group", "Could not delete group"]
+      : ["Could not delete group", "Still deleting group"];
+    await expect(page.getByText(shown, { exact: true })).toBeVisible();
+    await expect(page.getByText(absent, { exact: true })).toHaveCount(0);
+    expect(api.writes).toHaveLength(1);
+    await expectClean(api);
+  });
+}
+
+test("a permission the cluster refused is named after the save", async ({ page }) => {
+  await authenticate(page.context(), "partner");
+  const api = await installWriteFixtures(page, "partner", {
+    writeStatus: 200,
+    writeBody: { success: true, message: "saved", not_saved: [HIDDEN] },
+  });
+  await openGroupAction(page, /edit/i);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "Permissions" }).click();
+  await dialog.getByRole("button", { name: /remove permission/i }).first().click();
+  await dialog.getByRole("button", { name: "Save Permissions" }).click();
+  // The open dialog hides the toast viewport from the accessibility tree.
+  const notice = page.locator("li").filter({ hasText: "1 permission not saved" });
+  await expect(notice).toContainText("can_view on instance hidden-vm");
+  expect(api.writes).toHaveLength(1);
+  await expectClean(api);
+});
