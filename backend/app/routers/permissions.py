@@ -129,7 +129,8 @@ def _identity_record(client: Any, identity_id: str, auth_type: Optional[str]) ->
     """One LXD identity. The daemon files it under its auth method, tried in turn when not named."""
     for method in (auth_type,) if auth_type else ("tls", "oidc"):
         try:
-            response = client.api["auth"]["identities"][method][safe_segment(identity_id)].get(timeout=DAEMON_TIMEOUT)
+            identities = client.api["auth"]["identities"][safe_segment(method)]
+            response = identities[safe_segment(identity_id)].get(timeout=DAEMON_TIMEOUT)
         except LXDAPIException as refusal:
             if getattr(refusal.response, "status_code", None) != 404:
                 raise
