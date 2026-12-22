@@ -191,3 +191,10 @@ def test_a_lifecycle_requestor_follows_the_task_rule(tier: str, address) -> None
     out = present.log_row(row, tier=tier, caller_email="ops@example.test")
     assert out["details"]["requestor"] == {"username": "ops", "protocol": "tls", "address": address}
     assert stored["requestor"]["address"] == "192.0.2.4:5000"
+
+
+def test_a_failed_task_tells_a_tenant_that_it_failed_and_not_why() -> None:
+    stored = 'pool "tank" on node-2 is full'
+    assert "tank" in present.task_row(_task(error=stored), tier="partner", caller_email=None, now=NOW)["error"]
+    told = present.task_row(_task(error=stored), tier="tenant", caller_email=None, now=NOW)["error"]
+    assert told and "tank" not in told

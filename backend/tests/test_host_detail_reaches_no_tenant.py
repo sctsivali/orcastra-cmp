@@ -373,7 +373,7 @@ def test_a_cluster_row_reaches_a_tenant_without_hypervisor_metadata(monkeypatch,
     client = TestClient(app, raise_server_exceptions=False)
     row = ClusterInfo(
         cluster_id=HOST, display_name=HOST, endpoint=ENDPOINT, status="error",
-        cluster_type="Incus", clustered=True, certificate_common_name="orcastra-shared-cluster",
+        merchant_id="m-1", cluster_type="Incus", clustered=True, certificate_common_name="orcastra-shared-cluster",
         error_message=f"Could not connect to {ENDPOINT}: connection refused",
     ).model_dump()
     body = {"clusters": [row], "total": 1}
@@ -386,7 +386,7 @@ def test_a_cluster_row_reaches_a_tenant_without_hypervisor_metadata(monkeypatch,
 
     assert response.status_code == 200, response.text[:200]
     seen = response.json()["clusters"][0]
-    hidden = ("endpoint", "cluster_type", "clustered", "certificate_common_name", "error_message")
+    hidden = ("endpoint", "cluster_type", "clustered", "certificate_common_name", "error_message", "merchant_id")
     if tier == "tenant":
         assert {field: seen[field] for field in hidden} == dict.fromkeys(hidden)
         assert (seen["cluster_id"], seen["display_name"], seen["status"]) == (HOST, HOST, "error")

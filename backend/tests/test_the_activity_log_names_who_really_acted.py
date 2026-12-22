@@ -126,6 +126,7 @@ def test_every_recorded_action_has_wording() -> None:
     ("user", "partner", "Your provider"),
     ("user", "admin", "Your provider"),
     ("user", "role_admin", "Your provider"),
+    ("user", "integration", "Your provider"),
     ("user", "tenant", "Another user"),
     ("user", None, "Another user"),
     ("api_key", None, "Your provider"),
@@ -249,11 +250,17 @@ def test_a_connection_line_reaches_admin_alone(engine, monkeypatch) -> None:
         assert _selected(engine, *task_scope.log_conditions(ClusterLog, caller_email=ME)) == expected
         judged = {line["id"] for line in LINES if task_scope.log_is_visible(line, caller_email=ME)}
         assert judged == expected
+        if clusters:
+            # The same rule holds for a caller without an address.
+            assert not {1, 2} & _selected(engine, *task_scope.log_conditions(ClusterLog, caller_email=None))
 
 
 def test_a_tenant_search_never_confirms_text_it_does_not_read(engine, monkeypatch) -> None:
     _as(monkeypatch, clusters={"c1"}, acl={"c1": {("*", "*"): {"view"}}})
     assert _selected(engine, task_scope.log_text_match(ClusterLog, "%tank%")) == {5, 7}
+    # A line whose text is withheld is still found by the instance it is about.
+    withheld = {line["id"] for line in LINES if wording.is_provider_text(line) and "web" in (line.get("resource_name") or "")}
+    assert withheld and withheld <= _selected(engine, task_scope.log_text_match(ClusterLog, "%web%"))
     # Every line the search may match by its message is one the presenter shows as stored.
     for line in LINES:
         if wording.is_provider_text(line):
