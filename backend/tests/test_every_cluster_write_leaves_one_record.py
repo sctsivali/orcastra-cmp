@@ -74,7 +74,8 @@ async def test_a_refusal_is_recorded_by_its_status(records, owner, status, code)
         await _handler(lambda: _raises(HTTPException(status, "no")))("n1", "c1")
     (record,) = records
     assert (record["result"], record["error_code"], record["error_message"]) == ("failure", code, "no")
-    assert record["target_project"] == "default"
+    # Access refused: the record must not reach whoever holds the target.
+    assert record["target_project"] == (None if status == 403 else "default")
 
 
 async def test_the_real_failure_is_recorded_and_not_its_answer(records, owner) -> None:

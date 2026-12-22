@@ -214,7 +214,7 @@ for (const { name, status, body, unknown } of [
     await authenticate(page.context(), "partner");
     const api = await installWriteFixtures(page, "partner", { writeStatus: status, writeBody: body });
     await openGroupAction(page, /delete/i);
-    await page.getByRole("alertdialog").getByRole("button", { name: /delete/i }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /delete/i }).click();
     const [shown, absent] = unknown
       ? ["Still deleting group", "Could not delete group"]
       : ["Could not delete group", "Still deleting group"];

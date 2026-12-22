@@ -327,3 +327,36 @@ def test_every_key_record_goes_through_the_same_rule(monkeypatch, cluster, resul
     )
     assert len(seen) == 1
     assert (seen[0]["target_host"], seen[0]["target_organization_id"]) == ((cluster, 7) if named else (None, None))
+
+
+@pytest.mark.parametrize("host,project", [("theirs", "default"), ("shared", "their-project")])
+async def test_out_of_reach_is_a_detail_whatever_the_refusal_says(rows, host, project) -> None:
+    @write_audit.audited_write("network.create", "network", target="name", project="project")
+    async def conflict(name: str, host: str, project: Any = None, db: Any = None) -> None:
+        raise HTTPException(status_code=409, detail="held by a migration")
+
+    scope = org_scope._allowed_clusters_var.set({"mine", "shared"})
+    projects = org_scope._visible_projects_var.set({"shared": {"my-project"}})
+    try:
+        with pytest.raises(HTTPException):
+            await conflict("text of mine", host, project)
+    finally:
+        org_scope._allowed_clusters_var.reset(scope)
+        org_scope._visible_projects_var.reset(projects)
+    assert rows[0]["target_host"] is None
+
+
+async def test_a_gate_that_recorded_its_refusal_is_not_recorded_again() -> None:
+    written: List[str] = []
+
+    @raw_proxy_audit.one_record_per_call(
+        refused=lambda *_a: written.append("wrapper"), cancelled=lambda *_a: written.append("cancelled")
+    )
+    async def handler(*, request: Any, api_key: Any) -> None:
+        raw_proxy_audit.mark_recorded()
+        written.append("gate")
+        raise HTTPException(status_code=403, detail="no")
+
+    with pytest.raises(HTTPException):
+        await handler(request=None, api_key=None)
+    assert written == ["gate"]
