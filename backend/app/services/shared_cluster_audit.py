@@ -28,7 +28,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, peer_turn, run_blocking
 from app.models.db_models import InstanceOperationJob, OrganizationCluster
 from app.services.instance_security_policy import (
     PolicyFinding,
@@ -232,6 +232,33 @@ async def serialize_cluster_configuration(
         yield
     finally:
         lock.release()
+
+
+@asynccontextmanager
+async def serialize_cluster_family(
+    db: AsyncSession, cluster_id: str, family: str, *, wait_seconds: float
+) -> AsyncIterator[None]:
+    """One writer at a time for one family of cluster objects (auth groups, tags), on every worker.
+
+    important: a lock of its own, not serialize_cluster_configuration. A group edit can take most
+    of a minute, and holding the configuration lock for that long would hold up instance creates
+    and OrcaHub purchases on the same cluster, which these writes do not touch.
+
+    Raises BlockingPoolFull when the wait runs out. Waiters queue in this process first with their
+    database connection given back, so a burst of edits costs one connection per worker.
+    """
+    real = _dialect_name(db) == "postgresql"
+    if real:
+        await db.rollback()
+    async with peer_turn(family, cluster_id, wait_seconds):
+        try:
+            async with serialize_cluster_configuration(db, f"{family}:{cluster_id}", wait_seconds=wait_seconds):
+                yield
+        except ClusterConfigurationBusy as busy:
+            raise BlockingPoolFull(f"{family}[{cluster_id}]", 1) from busy
+        finally:
+            if real:
+                await db.rollback()
 
 
 @asynccontextmanager

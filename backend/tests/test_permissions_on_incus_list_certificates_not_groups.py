@@ -54,7 +54,7 @@ def fleet(monkeypatch):
     )
     service = SimpleNamespace(connection_manager=manager, get_node_names=lambda: list(clients), cert_manager=object())
 
-    async def _client_for(_service, host):
+    def _client_for(_service, host):
         return clients.get(host)
 
     async def _held(*_args, **_kwargs):
@@ -63,7 +63,7 @@ def fleet(monkeypatch):
     async def _whole(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(permissions, "client_for", _client_for)
+    monkeypatch.setattr(permissions, "connect_or_get_client", _client_for)
     monkeypatch.setattr(permissions, "clusters_held_elsewhere", _held)
     monkeypatch.setattr(permissions, "verify_whole_cluster_access", _whole)
     monkeypatch.setattr(permissions, "verify_cluster_access", lambda host: None)

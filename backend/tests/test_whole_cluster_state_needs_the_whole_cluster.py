@@ -15,6 +15,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import OperationalError
 
+from app.services import write_audit
+from app.services.instance_job_identity import InstanceJobOrganization
 from app.core import org_scope
 from app.core.auth import AuthenticatedUser
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL
@@ -83,7 +85,7 @@ def lxd(monkeypatch: pytest.MonkeyPatch) -> Dict[str, List[str]]:
     """The LXD client, the pool configuration lock and each fleet read, recorded, never reached for real."""
     reached: Dict[str, List[str]] = {"client": [], "lock": [], "identities": [], "groups": []}
 
-    async def _client_for(_service: Any, host: str) -> Any:
+    def _client_for(_service: Any, host: str) -> Any:
         reached["client"].append(host)
         raise HTTPException(status_code=REACHED, detail="the LXD client was reached")
 
@@ -97,7 +99,7 @@ def lxd(monkeypatch: pytest.MonkeyPatch) -> Dict[str, List[str]]:
             return NodeRead(rows=[])
         return read
 
-    monkeypatch.setattr(permissions, "client_for", _client_for)
+    monkeypatch.setattr(permissions, "connect_or_get_client", _client_for)
     monkeypatch.setattr(storage_pools, "serialize_cluster_configuration", _lock)
     monkeypatch.setattr(permissions, "_fetch_identities_for_node", _read("identities"))
     monkeypatch.setattr(permissions, "_fetch_groups_for_node", _read("groups"))
@@ -172,7 +174,12 @@ async def test_the_partners_own_cluster_after_a_sale_is_the_partners(scope, lxd,
 
 
 @pytest.mark.parametrize("route", ROUTES)
-async def test_an_admin_is_not_held_and_the_database_is_not_asked(lxd, route: str) -> None:
+async def test_an_admin_is_not_held_and_the_database_is_not_asked(lxd, monkeypatch, route: str) -> None:
+    async def owner(_db: Any, **_kwargs: Any) -> InstanceJobOrganization:
+        return InstanceJobOrganization(None, None, "ambiguous")
+
+    # The audit record reads who owns the target; only the authorization is judged here.
+    monkeypatch.setattr(write_audit, "resolve_instance_job_organization", owner)
     db = await _world()
     try:
         await _single_routes(MIXED, _user(ADMIN, "role_admin"), db)[route]()

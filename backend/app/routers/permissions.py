@@ -4,7 +4,7 @@ Provides endpoints for managing LXD identities and groups.
 """
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Body
-from typing import Optional, List, Dict, Any, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 import logging
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +24,13 @@ from app.core.org_scope import org_scope_dependency, verify_cluster_access
 from app.core.whole_cluster_access import clusters_held_elsewhere, verify_whole_cluster_access
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.cache import get_cache_manager
-from app.services.lxd.lazy_client import client_for
+from app.core.blocking import run_peer_read, run_peer_write
+from app.core.error_sanitizer import sanitize_error
+from app.core.lxd_errors import cluster_call_error, log_lxd_failure
+from app.services.lxd.group_permissions import replace_permissions, set_description
+from app.services.lxd.lazy_client import connect_or_get_client
+from app.services.shared_cluster_audit import serialize_cluster_family
+from app.services.write_audit import audited_write, current_write
 from pydantic import BaseModel, Field
 from app.core.lxd_path import safe_segment
 from app.services.lxd import client_identities
@@ -44,6 +50,14 @@ groups_router = APIRouter(
 )
 
 _executor = ThreadPoolExecutor(max_workers=5)
+
+DAEMON_TIMEOUT = (5, 30)
+# How long a write queues behind the ones ahead of it on the same cluster.
+PERMISSION_TURN_SECONDS = 60.0
+# A connect, a read and one write.
+PERMISSION_WRITE_WALL_SECONDS = 90.0
+# Each permission is a pause, a PUT and a verifying read (services/lxd/group_permissions.py).
+SECONDS_PER_PERMISSION = 3.0
 
 
 class IdentityInfo(BaseModel):
@@ -121,6 +135,76 @@ def _pooled_is_incus(lxd_service: LXDService, node: str) -> bool:
     """Whether the node is Incus, from what its pooled client already says, without a round trip."""
     peek = getattr(lxd_service.connection_manager, "peek_client", None)
     return _known_incus(peek(node)) if callable(peek) else False
+
+
+def _forget_permission_lists() -> None:
+    """A group lists its identities and an identity its groups, so both lists are cleared."""
+    cache = get_cache_manager()
+    cache.delete_pattern("api_responses", "groups:*")
+    cache.delete_pattern("api_responses", "identities:*")
+
+
+def _permission_error(exc: Exception, host: str, action: str, noun: str, name: str) -> HTTPException:
+    """The status of a failed call. LXD's own 4xx keeps its status and its text: it names what is
+    wrong with the request (a permission in a project the group cannot view, a duplicate name)."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, LXDAPIException) and status:
+        log_lxd_failure(logger, f"{action} {name} on {host}", exc)
+        if status == 404:
+            return HTTPException(status_code=404, detail=f"{noun} {name} not found")
+        return HTTPException(status_code=status if 400 <= status < 500 else 502, detail=sanitize_error(str(exc)))
+    return cluster_call_error(logger, exc, host=host, action=action, noun=noun, name=name)
+
+
+async def _write_permissions(
+    write: Callable[[Any], Dict[str, Any]],
+    *,
+    lxd_service: LXDService,
+    host: str,
+    db: AsyncSession,
+    user: AuthenticatedUser,
+    action: str,
+    noun: str,
+    name: str,
+    wall_seconds: float = PERMISSION_WRITE_WALL_SECONDS,
+    groups_only: bool = True,
+) -> Dict[str, Any]:
+    """Run one group or identity write in a worker, alone on its cluster, and answer what it returns.
+
+    `write` receives the client. The whole change is one worker call, so a caller that leaves
+    cannot stop it half way.
+    """
+
+    def _work() -> Dict[str, Any]:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
+        if groups_only:
+            _refuse_groups_on_incus(client, host)
+        answer = write(client)
+        current_write().succeeded()
+        return answer
+
+    try:
+        async with serialize_cluster_family(db, host, "permissions", wait_seconds=PERMISSION_TURN_SECONDS):
+            # important: asked again after the wait. Another party can have been given the cluster
+            # while this write was queued.
+            await verify_whole_cluster_access(host, db, user)
+            answer = await run_peer_write(
+                _work,
+                peer=host,
+                lane="permission",
+                label=f"{action}[{host}]",
+                timeout=wall_seconds,
+                after_cancel=_forget_permission_lists,
+            )
+        _forget_permission_lists()
+        return answer
+    except HTTPException:
+        raise
+    except Exception as e:
+        # A write that broke off may have changed the group.
+        _forget_permission_lists()
+        current_write().failed(e)
+        raise _permission_error(e, host, action, noun, name) from None
 
 
 def _refuse_groups_on_incus(client: Any, host: str) -> None:
@@ -277,38 +361,39 @@ async def get_identity(
     """Get details for a specific identity."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
+
+    def _read() -> IdentityInfo:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
         if _known_incus(client):
-            entry = client.api.certificates[safe_segment(identity_id)].get(timeout=(5, 30)).json().get('metadata') or {}
+            entry = client.api.certificates[safe_segment(identity_id)].get(timeout=DAEMON_TIMEOUT).json().get('metadata') or {}
             if entry.get('fingerprint') != identity_id:
                 # The daemon resolves a prefix; only the exact entry is the one asked for.
                 raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
             return _certificate_row(entry, host)
         response = client.api["auth"]["identities"][safe_segment(identity_id)].get()
-        
-        if response.status_code == 200:
-            identity_data = response.json().get('metadata', {})
-            # Same shape as the list route: auth_type is derived from the type, and node is the
-            # host validated above.
-            return IdentityInfo(
-                id=identity_data.get('id', ''),
-                name=identity_data.get('name', ''),
-                type=identity_data.get('type', ''),
-                auth_type=_get_auth_type_from_type(identity_data.get('type', '')),
-                groups=identity_data.get('groups', []),
-                node=host,
-                engine=client_identities.LXD,
-                restricted=None,
-                projects=None,
-            )
-        else:
+        if response.status_code != 200:
             raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
+        identity_data = response.json().get('metadata', {})
+        # Same shape as the list route: auth_type is derived from the type, and node is the
+        # host validated above.
+        return IdentityInfo(
+            id=identity_data.get('id', ''),
+            name=identity_data.get('name', ''),
+            type=identity_data.get('type', ''),
+            auth_type=_get_auth_type_from_type(identity_data.get('type', '')),
+            groups=identity_data.get('groups', []),
+            node=host,
+            engine=client_identities.LXD,
+            restricted=None,
+            projects=None,
+        )
+
+    try:
+        return await run_peer_read(_read, peer=host, label=f"identity.read[{host}]")
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting identity {identity_id}: {e}")
-        raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
+        raise _permission_error(e, host, "reading the identity", "Identity", identity_id) from None
 
 
 class _NoGroupsHere(Exception):
@@ -457,43 +542,32 @@ async def get_group(
     """Get details for a specific group."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
+
+    def _read() -> Dict[str, Any]:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
         _refuse_groups_on_incus(client, host)
-        
-        response = client.api.auth.groups[safe_segment(group_name)].get(timeout=(5, 30))
-        
-        if response.status_code == 200:
-            group_data = response.json().get('metadata', {})
-            identities_dict = group_data.get('identities', {})
-            
-            # LXD returns identities as nested dict: {auth_type: [ids]}
-            # Preserve the structure for frontend
-            tls_identities = []
-            oidc_identities = []
-            if isinstance(identities_dict, dict):
-                tls_identities = identities_dict.get('tls', []) or []
-                oidc_identities = identities_dict.get('oidc', []) or []
-            
-            # Handle None values from LXD API
-            permissions_list = group_data.get('permissions')
-            if permissions_list is None:
-                permissions_list = []
-            
-            return GroupInfo(
-                name=group_data.get('name', ''),
-                description=group_data.get('description', ''),
-                identities=GroupIdentities(tls=tls_identities, oidc=oidc_identities),
-                permissions=permissions_list,
-                node=host
-            )
-        else:
+        response = client.api.auth.groups[safe_segment(group_name)].get(timeout=DAEMON_TIMEOUT)
+        if response.status_code != 200:
             raise HTTPException(status_code=404, detail=f"Group {group_name} not found")
+        return response.json().get('metadata') or {}
+
+    try:
+        group_data = await run_peer_read(_read, peer=host, label=f"group.read[{host}]")
+        # LXD returns identities as nested dict: {auth_type: [ids]}
+        # Preserve the structure for frontend
+        identities = group_data.get('identities')
+        identities = identities if isinstance(identities, dict) else {}
+        return GroupInfo(
+            name=group_data.get('name', ''),
+            description=group_data.get('description', ''),
+            identities=GroupIdentities(tls=identities.get('tls') or [], oidc=identities.get('oidc') or []),
+            permissions=group_data.get('permissions') or [],
+            node=host
+        )
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting group {group_name}: {e}")
-        raise HTTPException(status_code=404, detail=f"Group {group_name} not found")
+        raise _permission_error(e, host, "reading the group", "Group", group_name) from None
 
 
 @groups_router.post(
@@ -502,6 +576,7 @@ async def get_group(
     summary="Create group",
     description="Create a new group.",
 )
+@audited_write("lxd.group.create", "lxd_group", target="name")
 async def create_group(
     name: str = Body(..., description="Group name"),
     description: str = Body("", description="Group description"),
@@ -515,51 +590,22 @@ async def create_group(
     """Create a new group."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        _refuse_groups_on_incus(client, host)
-        
-        group_data = {
-            "name": name,
-            "description": description,
-            "permissions": permissions
+    current_write().details.update(permissions=len(permissions))
+
+    def _create(client: Any) -> Dict[str, Any]:
+        client.api.auth.groups.post(
+            json={"name": name, "description": description, "permissions": permissions}, timeout=DAEMON_TIMEOUT
+        )
+        return {
+            "success": True,
+            "message": f"Group {name} created successfully"
         }
-        
-        response = client.api.auth.groups.post(json=group_data, timeout=(5, 30))
-        
-        if response.status_code in [200, 201, 202]:
-            return {
-                "success": True,
-                "message": f"Group {name} created successfully"
-            }
-        else:
-            # Extract LXD's error detail for the log and the response.
-            try:
-                lxd_error = response.json()
-                error_msg = lxd_error.get("error", "Unknown LXD error")
-                error_code = lxd_error.get("error_code", response.status_code)
-                logger.error(f"LXD create group failed ({error_code}): {error_msg}")
-            except Exception:
-                error_msg = response.text or "Unknown error from LXD"
-                error_code = response.status_code
-                logger.error(f"LXD create group failed ({error_code}): {error_msg}")
-            
-            raise HTTPException(
-                status_code=error_code if 400 <= error_code < 600 else 500,
-                detail=error_msg,
-            )
-    except HTTPException:
-        raise
-    except LXDAPIException as e:
-        # pylxd raises on a 4xx when LXD refuses the request (a permission naming a
-        # resource in a project the group cannot view, a duplicate name). Pass LXD's own status
-        # and message through instead of answering 500.
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        logger.warning(f"LXD refused creating group {name}: {e}")
-        raise HTTPException(status_code=status if status and 400 <= status < 500 else 502, detail=str(e))
-    except Exception as e:
-        logger.error(f"Error creating group: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+
+    return await _write_permissions(
+        _create,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="creating the group", noun="Group", name=name,
+    )
 
 
 class GroupUpdateRequest(BaseModel):
@@ -574,6 +620,7 @@ class GroupUpdateRequest(BaseModel):
     summary="Update group",
     description="Update an existing group's description and/or permissions.",
 )
+@audited_write("lxd.group.update", "lxd_group", target="group_name")
 async def update_group(
     group_name: str,
     request: GroupUpdateRequest,
@@ -584,193 +631,53 @@ async def update_group(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Update a group's description and/or permissions.
-    
-    LXD replaces the whole permissions array on write and may persist only one of several
-    permissions sent together, so they are cleared and then added one at a time (GET, merge,
-    PUT, verify). Project and server permissions go first: LXD validates a nested permission
-    only once its project permission exists. A permission LXD refuses is skipped.
+
+    Permissions are cleared and added back one at a time (services/lxd/group_permissions.py). One
+    LXD refuses is skipped, and the answer names it in `not_saved`.
     """
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    import asyncio
-    
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        _refuse_groups_on_incus(client, host)
-        
-        # Build update data - only include fields that were provided
-        update_data = {}
-        if request.description is not None:
-            update_data["description"] = request.description
-        
-        if not update_data and request.permissions is None:
-            return {
-                "success": True,
-                "message": f"No changes to update for group {group_name}"
-            }
-        
-        # Permissions are applied one at a time; see the docstring.
-        if request.permissions is not None:
-            permissions = request.permissions
-            
-            # Entity types that require project access first (nested resources)
-            nested_types = {'instance', 'image', 'profile', 'network', 'network_acl', 
-                           'network_zone', 'storage_pool', 'storage_volume', 'storage_bucket'}
-            
-            # Separate project/server permissions from nested permissions
-            project_perms = [p for p in permissions if p.get('entity_type') in ('project', 'server')]
-            nested_perms = [p for p in permissions if p.get('entity_type') in nested_types]
-            
-            # Sort permissions: project/server first, then nested
-            # This ensures base permissions exist before dependent nested ones
-            sorted_permissions = project_perms + nested_perms
-            
-            logger.info(f"Updating group {group_name} with {len(sorted_permissions)} permissions using incremental approach")
-            logger.info(f"Order: {len(project_perms)} project/server perms first, then {len(nested_perms)} nested perms")
-            
-            def permission_exists(perm, current_list):
-                for existing in current_list:
-                    if (existing.get('entity_type') == perm.get('entity_type') and
-                        existing.get('url') == perm.get('url') and
-                        existing.get('entitlement') == perm.get('entitlement')):
-                        return True
-                return False
-            
-            accumulated_perms = []
-            
-            # First, clear all permissions
-            clear_data = {"permissions": []}
-            if request.description is not None:
-                clear_data["description"] = request.description
-            
-            logger.info(f"Step 0: Clearing all existing permissions for group {group_name}")
-            clear_response = client.api.auth.groups[safe_segment(group_name)].patch(json=clear_data, timeout=(5, 30))
-            
-            if clear_response.status_code not in [200, 202]:
-                error_detail = clear_response.json().get('error', 'Could not clear permissions')
-                logger.error(f"LXD returned error when clearing permissions: {error_detail}")
-                raise HTTPException(status_code=clear_response.status_code, detail=error_detail)
-            
-            await asyncio.sleep(0.5)
-            
-            # LXD replaces the permissions array rather than merging, so each step reads the
-            # current list, adds one permission and PUTs the full list, pausing between steps
-            # to let LXD persist.
-            for idx, perm in enumerate(sorted_permissions):
-                accumulated_perms.append(perm)
-                logger.info(f"Step {idx + 1}/{len(sorted_permissions)}: Adding permission {perm}")
-                
-                # Read the current state right before the PUT.
-                await asyncio.sleep(0.3)
-                get_response = client.api.auth.groups[safe_segment(group_name)].get(timeout=(5, 30))
-                current_in_lxd = []
-                if get_response.status_code == 200:
-                    current_in_lxd = get_response.json().get('metadata', {}).get('permissions', [])
-                    logger.info(f"Current LXD state has {len(current_in_lxd)} permissions: {current_in_lxd}")
-                
-                merged_perms = current_in_lxd.copy()
-                if not permission_exists(perm, merged_perms):
-                    merged_perms.append(perm)
-                
-                # Use PUT instead of PATCH for complete replacement
-                put_data = {"permissions": merged_perms}
-                logger.info(f"Sending PUT with {len(merged_perms)} permissions: {merged_perms}")
-                
-                response = client.api.auth.groups[safe_segment(group_name)].put(json=put_data, timeout=(5, 30))
-                
-                if response.status_code not in [200, 202]:
-                    error_detail = response.json().get('error', f'Could not add permission at step {idx + 1}')
-                    logger.error(f"LXD returned error at step {idx + 1}: {error_detail}")
-                    # Skip this permission and continue with the rest.
-                    logger.warning(f"Permission {perm} failed, but continuing with remaining permissions")
-                    accumulated_perms.pop()
-                else:
-                    # Longer delay between permissions to let LXD fully persist
-                    await asyncio.sleep(0.5)
-                    
-                    # Verify the permission was added with multiple retries
-                    max_verify_attempts = 3
-                    verified = False
-                    
-                    for attempt in range(max_verify_attempts):
-                        verify_response = client.api.auth.groups[safe_segment(group_name)].get(timeout=(5, 30))
-                        if verify_response.status_code == 200:
-                            current_perms = verify_response.json().get('metadata', {}).get('permissions', [])
-                            
-                            if permission_exists(perm, current_perms):
-                                logger.info(f"Verified: permission {perm.get('entitlement')} on {perm.get('url')} added successfully (attempt {attempt + 1})")
-                                verified = True
-                                break
-                            else:
-                                logger.warning(f"Permission {perm} not found after PATCH (attempt {attempt + 1}/{max_verify_attempts})")
-                                if attempt < max_verify_attempts - 1:
-                                    await asyncio.sleep(0.5)
-                                    # Retry the PUT.
-                                    retry_response = client.api.auth.groups[safe_segment(group_name)].put(json=put_data, timeout=(5, 30))
-                                    if retry_response.status_code not in [200, 202]:
-                                        logger.error(f"Retry PATCH failed: {retry_response.json().get('error', 'Unknown error')}")
-                                    await asyncio.sleep(0.5)
-                    
-                    if not verified:
-                        logger.error(f"Failed to verify permission {perm} after {max_verify_attempts} attempts")
-                        accumulated_perms.pop()
-            
-            # Final verification
-            final_response = client.api.auth.groups[safe_segment(group_name)].get(timeout=(5, 30))
-            if final_response.status_code == 200:
-                final_perms = final_response.json().get('metadata', {}).get('permissions', [])
-                logger.info(f"Final state: group {group_name} has {len(final_perms)} permissions")
-                
-                if len(final_perms) < len(sorted_permissions):
-                    logger.warning(f"Some permissions may not have been saved. Expected {len(sorted_permissions)}, got {len(final_perms)}")
-            
-            # Invalidate cache
-            cache = get_cache_manager()
-            cache.delete_pattern("api_responses", "groups:*")
-            
-            return {
-                "success": True,
-                "message": f"Group {group_name} updated successfully with {len(accumulated_perms)} permissions"
-            }
-        else:
-            # Description only: PUT it with the current permissions, because LXD may ignore a
-            # PATCH that sets an empty string.
-            logger.info(f"Updating group {group_name} description only to: '{update_data.get('description', '')}'")
-            
-            get_response = client.api.auth.groups[safe_segment(group_name)].get(timeout=(5, 30))
-            if get_response.status_code == 200:
-                current_group = get_response.json().get('metadata', {})
-                current_perms = current_group.get('permissions', [])
-                
-                put_data = {
-                    "description": update_data.get("description", ""),
-                    "permissions": current_perms
-                }
-                
-                # Use PUT to replace the entire group config
-                response = client.api.auth.groups[safe_segment(group_name)].put(json=put_data, timeout=(5, 30))
-            else:
-                # Fallback to PATCH if GET fails
-                response = client.api.auth.groups[safe_segment(group_name)].patch(json=update_data, timeout=(5, 30))
-        
-            if response.status_code in [200, 202]:
-                # Invalidate cache
-                cache = get_cache_manager()
-                cache.delete_pattern("api_responses", "groups:*")
-                
+    wanted = request.permissions
+    current_write().details.update(
+        fields=[f for f, value in (("description", request.description), ("permissions", wanted)) if value is not None]
+    )
+
+    def _update(client: Any) -> Dict[str, Any]:
+        if wanted is None:
+            if request.description is None:
                 return {
                     "success": True,
-                    "message": f"Group {group_name} updated successfully"
+                    "message": f"No changes to update for group {group_name}"
                 }
-            else:
-                error_detail = response.json().get('error', 'Could not update group')
-                logger.error(f"LXD returned error for group update: {error_detail}")
-                raise HTTPException(status_code=response.status_code, detail=error_detail)
-    except HTTPException:
+            set_description(client, group_name, request.description)
+            return {
+                "success": True,
+                "message": f"Group {group_name} updated successfully"
+            }
+        not_saved = replace_permissions(client, group_name, wanted, request.description)
+        saved = len(wanted) - len(not_saved)
+        current_write().details.update(permissions=saved, not_saved=len(not_saved))
+        message = f"Group {group_name} updated successfully with {saved} permissions"
+        if not_saved:
+            message = f"Group {group_name} was saved with {saved} of {len(wanted)} permissions; LXD did not accept the rest"
+        return {
+            "success": True,
+            "message": message,
+            "not_saved": not_saved,
+        }
+
+    try:
+        return await _write_permissions(
+            _update,
+            lxd_service=lxd_service, host=host, db=db, user=user,
+            action="updating the group", noun="Group", name=group_name,
+            wall_seconds=PERMISSION_WRITE_WALL_SECONDS + SECONDS_PER_PERMISSION * len(wanted or []),
+        )
+    except HTTPException as failure:
+        if wanted is not None and failure.status_code in (503, 504) and not isinstance(failure.detail, dict):
+            # The connection may have broken after the permissions were cleared.
+            failure.detail = f"{failure.detail}. Reload the group and check its permissions before retrying"
         raise
-    except Exception as e:
-        logger.error(f"Error updating group {group_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @groups_router.delete(
@@ -779,6 +686,7 @@ async def update_group(
     summary="Delete group",
     description="Delete a group.",
 )
+@audited_write("lxd.group.delete", "lxd_group", target="group_name")
 async def delete_group(
     group_name: str,
     host: str = Query(..., description="Target cluster"),
@@ -790,24 +698,19 @@ async def delete_group(
     """Delete a group."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        _refuse_groups_on_incus(client, host)
-        
-        response = client.api.auth.groups[safe_segment(group_name)].delete(timeout=(5, 30))
-        
-        if response.status_code in [200, 202]:
-            return {
-                "success": True,
-                "message": f"Group {group_name} deleted successfully"
-            }
-        else:
-            raise HTTPException(status_code=500, detail="Could not delete group")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting group {group_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+
+    def _delete(client: Any) -> Dict[str, Any]:
+        client.api.auth.groups[safe_segment(group_name)].delete(timeout=DAEMON_TIMEOUT)
+        return {
+            "success": True,
+            "message": f"Group {group_name} deleted successfully"
+        }
+
+    return await _write_permissions(
+        _delete,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="deleting the group", noun="Group", name=group_name,
+    )
 
 
 @groups_router.post(
@@ -816,6 +719,7 @@ async def delete_group(
     summary="Add identity to group",
     description="Add a TLS or OIDC identity to a group.",
 )
+@audited_write("lxd.group.identity.add", "lxd_group", target="group_name")
 async def add_identity_to_group(
     group_name: str,
     request: IdentityAddRequest,
@@ -828,54 +732,29 @@ async def add_identity_to_group(
     """Add an identity to a group by updating the identity's groups list."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        _refuse_groups_on_incus(client, host)
-        
-        # Get current identity data
-        auth_type = request.auth_type.lower()
-        identity_id = request.identity_id
-        
-        # Navigate using path segments
-        get_response = client.api.auth.identities[safe_segment(auth_type)][safe_segment(identity_id)].get(timeout=(5, 30))
-        if get_response.status_code != 200:
-            raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-        
-        identity_data = get_response.json().get('metadata', {})
-        current_groups = identity_data.get('groups', [])
-        
-        # Check if already in group
+    identity_id = request.identity_id
+    auth_type = request.auth_type.lower()
+    current_write().details.update(identity=identity_id[:256], auth_type=auth_type[:16])
+
+    def _add(client: Any) -> Dict[str, Any]:
+        node = client.api.auth.identities[safe_segment(auth_type)][safe_segment(identity_id)]
+        current_groups = (node.get(timeout=DAEMON_TIMEOUT).json().get('metadata') or {}).get('groups') or []
         if group_name in current_groups:
             return {
                 "success": True,
                 "message": f"Identity {identity_id} already exists in group {group_name}"
             }
-        
-        updated_groups = current_groups + [group_name]
-        
-        update_data = {"groups": updated_groups}
-        
-        logger.info(f"Adding identity {identity_id} to group {group_name}. Groups: {updated_groups}")
-        response = client.api.auth.identities[safe_segment(auth_type)][safe_segment(identity_id)].patch(json=update_data, timeout=(5, 30))
-        
-        if response.status_code in [200, 202]:
-            # Invalidate cache
-            cache = get_cache_manager()
-            cache.delete_pattern("api_responses", "groups:*")
-            cache.delete_pattern("api_responses", "identities:*")
-            
-            return {
-                "success": True,
-                "message": f"Identity {identity_id} added to group {group_name}"
-            }
-        else:
-            error_detail = response.json().get('error', 'Could not add identity to group')
-            raise HTTPException(status_code=response.status_code, detail=error_detail)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error adding identity to group {group_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        node.patch(json={"groups": current_groups + [group_name]}, timeout=DAEMON_TIMEOUT)
+        return {
+            "success": True,
+            "message": f"Identity {identity_id} added to group {group_name}"
+        }
+
+    return await _write_permissions(
+        _add,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="adding the identity", noun="Identity", name=identity_id,
+    )
 
 
 @groups_router.delete(
@@ -884,6 +763,7 @@ async def add_identity_to_group(
     summary="Remove identity from group",
     description="Remove a TLS or OIDC identity from a group.",
 )
+@audited_write("lxd.group.identity.remove", "lxd_group", target="group_name")
 async def remove_identity_from_group(
     group_name: str,
     auth_type: str,
@@ -897,61 +777,35 @@ async def remove_identity_from_group(
     """Remove an identity from a group by updating the identity's groups list."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        _refuse_groups_on_incus(client, host)
-        
-        # Get current identity data
-        auth_type_lower = auth_type.lower()
-        
-        # Navigate using path segments
-        get_response = client.api.auth.identities[safe_segment(auth_type_lower)][safe_segment(identity_id)].get(timeout=(5, 30))
-        if get_response.status_code != 200:
-            raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-        
-        identity_data = get_response.json().get('metadata', {})
-        current_groups = identity_data.get('groups', [])
-        
-        # Check if group exists in identity's groups
+    auth_type = auth_type.lower()
+    current_write().details.update(identity=identity_id[:256], auth_type=auth_type[:16])
+
+    def _remove(client: Any) -> Dict[str, Any]:
+        node = client.api.auth.identities[safe_segment(auth_type)][safe_segment(identity_id)]
+        current_groups = (node.get(timeout=DAEMON_TIMEOUT).json().get('metadata') or {}).get('groups') or []
         if group_name not in current_groups:
             return {
                 "success": True,
                 "message": f"Identity {identity_id} not found in group {group_name}"
             }
-        
         # LXD requires every identity to belong to at least one group
         # Prevent removal if this is the only group
         if len(current_groups) == 1:
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail="Cannot remove identity from its only group. Identity must belong to at least one group."
             )
-        
-        updated_groups = [g for g in current_groups if g != group_name]
-        
-        update_data = {"groups": updated_groups}
-        
-        logger.info(f"Removing identity {identity_id} from group {group_name}. Groups: {updated_groups}")
-        response = client.api.auth.identities[safe_segment(auth_type_lower)][safe_segment(identity_id)].patch(json=update_data, timeout=(5, 30))
-        
-        if response.status_code in [200, 202]:
-            # Invalidate cache
-            cache = get_cache_manager()
-            cache.delete_pattern("api_responses", "groups:*")
-            cache.delete_pattern("api_responses", "identities:*")
-            
-            return {
-                "success": True,
-                "message": f"Identity {identity_id} removed from group {group_name}"
-            }
-        else:
-            error_detail = response.json().get('error', 'Could not remove identity from group')
-            raise HTTPException(status_code=response.status_code, detail=error_detail)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error removing identity from group {group_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        node.patch(json={"groups": [g for g in current_groups if g != group_name]}, timeout=DAEMON_TIMEOUT)
+        return {
+            "success": True,
+            "message": f"Identity {identity_id} removed from group {group_name}"
+        }
+
+    return await _write_permissions(
+        _remove,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="removing the identity", noun="Identity", name=identity_id,
+    )
 
 
 def _dashboard_fingerprints(cert_manager: Any, host: str) -> Set[str]:
@@ -980,14 +834,14 @@ def _dashboard_fingerprints(cert_manager: Any, host: str) -> Set[str]:
     return held
 
 
-async def _delete_incus_certificate(lxd_service: LXDService, client: Any, host: str, fingerprint: str) -> Dict[str, Any]:
-    """Remove one client certificate from an Incus trust store, never the dashboard's own."""
+def _delete_incus_certificate(lxd_service: LXDService, client: Any, host: str, fingerprint: str) -> Dict[str, Any]:
+    """Blocking. Remove one client certificate from an Incus trust store, never the dashboard's own."""
     # important: removing a certificate this dashboard holds cuts it off the cluster, and only shell
     # access to the host could bring it back; deregistration is the intended way to do that. During
     # a regenerate or a rotation, Vault's current and pending certificates count as well as the one
     # this worker presents, and a failed read of them refuses the delete.
     try:
-        held = await asyncio.to_thread(_dashboard_fingerprints, lxd_service.cert_manager, host)
+        held = _dashboard_fingerprints(lxd_service.cert_manager, host)
     except Exception:  # noqa: BLE001 - logged by the Vault client
         raise HTTPException(status_code=503, detail="The dashboard's own certificates could not be read; nothing was removed.")
     own = {lxd_service.connection_manager.active_certificate_fingerprint(host)} | held
@@ -1011,9 +865,6 @@ async def _delete_incus_certificate(lxd_service: LXDService, client: Any, host: 
     error = client_identities.delete_certificate(client, fingerprint)
     if error:
         raise HTTPException(status_code=502, detail=f"The cluster did not remove the certificate: {error}")
-    cache = get_cache_manager()
-    cache.delete_pattern("api_responses", "groups:*")
-    cache.delete_pattern("api_responses", "identities:*")
     logger.info(f"Deleted Incus certificate {fingerprint} from {host}")
     return {"success": True, "message": f"Identity {fingerprint} deleted successfully"}
 
@@ -1024,6 +875,7 @@ async def _delete_incus_certificate(lxd_service: LXDService, client: Any, host: 
     summary="Delete identity",
     description="Delete a TLS or OIDC identity from the LXD server.",
 )
+@audited_write("lxd.identity.delete", "lxd_identity", target="identity_id")
 async def delete_identity(
     auth_type: str,
     identity_id: str,
@@ -1036,35 +888,23 @@ async def delete_identity(
     """Delete an identity from the LXD server."""
     verify_cluster_access(host)
     await verify_whole_cluster_access(host, db, user)
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
+    current_write().details.update(auth_type=auth_type.lower()[:16])
+
+    def _delete(client: Any) -> Dict[str, Any]:
         if _known_incus(client):
-            return await _delete_incus_certificate(lxd_service, client, host, identity_id)
-        
-        auth_type_lower = auth_type.lower()
-        
-        get_response = client.api.auth.identities[safe_segment(auth_type_lower)][safe_segment(identity_id)].get(timeout=(5, 30))
-        if get_response.status_code != 200:
-            raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-        
+            return _delete_incus_certificate(lxd_service, client, host, identity_id)
+        node = client.api.auth.identities[safe_segment(auth_type.lower())][safe_segment(identity_id)]
+        node.get(timeout=DAEMON_TIMEOUT)
         logger.info(f"Deleting identity {identity_id} (type: {auth_type}) from {host}")
-        response = client.api.auth.identities[safe_segment(auth_type_lower)][safe_segment(identity_id)].delete(timeout=(5, 30))
-        
-        if response.status_code in [200, 202]:
-            # Invalidate cache
-            cache = get_cache_manager()
-            cache.delete_pattern("api_responses", "groups:*")
-            cache.delete_pattern("api_responses", "identities:*")
-            
-            return {
-                "success": True,
-                "message": f"Identity {identity_id} deleted successfully"
-            }
-        else:
-            error_detail = response.json().get('error', 'Could not delete identity')
-            raise HTTPException(status_code=response.status_code, detail=error_detail)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting identity {identity_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        node.delete(timeout=DAEMON_TIMEOUT)
+        return {
+            "success": True,
+            "message": f"Identity {identity_id} deleted successfully"
+        }
+
+    return await _write_permissions(
+        _delete,
+        lxd_service=lxd_service, host=host, db=db, user=user,
+        action="deleting the identity", noun="Identity", name=identity_id,
+        groups_only=False,
+    )

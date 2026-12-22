@@ -6,13 +6,13 @@ but the project cannot be viewed by the group") would read as a server fault in 
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pylxd.exceptions import LXDAPIException
 
+from app.core.database import get_db
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
@@ -41,7 +41,7 @@ class _Groups:
 def _app(exc: Exception, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     fake_lxd = SimpleNamespace(api=SimpleNamespace(auth=SimpleNamespace(groups=_Groups(exc))))
     monkeypatch.setattr(permissions_module, "verify_cluster_access", lambda host: None)
-    monkeypatch.setattr(permissions_module, "client_for", AsyncMock(return_value=fake_lxd))
+    monkeypatch.setattr(permissions_module, "connect_or_get_client", lambda *_a: fake_lxd)
     monkeypatch.setattr(permissions_module, "require_client", lambda client, host: client)
 
     async def _service():
@@ -58,6 +58,7 @@ def _app(exc: Exception, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     # Keep this fixture wholly async. Sync dependency overrides are dispatched through
     # AnyIO's global worker limiter, so a saturated suite can make an otherwise immediate
     # route assertion wait for an unrelated worker slot.
+    app.dependency_overrides[get_db] = _service
     app.dependency_overrides[get_lxd_service] = _service
     app.dependency_overrides[get_current_user] = _admin
     app.dependency_overrides[org_scope_dependency] = _none
