@@ -16,7 +16,6 @@ import asyncio
 import os
 import re
 import secrets
-import shutil
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -56,6 +55,7 @@ from app.services.migration_fence import (
     assert_project_not_migration_fenced,
     guard_project_mutation,
 )
+from app.services.upload_staging import refuse_without_staging_space
 import logging
 
 logger = logging.getLogger(__name__)
@@ -205,10 +205,7 @@ async def create_upload(
     if (active.scalar_one() or 0) >= MAX_ACTIVE_SESSIONS:
         raise HTTPException(status_code=503, detail="Another image upload is in progress; please retry shortly")
 
-    # Disk-watermark: refuse if staging this file would not leave headroom.
-    free = shutil.disk_usage(UPLOAD_DIR).free
-    if free < body.total_bytes + DISK_HEADROOM_BYTES:
-        raise HTTPException(status_code=507, detail="Insufficient staging space on the cluster manager")
+    await refuse_without_staging_space(db, UPLOAD_DIR, body.total_bytes, DISK_HEADROOM_BYTES)
 
     session_id = secrets.token_hex(16)
     path = _staging_path(session_id)

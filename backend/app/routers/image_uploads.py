@@ -15,7 +15,6 @@ import asyncio
 import hashlib
 import os
 import secrets
-import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -52,6 +51,7 @@ from app.services.migration_fence import (
     assert_project_not_migration_fenced,
     guard_project_mutation,
 )
+from app.services.upload_staging import refuse_without_staging_space
 import logging
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ MAX_ACTIVE_SESSIONS = int(os.getenv("IMAGE_UPLOAD_MAX_ACTIVE", "2"))
 # Server-side ceiling for one upload, advertised as Tus-Max-Size and enforced at create.
 # important: max_bytes and total_bytes come from the client, so without it the only ceiling is
 # free disk, and staging shares a filesystem with the rest of the host.
-MAX_UPLOAD_BYTES = int(os.getenv("IMAGE_UPLOAD_MAX_BYTES", str(4 * 1024 * 1024 * 1024)))
+MAX_UPLOAD_BYTES = int(os.getenv("IMAGE_UPLOAD_MAX_BYTES", str(30 * 1024 * 1024 * 1024)))
 TUS_VERSION = "1.0.0"
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image_import")
@@ -252,10 +252,7 @@ async def create_upload(
     if (active.scalar_one() or 0) >= MAX_ACTIVE_SESSIONS:
         raise HTTPException(status_code=503, detail="Another image upload is in progress for this integration; please retry shortly")
 
-    # Disk-watermark: refuse if importing this file would not leave headroom.
-    free = shutil.disk_usage(UPLOAD_DIR).free
-    if free < body.total_bytes + DISK_HEADROOM_BYTES:
-        raise HTTPException(status_code=507, detail="Insufficient staging space on the cluster manager")
+    await refuse_without_staging_space(db, UPLOAD_DIR, body.total_bytes, DISK_HEADROOM_BYTES)
 
     session_id = secrets.token_hex(16)
     path = _staging_path(session_id)
