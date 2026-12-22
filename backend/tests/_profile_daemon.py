@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.services import write_audit
 from app.core.database import get_db
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
@@ -186,7 +187,7 @@ def app(monkeypatch, daemon: Daemon):
         _configuration_lock,
     )
     monkeypatch.setattr(profiles_module, "run_blocking", _bounded_inline)
-    monkeypatch.setattr(profiles_module.activity_logger, "log_activity",
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity",
                         lambda **kw: calls["activity"].append(kw))
     monkeypatch.setattr(
         profiles_module, "get_cache_manager",

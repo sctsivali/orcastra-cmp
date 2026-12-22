@@ -38,7 +38,7 @@ from app.core.blocking import (
     settle_late_write,
 )
 from app.core.host_detail import profile_for_tier, profile_list_for_tier
-from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
+from app.core.lxd_errors import log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
 from app.core.task_scope import caller_tier
 from app.core.org_scope import (
     get_scope_cache_key,
@@ -72,7 +72,7 @@ from app.core.single_flight import single_flight
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.services.activity_logger import get_activity_logger
+from app.services.write_audit import audited_write, current_write
 from app.core.lxd_path import LXD_NAME_RE, MAX_NAME_LENGTH
 from app.services.migration_fence import (
     MigrationFenceConflict,
@@ -81,7 +81,6 @@ from app.services.migration_fence import (
 from app.services.lxd.fanout import complete_reasons
 
 logger = logging.getLogger(__name__)
-activity_logger = get_activity_logger()
 
 router = APIRouter(
     prefix="/profiles",
@@ -599,6 +598,7 @@ async def get_profile(
     summary="Create profile",
     description="Create a new profile.",
 )
+@audited_write("profile.create", "profile", target="request.name", project="project")
 async def create_profile(
     request: ProfileCreateRequest,
     host: str = Query(..., description="Target cluster"),
@@ -627,6 +627,7 @@ async def create_profile(
                 requested_project=project,
                 policy=policy,
             )
+            current_write().project = owner
             for fenced_project in sorted({requested_project, owner}):
                 try:
                     await assert_project_not_migration_fenced(
@@ -656,15 +657,7 @@ async def create_profile(
                 timeout=_PROFILE_WRITE_WALL_SECONDS,
             )
         
-        activity_logger.log_activity(
-            action="profile.create",
-            target_type="profile",
-            target_id=request.name,
-            target_host=host,
-            target_project=owner,
-            result="success",
-            details={"description": request.description}
-        )
+        current_write().succeeded(description=request.description)
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
         get_cache_manager().invalidate_resource_cache("profiles")
@@ -681,18 +674,11 @@ async def create_profile(
     except InstanceSecurityPolicyViolation as exc:
         raise _policy_refusal(exc) from exc
     except (BlockingTimeout, BlockingPoolFull) as exc:
+        current_write().failed(exc)
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
         _log_write_failure(f"Profile create of {request.name} on {host}", e)
-        activity_logger.log_activity(
-            action="profile.create",
-            target_type="profile",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_code=type(e).__name__,
-            error_message=str(e)
-        )
+        current_write().failed(e)
         raise _write_failure(e, request.name, host)
 
 
@@ -702,6 +688,7 @@ async def create_profile(
     summary="Update profile",
     description="Update an existing profile.",
 )
+@audited_write("profile.update", "profile", target="profile_name", project="project")
 async def update_profile(
     profile_name: str,
     host: str = Query(..., description="Target cluster"),
@@ -725,6 +712,7 @@ async def update_profile(
     verify_cluster_access(host)
     _check_path_name(profile_name)
     changed = [k for k in ("description", "config", "devices") if getattr(request, k) is not None]
+    current_write().details.update(changed=changed, etag_checked=bool(if_match))
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this profile")
@@ -746,6 +734,7 @@ async def update_profile(
                 requested_project=project,
                 policy=policy,
             )
+            current_write().project = owner
             for fenced_project in sorted({requested_project, owner}):
                 try:
                     await assert_project_not_migration_fenced(
@@ -808,15 +797,7 @@ async def update_profile(
                 timeout=_PROFILE_WRITE_WALL_SECONDS,
             )
         
-        activity_logger.log_activity(
-            action="profile.update",
-            target_type="profile",
-            target_id=profile_name,
-            target_host=host,
-            target_project=owner,
-            result="success",
-            details={"changed": changed, "etag_checked": bool(if_match)},
-        )
+        current_write().succeeded()
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
         get_cache_manager().invalidate_resource_cache("profiles")
@@ -833,19 +814,11 @@ async def update_profile(
     except InstanceSecurityPolicyViolation as exc:
         raise _policy_refusal(exc) from exc
     except (BlockingTimeout, BlockingPoolFull) as exc:
+        current_write().failed(exc)
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
         _log_write_failure(f"Profile update of {profile_name} on {host}", e)
-        activity_logger.log_activity(
-            action="profile.update",
-            target_type="profile",
-            target_id=profile_name,
-            target_host=host,
-            result="failure",
-            error_code=type(e).__name__,
-            error_message=str(e),
-            details={"changed": changed, "etag_checked": bool(if_match)},
-        )
+        current_write().failed(e)
         raise _write_failure(e, profile_name, host)
 
 
@@ -855,6 +828,7 @@ async def update_profile(
     summary="Delete profile",
     description="Delete a profile.",
 )
+@audited_write("profile.delete", "profile", target="profile_name", project="project")
 async def delete_profile(
     profile_name: str,
     host: str = Query(..., description="Target cluster"),
@@ -895,6 +869,7 @@ async def delete_profile(
                 label="delete-scope",
                 timeout=_PROFILE_CONTEXT_WALL_SECONDS,
             )
+            current_write().project = owner
             if not project_is_visible(host, owner):
                 raise HTTPException(status_code=403, detail="Access denied to this profile")
             refuse_default_operation(host, owner)
@@ -928,14 +903,7 @@ async def delete_profile(
                 timeout=_PROFILE_WRITE_WALL_SECONDS,
             )
         
-        activity_logger.log_activity(
-            action="profile.delete",
-            target_type="profile",
-            target_id=profile_name,
-            target_host=host,
-            target_project=owner,
-            result="success"
-        )
+        current_write().succeeded()
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
         get_cache_manager().invalidate_resource_cache("profiles")
@@ -950,30 +918,14 @@ async def delete_profile(
         raise
     except (BlockingTimeout, BlockingPoolFull) as exc:
         logger.warning(f"Profile delete on {host} did not finish: {exc}")
-        activity_logger.log_activity(
-            action="profile.delete",
-            target_type="profile",
-            target_id=profile_name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(exc),
-            error_message=str(exc),
-        )
+        current_write().failed(exc)
         if isinstance(exc, BlockingTimeout):
             # The delete may still land after this answer; clear the list once the worker ends.
             exc.when_finished(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
         _log_write_failure(f"Profile delete of {profile_name} on {host}", e)
-        activity_logger.log_activity(
-            action="profile.delete",
-            target_type="profile",
-            target_id=profile_name,
-            target_host=host,
-            result="failure",
-            error_code=audit_error_code(e),
-            error_message=str(e)
-        )
+        current_write().failed(e)
         raise _write_failure(e, profile_name, host)
 
 

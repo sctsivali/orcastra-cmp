@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from app.services import write_audit
 from app.services import instance_security_policy as isp
 from fastapi import HTTPException
 
@@ -404,7 +405,7 @@ def _wire_profile_route(monkeypatch, policy: ClusterWritePolicy) -> None:
         lambda client: {"default": dict(SAFE_SHARED_PROJECT_CONFIG)},
     )
     monkeypatch.setattr(profiles_module, "project_is_visible", lambda *args: True)
-    monkeypatch.setattr(profiles_module.activity_logger, "log_activity", lambda **kwargs: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kwargs: None)
     monkeypatch.setattr(
         profiles_module,
         "get_cache_manager",

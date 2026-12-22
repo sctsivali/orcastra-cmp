@@ -19,8 +19,9 @@ import threading
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from functools import partial
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, AsyncIterator, Callable, Dict, Optional, TypeVar
 
 import anyio
 
@@ -383,3 +384,77 @@ async def run_to_completion(fn: Callable[..., T], *args: Any, **kwargs: Any) -> 
             logger.warning("a write outlived its cancelled request and failed: %s",
                            type(future.exception()).__name__)
         raise
+
+
+# Writes to one peer that run outside a router's own pool. Threads, not requests: each lane admits
+# one write per peer, so a stuck cluster holds one thread per lane.
+PEER_WRITE_THREADS: int = 16
+_peer_write_executor = ThreadPoolExecutor(max_workers=PEER_WRITE_THREADS, thread_name_prefix="peer_write")
+_write_turns: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+@asynccontextmanager
+async def peer_turn(lane: str, peer: str, wait_seconds: float, *, label: str = "") -> AsyncIterator[None]:
+    """Queue behind the other holders of this lane and peer in this process, or raise BlockingPoolFull."""
+    key = f"{lane}:{peer}"
+    turn = _write_turns.get(key)
+    if turn is None:
+        turn = _write_turns[key] = asyncio.Lock()
+    try:
+        await asyncio.wait_for(turn.acquire(), timeout=wait_seconds)
+    except asyncio.TimeoutError:
+        raise BlockingPoolFull(label or key, 1) from None
+    try:
+        yield
+    finally:
+        turn.release()
+
+
+async def run_peer_write(
+    fn: Callable[..., T],
+    *args: Any,
+    peer: str,
+    lane: str,
+    label: str,
+    timeout: float,
+    wait_for_turn: Optional[float] = None,
+    after_cancel: Optional[Callable[[], None]] = None,
+) -> T:
+    """`run_blocking` for a write to one peer: one at a time per `lane`, and it never outlives the call.
+
+    The answer comes once the worker has stopped, so a lock the caller holds covers the whole
+    write (settle_late_write). A cancelled caller waits for the worker too; `after_cancel` then
+    runs, for example to clear the lists the write may have changed.
+
+    A lane that is taken sheds with BlockingPoolFull. A caller that holds no lock of its own passes
+    `wait_for_turn`, the seconds to queue behind the writes ahead of it in this process.
+    """
+    key = f"{lane}:{peer}"
+
+    async def _run() -> T:
+        try:
+            try:
+                return await run_blocking(
+                    fn,
+                    *args,
+                    timeout=timeout,
+                    label=label,
+                    executor=_peer_write_executor,
+                    max_in_flight=PEER_WRITE_THREADS,
+                    concurrency_key=key,
+                    max_in_flight_per_key=1,
+                )
+            except BlockingTimeout as exc:
+                return await settle_late_write(exc, _peer_write_executor, key)
+        except asyncio.CancelledError:
+            try:
+                await drain_key(_peer_write_executor, key)
+            finally:
+                if after_cancel is not None:
+                    after_cancel()
+            raise
+
+    if wait_for_turn is None:
+        return await _run()
+    async with peer_turn(lane, peer, wait_for_turn, label=label):
+        return await _run()

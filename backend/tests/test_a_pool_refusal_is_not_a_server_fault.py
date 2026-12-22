@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pylxd.exceptions import LXDAPIException
 
+from app.services import write_audit
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
 from app.core.rbac import get_current_user
@@ -54,7 +55,7 @@ def _client(monkeypatch, failure: Exception) -> TestClient:
     monkeypatch.setattr(pools_module, "is_clustered", lambda _c: False)
     monkeypatch.setattr(pools_module, "verify_cluster_access", lambda _host: None)
     monkeypatch.setattr(pools_module, "serialize_cluster_configuration", _no_configuration_lock)
-    monkeypatch.setattr(pools_module.activity_logger, "log_activity", lambda **_kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **_kw: None)
     app = FastAPI()
     app.include_router(pools_module.router)
     app.dependency_overrides[get_lxd_service] = lambda: svc

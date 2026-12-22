@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.services import write_audit
 from app.routers import storage_pools as pools_module
 from app.core.dependencies import check_read_only_mode
 from app.core.org_scope import org_scope_dependency
@@ -66,7 +67,7 @@ def _app(monkeypatch, clustered: bool):
         "serialize_cluster_configuration",
         _no_configuration_lock,
     )
-    monkeypatch.setattr(pools_module.activity_logger, "log_activity", lambda **kw: None)
+    monkeypatch.setattr(write_audit.get_activity_logger(), "log_activity", lambda **kw: None)
     monkeypatch.setattr(
         pools_module, "get_cache_manager",
         lambda: SimpleNamespace(invalidate_resource_cache=lambda *a, **k: None),

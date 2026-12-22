@@ -4,7 +4,8 @@ Provides endpoints for managing LXD storage volumes.
 """
 
 from fastapi import APIRouter, HTTPException, Depends, Path, Query, Body
-from typing import Literal, Optional, List, Dict
+import asyncio
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple
 import logging
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +44,8 @@ from app.core.org_scope import (
     verify_cluster_access,
 )
 from urllib.parse import unquote
-from app.core.lxd_errors import lxd_http_error
+from app.core.blocking import run_peer_read, run_peer_write
+from app.core.lxd_errors import cluster_call_error
 from app.core.lxd_names import (
     LXD_NAME_PATTERN,
     LXD_VOLUME_NAME_DESCRIPTION,
@@ -56,9 +58,10 @@ from app.core.tenant_visibility import (
 )
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, Field
-from app.services.activity_logger import get_activity_logger
+from app.services.write_audit import audited_write, current_write
 from app.core.lxd_path import safe_segment
-from app.services.lxd.lazy_client import client_for
+from app.services.lxd.lazy_client import connect_or_get_client
+from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
@@ -70,7 +73,10 @@ from app.services.migration_fence import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
-activity_logger = get_activity_logger()
+
+# LXD may answer a volume write with an operation, and a large pool can take a while to finish one.
+VOLUME_WRITE_WAIT_SECONDS = 60
+VOLUME_WRITE_WALL_SECONDS = 180.0
 
 # A body naming a known-down cluster is right today and may be wrong once the healer
 # reconnects it, so it is remembered for one healer cadence rather than three minutes.
@@ -223,6 +229,80 @@ def _invalidate_volume_lists() -> None:
         cache.invalidate_resource_cache(kind)
 
 
+def _connected_owner(lxd_service: LXDService, host: str, project: Optional[str]) -> Tuple[Any, str]:
+    """The cluster's client and the project that holds `project`'s volumes. Blocking.
+
+    A project without its own volumes keeps them in `default`, as LXD does.
+    """
+    client = require_client(connect_or_get_client(lxd_service, host), host)
+    return client, resolve_owner(client, "storage-volumes", project)
+
+
+async def _run_volume_write(function: Callable[..., Any], *args: Any, host: str, label: str) -> Any:
+    """One bounded volume write off the event loop, under the caller's cluster-configuration lock."""
+    return await run_peer_write(
+        function,
+        *args,
+        peer=host,
+        lane="storage_volume",
+        label=f"{label}[{host}]",
+        timeout=VOLUME_WRITE_WALL_SECONDS,
+        after_cancel=_invalidate_volume_lists,
+    )
+
+
+async def _volume_write_target(
+    lxd_service: LXDService, host: str, project: Optional[str], db: AsyncSession
+) -> Tuple[Any, str]:
+    """The client and owning project of a volume write, once this caller may change volumes there.
+
+    Call it under the cluster-configuration lock: the write that follows relies on this answer.
+    """
+    client, owner = await _run_volume_write(
+        _connected_owner, lxd_service, host, project, host=host, label="storage_volume.scope"
+    )
+    if not project_is_visible(host, owner):
+        raise HTTPException(status_code=403, detail="Access denied to this project")
+    current_write().project = owner
+    # `default` is view only where another party holds the cluster.
+    refuse_default_operation(host, owner)
+    for fenced_project in sorted({project or DEFAULT_PROJECT, owner}):
+        try:
+            await assert_project_not_migration_fenced(cluster_id=host, project=fenced_project, db=db)
+        except MigrationFenceConflict as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
+    return client, owner
+
+
+# The loop keeps only weak references to tasks.
+_announcing: Set["asyncio.Task[None]"] = set()
+
+
+async def _announce(addon_event: str, orcahub_event: str, host: str, owner: str, volume_name: str) -> None:
+    """Tell subscribed add-ons and OrcaHub about a volume that was created or deleted.
+
+    Volumes have no operation in the integrations proxy vocabulary, so this router is the only
+    source of their events. It runs as a task of its own: the change is on the cluster, so a
+    caller that leaves now must not take the event with it.
+    """
+    from app.services.webhooks.emitter import emit_resource_event
+
+    async def _emit() -> None:
+        await emit_resource_event(
+            event_type=addon_event,
+            cluster_id=host,
+            resource_type="volume",
+            resource_name=volume_name,
+            project=owner,
+        )
+
+    schedule_orcahub_event(orcahub_event, host, owner, volume_name, resource_type="VOLUME")
+    task = asyncio.create_task(_emit())
+    _announcing.add(task)
+    task.add_done_callback(_announcing.discard)
+    await asyncio.shield(task)
+
+
 @router.get(
     "",
     response_model=StorageVolumeListResponse,
@@ -370,11 +450,15 @@ async def get_storage_volume(
         # Tenant's ?location= would turn 200 against 404 into a way to find the member. An
         # untargeted read reaches the holder when the name is unique.
         location = None
-    try:
-        client = require_client(await client_for(lxd_service, host), host)
-        row = _volume_node(client, pool, volume_type, volume_name).get(
+
+    def _read() -> Dict[str, Any]:
+        client = require_client(connect_or_get_client(lxd_service, host), host)
+        return _volume_node(client, pool, volume_type, volume_name).get(
             params=_address_params(project, location) or None
         ).json().get("metadata") or {}
+
+    try:
+        row = await run_peer_read(_read, peer=host, label=f"storage_volume.read[{host}]")
         used_by = filter_visible_lxd_references(host, row.get("used_by") or [])
         if tenant_acl_active() and not used_by:
             raise HTTPException(status_code=403, detail="Access denied to this storage volume")
@@ -393,13 +477,11 @@ async def get_storage_volume(
             location="" if loc == "none" else loc,
         ), caller_tier())
     except HTTPException:
-        # important: let an HTTPException through unchanged. The broad handler below would turn
-        # require_client's 503 or a refusal above into a 404, so an offline cluster would read
-        # as a missing volume.
         raise
     except Exception as e:
-        logger.error(f"Error getting storage volume {volume_name}: {e}")
-        raise HTTPException(status_code=404, detail=f"Storage volume {volume_name} not found")
+        raise cluster_call_error(
+            logger, e, host=host, action="reading the storage volume", noun="Storage volume", name=volume_name
+        ) from None
 
 
 @router.post(
@@ -408,6 +490,7 @@ async def get_storage_volume(
     summary="Create storage volume",
     description="Create a new storage volume.",
 )
+@audited_write("storage.volume.create", "storage_volume", target="request.name", project="project")
 async def create_storage_volume(
     request: StorageVolumeCreateRequest,
     host: str = Query(..., pattern=LXD_NAME_PATTERN, description="Target cluster"),
@@ -431,25 +514,11 @@ async def create_storage_volume(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this project")
-    try:
-        async with serialize_cluster_configuration(db, host):
-            client = require_client(await client_for(lxd_service, host), host)
-            # A project without its own volumes keeps them in `default`, as LXD does.
-            owner = resolve_owner(client, "storage-volumes", project)
-            if not project_is_visible(host, owner):
-                raise HTTPException(status_code=403, detail="Access denied to this project")
-            # `default` is view only where another party holds the cluster.
-            refuse_default_operation(host, owner)
-            for fenced_project in sorted({requested_project, owner}):
-                try:
-                    await assert_project_not_migration_fenced(
-                        cluster_id=host,
-                        project=fenced_project,
-                        db=db,
-                    )
-                except MigrationFenceConflict as exc:
-                    raise HTTPException(status_code=409, detail=exc.detail) from exc
-            params = _address_params(owner, location) or None
+    current_write().details.update(pool=request.pool, type=request.type, content_type=request.content_type)
+
+    def _create(client: Any, owner: str) -> Dict[str, Any]:
+        params = _address_params(owner, location) or None
+        try:
             response = client.api["storage-pools"][safe_segment(request.pool)]["volumes"]["custom"].post(
                 json={
                     "name": request.name,
@@ -459,38 +528,32 @@ async def create_storage_volume(
                     "content_type": request.content_type,
                 },
                 params=params,
+                timeout=write_timeout(VOLUME_WRITE_WAIT_SECONDS),
             )
-            if response.json().get("type") == "async":
-                client.operations.wait_for_operation(response.json()["operation"])
-            volume = (
+        except LXDAPIException as exc:
+            if getattr(exc.response, "status_code", None) == 404:
+                raise HTTPException(
+                    status_code=404, detail=f"Storage pool '{request.pool}' not found in project '{owner}'"
+                ) from exc
+            raise
+        wait_for_lxd_operation(client, response, timeout=VOLUME_WRITE_WAIT_SECONDS, project=owner)
+        current_write().succeeded()
+        try:
+            return (
                 _volume_node(client, request.pool, "custom", request.name).get(params=params).json().get("metadata")
                 or {}
             )
-        
-        # Announce the lifecycle change to any subscribed add-on. Volumes have no operation in
-        # the integrations proxy vocabulary, so this router is the only source of their events.
-        from app.services.webhooks.emitter import emit_resource_event
+        except Exception as exc:  # noqa: BLE001 - the volume exists; the answer falls back to the request
+            logger.warning("Created volume %s on %s but could not read it back: %s", request.name, host, exc)
+            return {}
 
-        await emit_resource_event(
-            event_type="orcastra.volume.created.v1",
-            cluster_id=host,
-            resource_type="volume",
-            resource_name=request.name,
-            project=owner,
-        )
-
-        activity_logger.log_activity(
-            action="storage.volume.create",
-            target_type="storage_volume",
-            target_id=request.name,
-            target_host=host,
-            result="success",
-            details={"pool": request.pool, "type": request.type, "content_type": request.content_type}
-        )
-        
-        schedule_orcahub_event("volume.created", host, owner, request.name, resource_type="VOLUME")
+    try:
+        async with serialize_cluster_configuration(db, host):
+            client, owner = await _volume_write_target(lxd_service, host, project, db)
+            volume = await _run_volume_write(_create, client, owner, host=host, label="storage_volume.create")
         # Readers hold a cached list; without this the change is invisible until the TTL.
         _invalidate_volume_lists()
+        await _announce("orcastra.volume.created.v1", "volume.created", host, owner, request.name)
         return {
             "success": True,
             "message": f"Storage volume {request.name} created successfully",
@@ -508,21 +571,12 @@ async def create_storage_volume(
             )
         }
     except HTTPException:
-        # important: let an HTTPException through unchanged. The broad handler below would turn
-        # require_client's 503 or a refusal above into a 500, so an offline cluster would read
-        # as a server fault.
         raise
     except Exception as e:
-        logger.error(f"Error creating storage volume: {e}")
-        activity_logger.log_activity(
-            action="storage.volume.create",
-            target_type="storage_volume",
-            target_id=request.name,
-            target_host=host,
-            result="failure",
-            error_message=str(e)
-        )
-        raise HTTPException(status_code=500, detail=str(e))
+        current_write().failed(e)
+        raise cluster_call_error(
+            logger, e, host=host, action="creating the storage volume", noun="Storage volume", name=request.name
+        ) from None
 
 
 @router.put(
@@ -531,6 +585,7 @@ async def create_storage_volume(
     summary="Update storage volume",
     description="Update an existing storage volume.",
 )
+@audited_write("storage.volume.update", "storage_volume", target="volume_name", project="project")
 async def update_storage_volume(
     volume_type: VolumeType,
     volume_name: str = Path(
@@ -556,37 +611,34 @@ async def update_storage_volume(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this project")
+    current_write().details.update(
+        pool=pool,
+        type=volume_type,
+        fields=[name for name, value in (("config", config), ("description", description)) if value is not None],
+    )
+
+    def _update(client: Any, owner: str) -> None:
+        node = _volume_node(client, pool, volume_type, volume_name)
+        params = _address_params(owner, location) or None
+        current = node.get(params=params).json().get("metadata") or {}
+        body: Dict[str, object] = {}
+        if config is not None:
+            body["config"] = config
+        elif current.get("config") is not None:
+            body["config"] = current.get("config")
+        if description is not None:
+            body["description"] = description
+        elif current.get("description") is not None:
+            body["description"] = current.get("description")
+        # PUT the whole object; PATCH would merge.
+        response = node.put(json=body, params=params, timeout=write_timeout(VOLUME_WRITE_WAIT_SECONDS))
+        wait_for_lxd_operation(client, response, timeout=VOLUME_WRITE_WAIT_SECONDS, project=owner)
+        current_write().succeeded()
+
     try:
         async with serialize_cluster_configuration(db, host):
-            client = require_client(await client_for(lxd_service, host), host)
-            owner = resolve_owner(client, "storage-volumes", project)
-            if not project_is_visible(host, owner):
-                raise HTTPException(status_code=403, detail="Access denied to this project")
-            refuse_default_operation(host, owner)
-            for fenced_project in sorted({requested_project, owner}):
-                try:
-                    await assert_project_not_migration_fenced(
-                        cluster_id=host,
-                        project=fenced_project,
-                        db=db,
-                    )
-                except MigrationFenceConflict as exc:
-                    raise HTTPException(status_code=409, detail=exc.detail) from exc
-            node = _volume_node(client, pool, volume_type, volume_name)
-            params = _address_params(owner, location) or None
-            current = node.get(params=params).json().get("metadata") or {}
-            body: Dict[str, object] = {}
-            if config is not None:
-                body["config"] = config
-            elif current.get("config") is not None:
-                body["config"] = current.get("config")
-            if description is not None:
-                body["description"] = description
-            elif current.get("description") is not None:
-                body["description"] = current.get("description")
-            # PUT the whole object; PATCH would merge.
-            node.put(json=body, params=params)
-        
+            client, owner = await _volume_write_target(lxd_service, host, project, db)
+            await _run_volume_write(_update, client, owner, host=host, label="storage_volume.update")
         # Readers hold a cached list; without this the change is invisible until the TTL.
         _invalidate_volume_lists()
         return {
@@ -594,13 +646,12 @@ async def update_storage_volume(
             "message": f"Storage volume {volume_name} updated successfully"
         }
     except HTTPException:
-        # important: let an HTTPException through unchanged. The broad handler below would turn
-        # require_client's 503 or a refusal above into a 500, so an offline cluster would read
-        # as a server fault.
         raise
     except Exception as e:
-        logger.error(f"Error updating storage volume {volume_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        current_write().failed(e)
+        raise cluster_call_error(
+            logger, e, host=host, action="updating the storage volume", noun="Storage volume", name=volume_name
+        ) from None
 
 
 # How many attachments the 409 names before it stops listing and starts counting.
@@ -643,6 +694,7 @@ def _in_use_detail(volume_name: str, references: List[str]) -> str:
         503: {"description": "Cluster unreachable"},
     },
 )
+@audited_write("storage.volume.delete", "storage_volume", target="volume_name", project="project")
 async def delete_storage_volume(
     volume_type: VolumeType,
     volume_name: str = Path(
@@ -666,86 +718,42 @@ async def delete_storage_volume(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this project")
+    current_write().details.update(pool=pool, type=volume_type)
+
+    def _delete(client: Any, owner: str) -> None:
+        node = _volume_node(client, pool, volume_type, volume_name)
+        params = _address_params(owner, location) or None
+
+        # Refuse before asking the daemon, so the 409 names what holds the volume. LXD would
+        # reject an attached volume anyway, and unlike an image there is no force: an
+        # attached volume cannot be removed.
+        current = node.get(params=params).json().get("metadata") or {}
+        attached = list(current.get("used_by") or [])
+        if attached:
+            raise HTTPException(status_code=409, detail=_in_use_detail(volume_name, attached))
+
+        # important: on a clustered host a per-member pool holds one volume of this name per
+        # member. Without a target LXD refuses the ambiguity; the caller passes the row's
+        # location, and this never guesses a member.
+        response = node.delete(params=params, timeout=write_timeout(VOLUME_WRITE_WAIT_SECONDS))
+        wait_for_lxd_operation(client, response, timeout=VOLUME_WRITE_WAIT_SECONDS, project=owner)
+        current_write().succeeded()
+
     try:
         async with serialize_cluster_configuration(db, host):
-            client = require_client(await client_for(lxd_service, host), host)
-            owner = resolve_owner(client, "storage-volumes", project)
-            if not project_is_visible(host, owner):
-                raise HTTPException(status_code=403, detail="Access denied to this project")
-            refuse_default_operation(host, owner)
-            for fenced_project in sorted({requested_project, owner}):
-                try:
-                    await assert_project_not_migration_fenced(
-                        cluster_id=host,
-                        project=fenced_project,
-                        db=db,
-                    )
-                except MigrationFenceConflict as exc:
-                    raise HTTPException(status_code=409, detail=exc.detail) from exc
-            node = _volume_node(client, pool, volume_type, volume_name)
-            params = _address_params(owner, location) or None
-
-            # Refuse before asking the daemon, so the 409 names what holds the volume. LXD would
-            # reject an attached volume anyway, and unlike an image there is no force: an
-            # attached volume cannot be removed.
-            current = node.get(params=params).json().get("metadata") or {}
-            attached = list(current.get("used_by") or [])
-            if attached:
-                raise HTTPException(status_code=409, detail=_in_use_detail(volume_name, attached))
-
-            # important: on a clustered host a per-member pool holds one volume of this name per
-            # member. Without a target LXD refuses the ambiguity; the caller passes the row's
-            # location, and this never guesses a member.
-            node.delete(params=params)
-
-        # Announce the lifecycle change to any subscribed add-on. Volumes have no operation in
-        # the integrations proxy vocabulary, so this router is the only source of their events.
-        from app.services.webhooks.emitter import emit_resource_event
-
-        await emit_resource_event(
-            event_type="orcastra.volume.deleted.v1",
-            cluster_id=host,
-            resource_type="volume",
-            resource_name=volume_name,
-            project=owner,
-        )
-
-        activity_logger.log_activity(
-            action="storage.volume.delete",
-            target_type="storage_volume",
-            target_id=volume_name,
-            target_host=host,
-            result="success",
-            details={"pool": pool, "type": volume_type}
-        )
-        
-        schedule_orcahub_event(
-            "volume.deleted",
-            host,
-            owner,
-            volume_name,
-            resource_type="VOLUME",
-        )
+            client, owner = await _volume_write_target(lxd_service, host, project, db)
+            await _run_volume_write(_delete, client, owner, host=host, label="storage_volume.delete")
         # Readers hold a cached list; without this the change is invisible until the TTL.
         _invalidate_volume_lists()
+        await _announce("orcastra.volume.deleted.v1", "volume.deleted", host, owner, volume_name)
         return {
             "success": True,
             "message": f"Storage volume {volume_name} deleted successfully"
         }
     except HTTPException:
-        # important: let an HTTPException through unchanged. The broad handler below would remap
-        # require_client's 503 or a refusal above, such as the 409 for an attached volume.
         raise
     except Exception as e:
-        logger.error(f"Error deleting storage volume {volume_name}: {e}")
-        activity_logger.log_activity(
-            action="storage.volume.delete",
-            target_type="storage_volume",
-            target_id=volume_name,
-            target_host=host,
-            result="failure",
-            error_message=str(e)
-        )
-        # The pre-check above catches the common in-use case, but the daemon still owns the
-        # race, and a name it cannot resolve is a 404 rather than a fault.
-        raise lxd_http_error(e, "Storage volume", volume_name)
+        current_write().failed(e)
+        raise cluster_call_error(
+            logger, e, host=host, action="deleting the storage volume", noun="Storage volume", name=volume_name
+        ) from None
