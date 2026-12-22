@@ -189,7 +189,9 @@ class LXDService:
             # WARNING rather than ERROR: an offline cluster is expected, and the breaker
             # records it.
             logger.warning(f"Failed to connect cluster {cluster_id}: {e}")
-            health.record_failure(cluster_id, str(e))
+            from app.services.lxd.fanout import failure_reason
+
+            health.record_failure(cluster_id, failure_reason(e))
             return False
     
     def get_client_with_reconnect(self, cluster_id: str):
@@ -339,7 +341,7 @@ class LXDService:
             logger.warning(f"Node {node_name} health check failed: {e}")
             kind = health.get_kind(node_name)
             if kind is None:
-                health.record_failure(node_name, str(e))
+                health.record_failure(node_name, fanout.failure_reason(e))
                 kind = health.KIND_OFFLINE
             return NodeStatus(
                 name=node_name,

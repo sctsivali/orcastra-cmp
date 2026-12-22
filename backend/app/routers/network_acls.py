@@ -38,8 +38,10 @@ from app.core.tenant_visibility import (
 )
 from app.services.activity_logger import get_activity_logger
 from pydantic import BaseModel, Field, field_validator
-from app.core.error_sanitizer import sanitize_error
-from app.core.lxd_errors import lxd_transport_error
+from pylxd.exceptions import LXDAPIException
+
+from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
+from app.core.lxd_errors import audit_error_code, log_lxd_failure, lxd_transport_error, read_timed_out
 from app.core.lxd_path import safe_segment
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.services.lxd.lazy_client import client_for
@@ -116,17 +118,27 @@ def _detail_for(exc: Exception) -> str:
     return STALE_ACL_DETAIL if _http_status_for(exc) == 412 else sanitize_error(str(exc))
 
 
-def _write_error(exc: Exception, host: str, action: str) -> HTTPException:
-    """Map a failed ACL write onto the status that tells an operator what to do.
+def _acl_failure(exc: Exception, host: str, action: str, what: str) -> HTTPException:
+    """Log a failed ACL call once, at the level its cause deserves, and map it to its status.
 
-    A transport failure is answered before the daemon-status rule: a write that never reached
+    A transport failure is answered before the daemon-status rule: a call that never reached
     the daemon, or timed out waiting for it, carries no LXD status, and as a 500 main.py would
     replace it with an opaque reference. The 503/504 from lxd_transport_error tells the operator
-    whether the host is down or slow.
+    whether the host is down or slow (it logs the 503 itself). A failure that is neither the
+    daemon's answer nor the transport is this service's own, and its text stays in the log.
     """
     if isinstance(exc, (requests_exc.ConnectionError, requests_exc.Timeout)):
+        if read_timed_out(exc):
+            log_lxd_failure(logger, what, exc)
         return lxd_transport_error(exc, host, action)
+    log_lxd_failure(logger, what, exc)
+    if not isinstance(exc, LXDAPIException):
+        return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
     return HTTPException(status_code=_http_status_for(exc), detail=_detail_for(exc))
+
+
+def _is_missing(exc: Exception) -> bool:
+    return isinstance(exc, LXDAPIException) and _http_status_for(exc) == 404
 
 
 def _etag_of(response: Any) -> Optional[str]:
@@ -292,8 +304,9 @@ async def list_network_acls(
         # a 500 reading "403: Access denied ...", which misleads clients and pages on-call.
         raise
     except Exception as e:
-        logger.error(f"Error listing network ACLs: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        # Each node's own failure is already a named row above, so this is a fault in the handler.
+        logger.error(f"Network ACL list failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR) from None
 
 
 @router.get(
@@ -348,8 +361,13 @@ async def get_network_acl(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error getting network ACL {acl_name}: {e}")
-        raise HTTPException(status_code=404, detail=f"Network ACL {acl_name} not found")
+        # A missing ACL is an answer (a second tab deleted it, a teardown came first), not an
+        # incident; an unreachable cluster is not a missing ACL.
+        if _is_missing(e):
+            raise HTTPException(status_code=404, detail=f"Network ACL {acl_name} not found") from None
+        raise _acl_failure(
+            e, host, f"reading network ACL '{acl_name}'", f"Network ACL read of {acl_name} on {host}"
+        ) from None
 
 
 @router.post(
@@ -439,7 +457,9 @@ async def create_network_acl(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error creating network ACL: {e}")
+        failure = _acl_failure(
+            e, host, f"creating network ACL '{request.name}'", f"Network ACL create of {request.name} on {host}"
+        )
         activity_logger.log_activity(
             action="network.acl.create",
             target_type="network_acl",
@@ -447,9 +467,9 @@ async def create_network_acl(
             target_host=host,
             result="failure",
             error_code=type(e).__name__,
-            error_message=str(e),
+            error_message=sanitize_error(str(e)),
         )
-        raise _write_error(e, host, f"creating network ACL '{request.name}'")
+        raise failure
 
 
 @router.put(
@@ -487,12 +507,27 @@ async def update_network_acl(
     requested_project = project or DEFAULT_PROJECT
     if not project_is_visible(host, requested_project):
         raise HTTPException(status_code=403, detail="Access denied to this network ACL")
+    audited_project = requested_project
+
+    def audit_failure(error_code: str, error_message: str) -> None:
+        activity_logger.log_activity(
+            action="network.acl.update",
+            target_type="network_acl",
+            target_id=acl_name,
+            target_host=host,
+            target_project=audited_project,
+            result="failure",
+            error_code=error_code,
+            error_message=error_message,
+        )
+
     try:
         async with serialize_cluster_configuration(db, host):
             client = require_client(await client_for(lxd_service, host), host)
             owner = resolve_owner(client, "network-acls", project)
             if not project_is_visible(host, owner):
                 raise HTTPException(status_code=403, detail="Access denied to this network ACL")
+            audited_project = owner
             await verify_default_project_write(host, owner, db, _rbac)
             for fenced_project in sorted({requested_project, owner}):
                 try:
@@ -513,6 +548,7 @@ async def update_network_acl(
             # built on this read, so a precondition the read already contradicts must not be
             # turned into a PUT at all, and a daemon that ignored If-Match would still be caught.
             if if_match and not _etags_match(if_match, _etag_of(get_response)):
+                audit_failure("PreconditionFailed", STALE_ACL_DETAIL)
                 raise HTTPException(status_code=412, detail=STALE_ACL_DETAIL)
 
             acl_data = get_response.json().get('metadata', {})
@@ -539,17 +575,38 @@ async def update_network_acl(
             wait_for_lxd_operation(client, put_response, timeout=ACL_WRITE_WAIT_SECONDS)
         
         if put_response.status_code in [200, 202]:
+            activity_logger.log_activity(
+                action="network.acl.update",
+                target_type="network_acl",
+                target_id=acl_name,
+                target_host=host,
+                target_project=audited_project,
+                result="success",
+                details={
+                    "fields": sorted(
+                        name for name, value in (
+                            ("description", description), ("ingress", ingress),
+                            ("egress", egress), ("config", config),
+                        ) if value is not None
+                    ),
+                    "etag_checked": bool(if_match),
+                },
+            )
             return {
                 "success": True,
                 "message": f"Network ACL {acl_name} updated successfully"
             }
         else:
+            audit_failure("LXDError", "Failed to update network ACL")
             raise HTTPException(status_code=500, detail="Could not update network ACL")
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error updating network ACL {acl_name}: {e}")
-        raise _write_error(e, host, f"updating network ACL '{acl_name}'")
+        failure = _acl_failure(
+            e, host, f"updating network ACL '{acl_name}'", f"Network ACL update of {acl_name} on {host}"
+        )
+        audit_failure(audit_error_code(e), sanitize_error(str(e)))
+        raise failure
 
 
 @router.delete(
@@ -623,7 +680,9 @@ async def delete_network_acl(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error deleting network ACL {acl_name}: {e}")
+        failure = _acl_failure(
+            e, host, f"deleting network ACL '{acl_name}'", f"Network ACL delete of {acl_name} on {host}"
+        )
         activity_logger.log_activity(
             action="network.acl.delete",
             target_type="network_acl",
@@ -631,6 +690,6 @@ async def delete_network_acl(
             target_host=host,
             result="failure",
             error_code=type(e).__name__,
-            error_message=str(e),
+            error_message=sanitize_error(str(e)),
         )
-        raise _write_error(e, host, f"deleting network ACL '{acl_name}'")
+        raise failure

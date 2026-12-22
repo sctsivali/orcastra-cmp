@@ -136,6 +136,25 @@ def _lxd_text(exc: LXDAPIException) -> str:
     return text[:_LXD_TEXT_LIMIT]
 
 
+def failure_reason(exc: BaseException) -> str:
+    """What the breaker records for a failed connect: a fixed transport phrase when one is
+    anywhere in the chain, else the error's own text.
+
+    connection.py re-raises a transport failure inside its handler as LXDConnectionError, whose
+    text repeats the transport's, address included; the phrase underneath says the same thing
+    without it. Non-transport text ("not registered") is kept, and record_failure sanitizes it.
+    """
+    seen = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        phrase = transport_reason(current)
+        if phrase is not None:
+            return phrase
+        current = current.__cause__ or current.__context__
+    return str(exc)
+
+
 def classify(exc: BaseException) -> Tuple[str, str]:
     """Map an exception from a listing helper to (kind, reason).
 

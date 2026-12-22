@@ -74,7 +74,7 @@ async def test_a_read_timeout_answers_504_and_leaves_the_cluster_reachable() -> 
         session=RaisingSession(requests.exceptions.ReadTimeout("Read timed out. (read timeout=8)")),
     )
     assert response.status_code == 504
-    assert "Read timed out" in (response.error or "")
+    assert response.error == f"{CLUSTER_ID} did not answer in time"
     assert not health.is_tripped(CLUSTER_ID)
 
 
@@ -165,7 +165,7 @@ async def test_a_connect_failure_still_trips_the_breaker() -> None:
     response, _ = await call_raw_proxy(
         WILDCARD, "GET", NETWORKS, session=RaisingSession(requests.exceptions.ConnectionError("Connection refused")),
     )
-    assert response.status_code == 500
+    assert response.status_code == 503
     assert health.is_tripped(CLUSTER_ID)
 
 
