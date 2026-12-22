@@ -28,6 +28,8 @@ export function NodeSystemPanel({ node }: { node: NodeStatus }) {
   const env = node.environment;
   const osName = String(env?.os_name || EMPTY);
   const osVersion = String(env?.os_version || "");
+  // A Tenant's row carries no host detail, so those fields are left out rather than shown empty.
+  const has = (key: string) => isPartner || !!env?.[key];
 
   return (
     <Card>
@@ -47,14 +49,16 @@ export function NodeSystemPanel({ node }: { node: NodeStatus }) {
           {/* Auth mode and the storage driver are operator detail about the hypervisor, so a
               tenant does not see them. */}
           {isPartner ? <Field label="Authentication" value={node.auth || EMPTY} /> : null}
-          <Field label="Server Name" value={String(env?.server_name || EMPTY)} />
-          <Field label="OS" value={osVersion ? `${osName} ${osVersion}` : osName} />
-          <Field label="Kernel" value={String(env?.kernel_version || EMPTY)} />
+          {has("server_name") ? <Field label="Server Name" value={String(env?.server_name || EMPTY)} /> : null}
+          {has("os_name") ? <Field label="OS" value={osVersion ? `${osName} ${osVersion}` : osName} /> : null}
+          {has("kernel_version") ? <Field label="Kernel" value={String(env?.kernel_version || EMPTY)} /> : null}
           {/* Never through formatLabel. It title-cases raw enums and turns x86_64 into "X86 64". */}
-          <Field label="Architecture" value={String(env?.kernel_architecture || EMPTY)} />
-          <Field label="Clustering" value={env?.server_clustered ? "Clustered" : "Standalone server"} />
+          {has("kernel_architecture") ? <Field label="Architecture" value={String(env?.kernel_architecture || EMPTY)} /> : null}
+          {env?.server_clustered === undefined ? null : (
+            <Field label="Clustering" value={env.server_clustered ? "Clustered" : "Standalone server"} />
+          )}
           {isPartner ? <Field label="Storage Backend" value={String(env?.storage || EMPTY)} /> : null}
-          <Field label="Firewall" value={String(env?.firewall || EMPTY)} />
+          {has("firewall") ? <Field label="Firewall" value={String(env?.firewall || EMPTY)} /> : null}
         </div>
         {/* The same verdict as the Overview card, beside the version it is about. */}
         {isPartner && node.server_version && node.hypervisor_release ? (

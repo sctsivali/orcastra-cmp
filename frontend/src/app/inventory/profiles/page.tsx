@@ -467,6 +467,7 @@ function profileSubject(profile: ProfileInfo): UsedBySubject {
     usedBy: profile.used_by ?? [],
     facts: [
       { label: "Cluster", value: <NodeLink clusterId={profile.node} /> },
+      { label: "Project", value: profile.project || "default" },
       { label: "Devices", value: Object.keys(devices).length },
       { label: "Config Keys", value: Object.keys(config).length },
     ],

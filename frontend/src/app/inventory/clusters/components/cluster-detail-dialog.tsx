@@ -8,7 +8,7 @@ import { TableLink } from "@/components/ui/table-link";
 import { RecordDetailDialog } from "@/components/detail/detail-dialog";
 import { DetailField, DetailGrid, DetailSection } from "@/components/detail/detail-field";
 import { KeyValueList } from "@/components/used-by/panels/config-panel";
-import { formatContinent, formatDateTime } from "@/lib/utils";
+import { formatContinent, formatDateTime, formatHypervisorType } from "@/lib/utils";
 import { isWholeCountry } from "@/lib/regions/place";
 import { MapPin } from "lucide-react";
 import type { ClusterInfo } from "@/types/api";
@@ -69,6 +69,10 @@ export function ClusterDetailDialog({
             <div className="space-y-4">
               <DetailSection title="Registration">
                 <DetailGrid cols={3}>
+                  <DetailField
+                    label="Hypervisor"
+                    value={cluster.cluster_type ? formatHypervisorType(cluster.cluster_type) : undefined}
+                  />
                   <DetailField label="Zone" value={cluster.zone} />
                   {/* Free text supplied at registration, so it is often absent or stale. The
                       shared placeholder says so instead of rendering an empty field. */}

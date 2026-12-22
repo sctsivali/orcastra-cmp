@@ -78,7 +78,8 @@ export function MyActivity() {
         <CardTitle>My Activity</CardTitle>
         <CardDescription>
           What you did in this dashboard in the last {ACTIVITY_DAYS} days: sign-ins, changes to
-          instances, keys and settings, and anything refused.
+          instances, keys and settings, and anything refused. Work the dashboard does by itself is
+          not listed.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -90,7 +91,7 @@ export function MyActivity() {
           <EmptyState
             icon={History}
             title="The activity log is turned off on this server"
-            description="An administrator turns it on with TASK_JOURNAL_ENABLED."
+            description="Your administrator can turn it on."
           />
         ) : query.isError ? (
           <ReadErrorState noun="activity" error={query.error} onRetry={() => void query.refetch()} />

@@ -36,6 +36,8 @@ export interface TaskRecord {
   error: string | null;
   may_cancel: boolean;
   actor_email: string | null;
+  /** Shown instead of the person when this caller may not read who it was, ex; "Your provider". */
+  actor_label?: string | null;
   actor_role: string | null;
   actor_kind: ActorKind;
   api_key_id: string | null;
@@ -81,6 +83,7 @@ export interface ClusterLogEntry {
   action: string;
   message: string;
   actor_email: string | null;
+  actor_label?: string | null;
   actor_role: string | null;
   actor_kind: ActorKind;
   api_key_id: string | null;

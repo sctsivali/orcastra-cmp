@@ -12,6 +12,7 @@ import { Role } from "@/types/rbac";
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { formatDateTimeSeconds, formatLabel } from "@/lib/utils";
 import { inventoryLinks } from "@/lib/inventory-links";
+import { formatDuration } from "@/components/task-panel/task-format";
 import { sessionEndLabel, sessionProtocolLabel } from "@/lib/session-display";
 import { NodeLink } from "@/components/ui/node-link";
 import { sessionConnectionStatusDisplay } from "./session-connection-status";
@@ -39,7 +40,7 @@ export function SessionDetailDialog({
   // dialog is closed, and throw every Tenant off /inventory/sessions.
   const { hasRole } = usePermissions();
   const isPartner = hasRole(Role.PARTNER);
-  const { formatBytes } = useByteFormat();
+  const { formatBytes, formatNetworkRate } = useByteFormat();
 
   if (!selected) return null;
   const { kind, record } = selected;
@@ -47,6 +48,12 @@ export function SessionDetailDialog({
 
   const download = isActive ? record.bandwidth?.download_bytes : record.download_bytes;
   const upload = isActive ? record.bandwidth?.upload_bytes : record.upload_bytes;
+  const duration = record.duration_seconds;
+  // A live row nests its user; an audit row holds it flat.
+  const user = isActive
+    ? { email: record.user?.email, role: record.user?.role }
+    : { email: record.user_email, role: record.user_role };
+  const person = record.user_label || user.email;
   const started = isActive
     ? new Date((record.started_at ?? 0) * 1000).toISOString()
     : record.created_at;
@@ -89,7 +96,10 @@ export function SessionDetailDialog({
                 </TableLink>
               }
             />
-            <DetailField label="Started" value={formatDateTimeSeconds(started)} />
+            <DetailField label={isActive || record.event_type === "connect" ? "Started" : "Ended"} value={formatDateTimeSeconds(started)} />
+            {duration != null && record.event_type !== "connect" ? (
+              <DetailField label="Duration" value={formatDuration(duration * 1000)} />
+            ) : null}
             {!isActive && record.event_type === "disconnect" && (
               <DetailField label="Ended Because" value={sessionEndLabel(record.end_reason) ?? undefined} />
             )}
@@ -100,6 +110,12 @@ export function SessionDetailDialog({
           <DetailGrid cols={2}>
             <DetailField label="Downloaded" value={download != null ? formatBytes(download) : undefined} />
             <DetailField label="Uploaded" value={upload != null ? formatBytes(upload) : undefined} />
+            {isActive && record.bandwidth ? (
+              <>
+                <DetailField label="Download Rate" value={formatNetworkRate(record.bandwidth.download_rate_bps ?? 0, 1)} />
+                <DetailField label="Upload Rate" value={formatNetworkRate(record.bandwidth.upload_rate_bps ?? 0, 1)} />
+              </>
+            ) : null}
           </DetailGrid>
         </DetailSection>
 
@@ -109,16 +125,16 @@ export function SessionDetailDialog({
               <DetailField label="Customer" value={record.integration.subject_email ?? undefined} />
               <DetailField label="Customer ID" value={record.integration.subject_external_id ?? undefined} />
               <DetailField label="Integration Key" value={record.integration.app_name || record.integration.api_key_id} />
-              {record.integration.app_name && (
+              {record.integration.app_name && record.integration.api_key_id && (
                 <DetailField label="Key ID" value={record.integration.api_key_id} mono copyable />
               )}
             </DetailGrid>
           </DetailSection>
-        ) : (record.user_email || record.user_role || record.is_break_glass) && (
+        ) : (person || user.role || record.is_break_glass) && (
           <DetailSection title="Who">
             <DetailGrid cols={3}>
-              <DetailField label="User" value={record.user_email} />
-              <DetailField label="Role" value={record.user_role ? formatLabel(record.user_role) : undefined} />
+              <DetailField label="User" value={person} />
+              <DetailField label="Role" value={user.role ? formatLabel(user.role) : undefined} />
               <DetailField
                 label="Break-Glass"
                 value={record.is_break_glass ? <Badge variant="destructive">Yes</Badge> : "No"}

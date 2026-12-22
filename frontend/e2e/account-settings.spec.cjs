@@ -112,6 +112,8 @@ test("a first sign-in and a server without the activity log read plainly", async
   await page.goto("/settings/account");
   await expect(page.getByText("No sign-in recorded yet", { exact: true })).toBeVisible();
   await expect(page.getByText("The activity log is turned off on this server", { exact: true })).toBeVisible();
+  // A setting's name is for whoever runs the server, never for the reader of this page.
+  await expect(page.getByText(/TASK_JOURNAL/)).toHaveCount(0);
   await expectCleanSettingsHarness(api);
 });
 

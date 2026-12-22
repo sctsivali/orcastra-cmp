@@ -428,6 +428,7 @@ function networkSubject(network: NetworkInfo): UsedBySubject {
       { label: "Status", value: networkStatusDisplay(network.status).label },
       { label: "Managed", value: network.managed ? "Yes" : "No" },
       { label: "Cluster", value: <NodeLink clusterId={network.node} /> },
+      { label: "Project", value: network.project || "default" },
       { label: "IPv4", value: config["ipv4.address"] || EMPTY_VALUE },
       { label: "IPv6", value: config["ipv6.address"] || EMPTY_VALUE },
     ],

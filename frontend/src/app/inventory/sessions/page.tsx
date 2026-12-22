@@ -92,6 +92,7 @@ interface SessionData {
   target_org_slug: string | null;
   is_break_glass: boolean;
   user: { id: string; email: string; role: string };
+  user_label?: string | null;
   /** Set for a console link's session, which has no user. */
   integration?: SessionIntegration | null;
   bandwidth: {
@@ -113,6 +114,7 @@ interface AuditLogEntry {
   user_id: string;
   user_email: string;
   user_role: string;
+  user_label?: string | null;
   integration?: SessionIntegration | null;
   duration_seconds: number | null;
   download_bytes: number | null;
@@ -254,8 +256,14 @@ function ActiveSessionsTab() {
   // under Organization while the new fetch is pending.
   const sessionsAreCurrent = sessionsRequestScope === requestScopeKey;
   const currentSessions = sessionsAreCurrent ? sessions : [];
-  const currentSelectedSession =
-    selectedSessionActorScope === actorScope ? selectedSession : null;
+  const openedSession = selectedSessionActorScope === actorScope ? selectedSession : null;
+  // The open dialog follows its row. The row is stored rather than only read, so once the session
+  // ends the dialog keeps the last reading and not the one it was opened with.
+  const liveRow = currentSessions.find((row) => row.session_id === openedSession?.record.session_id);
+  if (openedSession && liveRow && openedSession.record !== liveRow) {
+    setSelectedSession({ ...openedSession, record: liveRow });
+  }
+  const currentSelectedSession = openedSession;
   const currentDegraded = sessionsAreCurrent ? degraded : false;
   const currentLoading = sessionsAreCurrent ? loading : true;
   const currentError = sessionsAreCurrent ? error : null;
@@ -923,7 +931,7 @@ function ActiveRow({ session, onSelect, scope }: {
               The personal view leaves it out, where it would repeat the signed-in user on every
               line. */}
           {scope === "org" && (
-            <TableSubText>{sessionActor(session.user.email, session.integration) || EMPTY_VALUE}</TableSubText>
+            <TableSubText>{sessionActor(session.user.email, session.integration, session.user_label) || EMPTY_VALUE}</TableSubText>
           )}
         </div>
       </TableCell>
@@ -1021,7 +1029,7 @@ function HistoryRow({ log, onSelect, scope }: {
               whose, and marks a break-glass entry as one. */}
           {scope === "org" && (
             <TableSubText>
-              {sessionActor(log.user_email, log.integration) || EMPTY_VALUE}
+              {sessionActor(log.user_email, log.integration, log.user_label) || EMPTY_VALUE}
               {log.is_break_glass ? " · break-glass" : ""}
             </TableSubText>
           )}
