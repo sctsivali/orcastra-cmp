@@ -6,12 +6,17 @@ silent default. The tier is an argument: this package never reads the request sc
 
 Field policy: `target_organization_id/slug` and `requestor.address` reach Admin only;
 `location` reaches Admin and Partner; a tenant's `metadata` and `details` are cut to the
-allowlist below. Nothing here can reveal what was never stored (`fds`, exec command lines,
-audit before/after bodies).
+allowlist below, it gets no `requestor`, no other person's identity (core/person_names.py) and no
+hypervisor error text. Every message and error is cleaned here as well as on write, because a
+stored line keeps the text it was written with (wording.py). Nothing here can reveal what was
+never stored (`fds`, exec command lines, audit before/after bodies).
 """
 
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
+
+from app.core.person_names import hide_other_actor
+from app.services.task_journal.wording import error_text, message_text
 
 TENANT_DETAIL_KEYS = frozenset(
     {"operation_id", "image", "instance_type", "profiles", "project", "automated", "schedule_id", "snapshot"}
@@ -32,7 +37,8 @@ def _tenant_cut(details: Dict[str, Any]) -> Dict[str, Any]:
 
 def _requestor(value: Any, tier: str) -> Optional[Dict[str, Optional[str]]]:
     source = _mapping(value)
-    if not source:
+    # The username is a certificate fingerprint or a person's address on the cluster.
+    if not source or tier == "tenant":
         return None
     return {
         "username": _optional_str(source.get("username")),
@@ -57,7 +63,9 @@ def duration_ms(
     return max(0, int((end - started_at).total_seconds() * 1000))
 
 
-def task_row(row: Mapping[str, Any], *, tier: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+def task_row(
+    row: Mapping[str, Any], *, tier: str, caller_email: Optional[str], now: Optional[datetime] = None
+) -> Dict[str, Any]:
     """One `task_journal` row as a `TaskRecord` dict for `tier`."""
     metadata = _mapping(row.get("metadata"))
     requestor = metadata.pop("requestor", None)
@@ -65,7 +73,7 @@ def task_row(row: Mapping[str, Any], *, tier: str, now: Optional[datetime] = Non
     admin = tier == "admin"
     started_at = row.get("started_at")
     finished_at = row.get("finished_at")
-    return {
+    record = {
         "id": str(row["id"]),
         "seq": int(row["seq"]),
         "kind": row["kind"],
@@ -80,7 +88,7 @@ def task_row(row: Mapping[str, Any], *, tier: str, now: Optional[datetime] = Non
         "status": row["status"],
         "status_code": row.get("status_code"),
         "progress": _optional_str(row.get("progress")),
-        "error": _optional_str(row.get("error")),
+        "error": error_text(row.get("error"), tier=tier),
         "may_cancel": bool(row.get("may_cancel")),
         "actor_email": _optional_str(row.get("actor_email")),
         "actor_role": _optional_str(row.get("actor_role")),
@@ -102,15 +110,19 @@ def task_row(row: Mapping[str, Any], *, tier: str, now: Optional[datetime] = Non
         "duration_ms": duration_ms(started_at, finished_at, now),
         "queue_position": row.get("queue_position") if row["status"] == "pending" else None,
     }
+    return hide_other_actor(record, tier=tier, caller_email=caller_email)
 
 
-def log_row(row: Mapping[str, Any], *, tier: str) -> Dict[str, Any]:
+def log_row(row: Mapping[str, Any], *, tier: str, caller_email: Optional[str]) -> Dict[str, Any]:
     """One `cluster_log` row as a `ClusterLogEntry` dict for `tier`."""
     details = row.get("details")
     presented: Optional[Dict[str, Any]] = _mapping(details) if isinstance(details, Mapping) else None
     if presented is not None and tier == "tenant":
         presented = _tenant_cut(presented)
-    return {
+    elif presented is not None and isinstance(presented.get("requestor"), Mapping):
+        # A lifecycle event brings its requestor here, under the same rule as a task's.
+        presented["requestor"] = _requestor(presented["requestor"], tier)
+    record = {
         "id": int(row["id"]),
         "ts": row["ts"],
         "kind": row["kind"],
@@ -120,7 +132,7 @@ def log_row(row: Mapping[str, Any], *, tier: str) -> Dict[str, Any]:
         "resource_type": _optional_str(row.get("resource_type")),
         "resource_name": _optional_str(row.get("resource_name")),
         "action": row["action"],
-        "message": row.get("message") or "",
+        "message": message_text(row, stored=row.get("message"), tier=tier),
         "actor_email": _optional_str(row.get("actor_email")),
         "actor_role": _optional_str(row.get("actor_role")),
         "actor_kind": row.get("actor_kind") or "system",
@@ -132,3 +144,4 @@ def log_row(row: Mapping[str, Any], *, tier: str) -> Dict[str, Any]:
         "target_organization_id": row.get("target_organization_id") if tier == "admin" else None,
         "details": presented,
     }
+    return hide_other_actor(record, tier=tier, caller_email=caller_email)

@@ -320,6 +320,17 @@ OPS_EVENT_ACTIONS = frozenset(
     action for action, category in ACTION_CATEGORIES.items() if category == EventCategory.OPERATIONS
 )
 
+# The dashboard opening, reopening or dropping its own connection to a cluster. It happens under
+# whichever request needed the cluster, so it is nobody's action and reaches Admin only.
+CONNECTION_ACTIONS = frozenset({
+    "lxd.connection.establish", "lxd.connection.reconnect", "lxd.connection.remove",
+})
+# What the dashboard does underneath a request. The request has a record of its own, so these are
+# left out of a person's own activity.
+PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({
+    "vault.kv.put", "vault.secret.write", "vault.secret.delete", "vault.cert.generate",
+})
+
 # High severity actions
 HIGH_SEVERITY_ACTIONS = {
     # Each changes who can reach a cluster, or how it runs, past the dashboard's own checks.

@@ -52,11 +52,13 @@ class ActivityLogger:
         actor_user_id: Optional[str] = None,
         event_id: Optional[str] = None,
         severity: Optional[str] = None,
+        system: bool = False,
     ) -> str:
         """Write one audit record and return its event id. A failure is always high severity.
 
         `severity` (low, medium, high, critical) overrides the catalogue's for a record that knows
-        its own, such as an operational event.
+        its own, such as an operational event. `system` records something the dashboard did by
+        itself: no person or key is named, and the request id still leads to what needed it.
         """
         event_id = event_id or generate_event_id()
         
@@ -71,7 +73,7 @@ class ActivityLogger:
         if explicit is not None:
             severity = EventSeverity(explicit)
         
-        actor = ctx.get_actor() if ctx else {
+        actor = ctx.get_actor() if ctx and not system else {
             "user_id": None,
             "user_type": None,
             "role": None,
@@ -136,7 +138,7 @@ class ActivityLogger:
             from app.services.task_journal.sink import get_journal_sink
 
             get_journal_sink().offer(
-                dict(audit_log, actor_extra=dict(ctx.extra) if ctx else {})
+                dict(audit_log, actor_extra=dict(ctx.extra) if ctx and not system else {})
             )
         except Exception:  # noqa: BLE001 - the journal is a copy; the stdout record is the audit
             pass

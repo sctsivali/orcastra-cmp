@@ -83,6 +83,39 @@ def sanitize_error(message: object, limit: int = 300) -> str:
     return text.strip()[:limit]
 
 
+# Where urllib3's own text starts. It runs to the end of the message and may be cut there by the
+# length limit, so everything from the first marker on is replaced as one piece.
+_TRANSPORT_START = re.compile(
+    r"HTTPS?ConnectionPool\(|<[\w.]*HTTPS?Connection|\[redacted\]: (?:Max retries exceeded|Read timed out)|"
+    r"Max retries exceeded|\(?'Connection aborted"
+)
+_TRANSPORT_PHRASES = (
+    (re.compile(r"ReadTimeout|Read timed out", re.IGNORECASE), "the cluster did not answer in time"),
+    (re.compile(r"ConnectTimeout|timed out", re.IGNORECASE), "the cluster could not be reached in time"),
+    (re.compile(r"SSLError|CERTIFICATE_VERIFY|SSL:", re.IGNORECASE), "the secure connection to the cluster failed"),
+)
+_UNREACHABLE = "the cluster could not be reached"
+
+def plain_transport(text: str) -> str:
+    """`text` with an HTTP library's connection error replaced by one sentence."""
+    found = _TRANSPORT_START.search(text)
+    if found is None:
+        return text
+    tail = text[found.start():]
+    phrase = next((phrase for shape, phrase in _TRANSPORT_PHRASES if shape.search(tail)), _UNREACHABLE)
+    return text[:found.start()] + phrase
+
+
+def cluster_error_text(message: object, limit: int = 300) -> str:
+    """A cluster driver's error as a client may read it: a transport failure in one sentence, the
+    daemon's own words redacted."""
+    try:
+        text = "" if message is None else str(message)
+    except Exception:  # noqa: BLE001 - error reporting itself must remain best-effort
+        text = "Error details unavailable"
+    return sanitize_error(plain_transport(text), limit=limit)
+
+
 def reference_for(exc: BaseException) -> Tuple[str, str]:
     """A short reference id and the full text to log against it.
 

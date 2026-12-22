@@ -253,7 +253,7 @@ def test_the_socket_judges_before_enqueue_and_again_after_the_rescope() -> None:
     refresh = source.index("await set_org_scope_for_ws(user)", sender)
     rescope = source.index("tailer.rescope(queue)", sender)
     judge = source.index("if not feed_frame_is_visible(frame, caller_email=caller_email):", sender)
-    send = source.index("await websocket.send_json(_present(frame, caller_tier()))", sender)
+    send = source.index("await websocket.send_json(_present(frame, caller_tier(), caller_email))", sender)
     assert refresh < rescope < judge < send
     assert "asyncio.wait_for(" in source[sender:], "the wait must be bounded by the refresh"
     assert 'await websocket.close(code=1008, reason="Authentication required")' in source
@@ -280,8 +280,8 @@ def test_data_free_frames_pass_every_scope(kind: str) -> None:
 
 def test_a_presented_frame_is_json_ready_and_carries_the_tier_policy() -> None:
     row = _task_row("t1", 1, target_organization_id=6, metadata={"location": "m1"})
-    admin = tasks_ws._present({"type": "task", "row": row}, "admin")
-    tenant = tasks_ws._present({"type": "task", "row": row}, "tenant")
+    admin = tasks_ws._present({"type": "task", "row": row}, "admin", "ops@example.test")
+    tenant = tasks_ws._present({"type": "task", "row": row}, "tenant", "ops@example.test")
     assert admin["type"] == "task" and admin["task"]["target_organization_id"] == 6
     assert tenant["task"]["target_organization_id"] is None and tenant["task"]["location"] is None
     assert isinstance(admin["task"]["created_at"], str), "datetimes are serialised for send_json"
@@ -289,5 +289,5 @@ def test_a_presented_frame_is_json_ready_and_carries_the_tier_policy() -> None:
         "id": 1, "ts": NOW, "kind": "audit", "severity": "info", "cluster_id": "nuc1",
         "action": "x", "message": "m", "actor_kind": "user", "target_organization_id": 6,
     }
-    assert tasks_ws._present({"type": "log", "row": log}, "partner")["entry"]["target_organization_id"] is None
-    assert tasks_ws._present({"type": "resync", "reason": "lag"}, "tenant") == {"type": "resync", "reason": "lag"}
+    assert tasks_ws._present({"type": "log", "row": log}, "partner", None)["entry"]["target_organization_id"] is None
+    assert tasks_ws._present({"type": "resync", "reason": "lag"}, "tenant", None) == {"type": "resync", "reason": "lag"}

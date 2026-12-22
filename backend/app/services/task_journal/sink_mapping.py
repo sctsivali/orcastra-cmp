@@ -21,12 +21,12 @@ from app.services.task_journal.vocabulary import (
     LOG_SUPPRESSED_ACTIONS,
     SUPPRESSED_ACTIONS,
     canonical_task_action,
-    humanise_action,
     TARGET_TYPE_TO_RESOURCE,
     TASK_ACTIONS,
     allowlisted_metadata,
     bounded_json,
 )
+from app.services.task_journal.wording import describe, names_its_subject
 
 # Keys that never reach the journal whatever their value. `_sanitize_details` redacts values
 # under credential-shaped names but keeps the names; here the name goes too, and the keys that
@@ -171,8 +171,8 @@ def _message(record: Mapping[str, Any], action: str, target: Mapping[str, Any]) 
         if summary:
             fix = _text(details.get("fix"))
             return sanitize_error(f"{summary} Fix: {fix}" if fix else summary, limit=_MESSAGE_LIMIT)
-    verb = ACTION_DESCRIPTIONS.get(action) or humanise_action(action)
-    subject = _text(target.get("id"))
+    verb = describe(action)
+    subject = _text(target.get("id")) if names_its_subject(action) else None
     message = f"{verb} {subject}" if subject else verb
     if record.get("result") == "failure":
         error = _text(record.get("error_message")) or _text(record.get("error_code"))

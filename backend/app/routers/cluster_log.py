@@ -3,7 +3,8 @@
 Same gate as the task list (`require_tenant()` plus the org scope), narrowed by
 `app.core.task_scope.log_conditions`: a Partner sees its clusters within its project bound,
 a tenant sees lines about its own instances and projects, and a host-less line (an identity
-or settings change, an access denial) reaches Admin and the actor who caused it.
+or settings change, an access denial) reaches Admin and the actor who caused it. The dashboard's
+own connections to a cluster reach Admin only.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -16,10 +17,11 @@ from app.core.auth import AuthenticatedUser
 from app.core.database import get_db
 from app.core.dependencies import require_tenant
 from app.core.org_scope import org_scope_dependency, verify_cluster_access
-from app.core.task_scope import caller_tier, log_conditions, log_is_visible
+from app.core.task_scope import caller_tier, log_conditions, log_is_visible, log_text_match
 from app.models.task_journal_models import LOG_KINDS, LOG_SEVERITIES, ClusterLog
 from app.models.task_schemas import ClusterLogResponse
 from app.routers.tasks import actor_email_filter, csv_filter, task_uuid, utc_bound
+from app.services.activity_catalogue import PLUMBING_ACTIONS
 from app.services.task_journal import present, reads
 
 router = APIRouter(
@@ -65,8 +67,11 @@ async def list_cluster_log(
         filters.append(ClusterLog.project == project)
     if actor_email:
         filters.append(ClusterLog.actor_email == actor_email)
+    if actor == "me":
+        # What the dashboard did underneath a request is not something the caller did.
+        filters.append(ClusterLog.action.notin_(sorted(PLUMBING_ACTIONS)))
     if q and q.strip():
-        filters.append(ClusterLog.message.ilike(f"%{q.strip()}%"))
+        filters.append(log_text_match(ClusterLog, f"%{q.strip()}%"))
     if task_id:
         filters.append(ClusterLog.task_id == task_uuid(task_id))
 
@@ -74,7 +79,7 @@ async def list_cluster_log(
     rows, total = await reads.list_log(db, scope, filters, limit, offset)
     tier = caller_tier()
     entries = [
-        present.log_row(row, tier=tier)
+        present.log_row(row, tier=tier, caller_email=_rbac.email)
         for row in rows
         if log_is_visible(row, caller_email=_rbac.email)
     ]

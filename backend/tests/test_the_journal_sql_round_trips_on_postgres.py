@@ -578,7 +578,7 @@ def test_every_read_returns_rows_the_presenter_and_models_accept(loop, db):
             assert total >= 5 and len(rows) == total
             for tier in ("admin", "partner", "tenant"):
                 for row in rows:
-                    TaskRecord.model_validate(present.task_row(row, tier=tier))
+                    TaskRecord.model_validate(present.task_row(row, tier=tier, caller_email=None))
             assert await reads.count_running(s, []) >= 0
             assert await reads.count_failed_recent(s, []) >= 1
             first = rows[0]
@@ -586,7 +586,7 @@ def test_every_read_returns_rows_the_presenter_and_models_accept(loop, db):
             assert one is not None and str(one["id"]) == str(first["id"])
             lines = await reads.task_log(s, str(first["id"]))
             for line in lines:
-                ClusterLogEntry.model_validate(present.log_row(line, tier="tenant"))
+                ClusterLogEntry.model_validate(present.log_row(line, tier="tenant", caller_email=None))
             queue, queue_total = await reads.queue_rows(s, [])
             assert queue_total == len(queue)
             for q in queue:
@@ -598,7 +598,7 @@ def test_every_read_returns_rows_the_presenter_and_models_accept(loop, db):
             assert ltotal >= 3
             for line in logs:
                 for tier in ("admin", "partner", "tenant"):
-                    ClusterLogEntry.model_validate(present.log_row(line, tier=tier))
+                    ClusterLogEntry.model_validate(present.log_row(line, tier=tier, caller_email=None))
             filtered, _ = await reads.list_tasks(s, [TaskJournal.status == "lost"], [TaskJournal.cluster_id == HOST], 10, 0)
             assert all(r["status"] == "lost" for r in filtered) and filtered
             failed, _ = await reads.list_log(s, [ClusterLog.kind == "audit"], [], 10, 0)

@@ -12,6 +12,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from app.services.task_journal.action_wording import AUDIT_ACTION_WORDING
+
 TERMINAL = frozenset({"success", "failure", "cancelled", "lost"})
 OPEN = frozenset({"pending", "running"})
 
@@ -67,7 +69,7 @@ DESCRIPTION_TO_ACTION: Dict[str, str] = {
     "Deleting project": "project.delete",
 }
 
-ACTION_DESCRIPTIONS: Dict[str, str] = {}
+ACTION_DESCRIPTIONS: Dict[str, str] = dict(AUDIT_ACTION_WORDING)
 for _desc, _action in DESCRIPTION_TO_ACTION.items():
     ACTION_DESCRIPTIONS.setdefault(_action, _desc)
 ACTION_DESCRIPTIONS.update(

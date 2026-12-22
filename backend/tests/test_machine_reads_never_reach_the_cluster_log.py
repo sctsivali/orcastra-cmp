@@ -35,7 +35,7 @@ def test_the_live_noise_makers_produce_no_log_row_whatever_their_result():
 
 
 def test_writes_denials_and_sign_ins_still_land():
-    assert record_to_log_row(_record("vault.kv.put"))["message"] == "Vault kv put secret/x"
+    assert record_to_log_row(_record("vault.kv.put"))["message"] == "Writing to Vault"
 
 
 def test_a_vault_write_with_no_person_behind_it_is_plumbing():
@@ -61,4 +61,4 @@ def test_an_unnamed_action_reads_as_words_not_as_an_identifier():
     assert humanise_action("rbac.access_denied") == "Rbac access denied"
     assert humanise_action("integration.instance.exec") == "Integration instance exec"
     row = record_to_log_row(_record("integration.instance.exec", target_type="instance", target_id="web-01"))
-    assert row["message"] == "Integration instance exec web-01"
+    assert row["message"] == "Running a command on instance web-01"

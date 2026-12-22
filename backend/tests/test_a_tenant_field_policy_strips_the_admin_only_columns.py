@@ -106,7 +106,7 @@ def _log(**overrides):
 
 
 def test_admin_sees_everything_that_is_stored() -> None:
-    out = present.task_row(_task(), tier="admin", now=NOW)
+    out = present.task_row(_task(), tier="admin", caller_email="ops@example.test", now=NOW)
     TaskRecord(**out)
     assert out["target_organization_id"] == 6
     assert out["target_organization_slug"] == "sigma"
@@ -122,7 +122,7 @@ def test_admin_sees_everything_that_is_stored() -> None:
 
 
 def test_a_partner_loses_the_organisation_and_the_requestor_address() -> None:
-    out = present.task_row(_task(), tier="partner", now=NOW)
+    out = present.task_row(_task(), tier="partner", caller_email="ops@example.test", now=NOW)
     TaskRecord(**out)
     assert out["target_organization_id"] is None
     assert out["target_organization_slug"] is None
@@ -135,10 +135,10 @@ def test_a_partner_loses_the_organisation_and_the_requestor_address() -> None:
 
 
 def test_a_tenant_also_loses_the_location_and_keeps_only_the_allowlisted_metadata() -> None:
-    out = present.task_row(_task(), tier="tenant", now=NOW)
+    out = present.task_row(_task(), tier="tenant", caller_email="ops@example.test", now=NOW)
     TaskRecord(**out)
     assert out["target_organization_id"] is None
-    assert out["requestor"]["address"] is None
+    assert out["requestor"] is None
     assert out["location"] is None
     assert out["metadata"] == {"schedule_id": 3, "snapshot": "snap0"}
     assert set(out["metadata"]) <= present.TENANT_DETAIL_KEYS
@@ -146,23 +146,23 @@ def test_a_tenant_also_loses_the_location_and_keeps_only_the_allowlisted_metadat
 
 @pytest.mark.parametrize("tier", ["admin", "partner", "tenant"])
 def test_the_requestor_and_location_never_leak_through_metadata(tier: str) -> None:
-    out = present.task_row(_task(), tier=tier, now=NOW)
+    out = present.task_row(_task(), tier=tier, caller_email="ops@example.test", now=NOW)
     assert "requestor" not in out["metadata"]
     assert "location" not in out["metadata"]
     assert "address" not in str(out["metadata"])
 
 
 def test_a_row_without_a_requestor_presents_none() -> None:
-    out = present.task_row(_task(metadata={}), tier="admin", now=NOW)
+    out = present.task_row(_task(metadata={}), tier="admin", caller_email="ops@example.test", now=NOW)
     assert out["requestor"] is None
     assert out["location"] is None
     assert out["metadata"] == {}
 
 
 def test_log_details_follow_the_same_allowlist_for_a_tenant() -> None:
-    admin = present.log_row(_log(), tier="admin")
-    partner = present.log_row(_log(), tier="partner")
-    tenant = present.log_row(_log(), tier="tenant")
+    admin = present.log_row(_log(), tier="admin", caller_email="ops@example.test")
+    partner = present.log_row(_log(), tier="partner", caller_email="ops@example.test")
+    tenant = present.log_row(_log(), tier="tenant", caller_email="ops@example.test")
     for out in (admin, partner, tenant):
         ClusterLogEntry(**out)
     assert admin["target_organization_id"] == 6
@@ -174,11 +174,20 @@ def test_log_details_follow_the_same_allowlist_for_a_tenant() -> None:
 
 
 def test_absent_details_stay_absent() -> None:
-    assert present.log_row(_log(details=None), tier="tenant")["details"] is None
+    assert present.log_row(_log(details=None), tier="tenant", caller_email="ops@example.test")["details"] is None
 
 
 def test_duration_is_finished_minus_started_once_finished() -> None:
     row = _task(finished_at=NOW - timedelta(seconds=5))
-    assert present.task_row(row, tier="admin", now=NOW)["duration_ms"] == 25_000
+    assert present.task_row(row, tier="admin", caller_email="ops@example.test", now=NOW)["duration_ms"] == 25_000
     never = _task(started_at=None)
-    assert present.task_row(never, tier="admin", now=NOW)["duration_ms"] is None
+    assert present.task_row(never, tier="admin", caller_email="ops@example.test", now=NOW)["duration_ms"] is None
+
+
+@pytest.mark.parametrize("tier,address", [("admin", "192.0.2.4:5000"), ("partner", None)])
+def test_a_lifecycle_requestor_follows_the_task_rule(tier: str, address) -> None:
+    stored = {"requestor": {"username": "ops", "protocol": "tls", "address": "192.0.2.4:5000"}, "source": "/1.0"}
+    row = {"id": 1, "ts": NOW, "kind": "lifecycle", "severity": "info", "action": "instance-started", "details": stored}
+    out = present.log_row(row, tier=tier, caller_email="ops@example.test")
+    assert out["details"]["requestor"] == {"username": "ops", "protocol": "tls", "address": address}
+    assert stored["requestor"]["address"] == "192.0.2.4:5000"
