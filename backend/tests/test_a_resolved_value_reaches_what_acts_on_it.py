@@ -128,7 +128,7 @@ def test_the_events_stream_drops_a_frame_it_cannot_attribute_for_a_tenant(monkey
     )
     # The decision lives in frame_is_visible, which the sender consults before every send. The
     # unattributable branch is its last line: a tenant gets nothing the stream cannot attribute.
-    send = source.index("await websocket.send_json(payload)")
+    send = source.index("await websocket.send_json(frame_for_tier(payload, caller_tier()))")
     consult = source.index("if not frame_is_visible(host, payload):")
     guard = source.index("return not tenant_acl_active()")
     assert guard < consult < send, "the guard must sit before the send, or it guards nothing"

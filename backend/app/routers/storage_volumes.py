@@ -61,7 +61,7 @@ from pydantic import BaseModel, Field
 from app.services.write_audit import audited_write, current_write
 from app.core.lxd_path import safe_segment
 from app.services.lxd.lazy_client import connect_or_get_client
-from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
+from app.services.lxd.utils import normalize_cluster_member, wait_for_lxd_operation, write_timeout
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
@@ -217,7 +217,7 @@ def _fetch_volumes_for_node(
                     content_type=row.get("content_type") or "",
                     node=node_name,
                     project=row.get("project") or DEFAULT_PROJECT,
-                    location=row.get("location") or "",
+                    location=normalize_cluster_member(row.get("location")) or "",
                 ))
             except Exception as exc:  # noqa: BLE001 - one malformed row is named, not fatal
                 read.lost(f"volume {row.get('name', '?')} in pool {pool_name}: {type(exc).__name__}")

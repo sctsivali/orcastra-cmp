@@ -29,6 +29,7 @@ from websockets.asyncio.client import ClientConnection, connect as ws_connect
 
 from pylxd.exceptions import NotFound
 
+from app.core.tenant_errors import cluster_refusal_text
 from app.core.blocking import run_blocking
 from app.services.lxd_ssl import create_lxd_ssl_context
 
@@ -68,17 +69,21 @@ class SessionSetupError(Exception):
     instance state or the cluster, never an operation URL or secret. A console link's customer is
     told it only when ``customer_safe`` says it names nothing past the instance (its state, its
     agent); anything else, the cluster or the daemon's own words, becomes a fixed sentence.
+    ``daemon`` is what the cluster answered: Partner and Admin read it, a Tenant a plain reason.
     """
 
-    def __init__(self, message: str, *, retryable: bool, customer_safe: bool = False) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, *, retryable: bool, customer_safe: bool = False, daemon: str = "") -> None:
+        super().__init__(f"{message}: {daemon}" if daemon else message)
+        self._own_words = message
+        self._daemon = daemon
         self.retryable = retryable
         self.customer_safe = customer_safe
 
     def told_to(self, customer: bool) -> str:
         """The sentence the browser gets; ``customer`` is a console link's page."""
         if not customer or self.customer_safe:
-            return str(self)
+            # important: call this from the socket's own coroutine, where the caller's role is known.
+            return f"{self._own_words}: {cluster_refusal_text(self._daemon)}" if self._daemon else str(self)
         return _CUSTOMER_RETRY if self.retryable else _CUSTOMER_UNAVAILABLE
 
 

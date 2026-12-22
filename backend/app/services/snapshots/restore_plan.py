@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.core.task_scope import caller_tier
 from app.core.lxd_path import safe_segment
 from app.core.lxd_segment import lxd_segment
 
@@ -138,6 +139,14 @@ def project_limits_refusal(lxd_error: str, project: str) -> Optional[Dict[str, s
     """The coded refusal for LXD's volatile-key restore check, or None for any other failure."""
     if not _VOLATILE_REFUSAL.search(lxd_error or ""):
         return None
+    if caller_tier() == "tenant":
+        return {
+            "error": "restore_refused_by_project_limits",
+            "message": (
+                "The cluster refused this restore because of the limits set on your project. "
+                "Ask your provider to restore this snapshot."
+            ),
+        }
     return {
         "error": "restore_refused_by_project_limits",
         "message": (

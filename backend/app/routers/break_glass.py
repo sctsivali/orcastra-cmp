@@ -17,6 +17,7 @@ from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, require_admin, require_tenant
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.core.org_scope import get_current_allowed_clusters, get_user_org_ids, org_scope_dependency
+from app.core.task_scope import caller_tier
 from app.services import break_glass_service
 from app.services.activity_logger import get_activity_logger
 from app.models.db_models import BreakGlassGrant
@@ -52,7 +53,7 @@ class GrantResponse(BaseModel):
     reason: str
     ticket_ref: Optional[str]
     status: str  # effective (active|expired|revoked)
-    created_by: str
+    created_by: Optional[str] = Field(None, description="Null for a Tenant, like every identity here")
     created_at: datetime
     expires_at: datetime
     revoked_at: Optional[datetime]
@@ -60,21 +61,23 @@ class GrantResponse(BaseModel):
 
 
 def _to_response(g: BreakGlassGrant) -> GrantResponse:
+    # A Tenant is told that its provider had access, when and why; not which person or key.
+    names = caller_tier() != "tenant"
     return GrantResponse(
         id=g.id,
-        admin_email=g.admin_email,
-        api_key_id=g.api_key_id,
+        admin_email=g.admin_email if names else None,
+        api_key_id=g.api_key_id if names else None,
         cluster_id=g.cluster_id,
         target_organization_id=g.target_organization_id,
         target_org_slug=g.target_org_slug,
         reason=g.reason,
         ticket_ref=g.ticket_ref,
         status=break_glass_service.effective_status(g),
-        created_by=g.created_by,
+        created_by=g.created_by if names else None,
         created_at=g.created_at,
         expires_at=g.expires_at,
         revoked_at=g.revoked_at,
-        revoked_by=g.revoked_by,
+        revoked_by=g.revoked_by if names else None,
     )
 
 

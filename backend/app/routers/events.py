@@ -24,6 +24,7 @@ from app.core.org_scope import (
     check_tenant_permission,
 )
 from app.core.config import get_settings
+from app.core.task_scope import caller_tier
 from app.core.tenant_visibility import tenant_acl_active
 from app.services.lxd.events_hub import get_events_hub
 from app.services.ws_session_guard import close_when_session_ends
@@ -68,6 +69,21 @@ def frame_is_visible(host: str, payload: dict) -> bool:
     if instance:
         return bool(check_tenant_permission(host, project, instance, "view"))
     return not tenant_acl_active()
+
+
+# What a failed operation says to a Tenant; LXD's text names pools, members and host paths.
+TENANT_OPERATION_ERROR = "The operation did not finish"
+
+
+def frame_for_tier(payload: dict, tier: str) -> dict:
+    """A frame as this tier may read it. The queued frame is shared by every subscriber, so a
+    Tenant gets a copy: no cluster member, no identity of who asked, no error text."""
+    if tier != "tenant":
+        return payload
+    hidden: dict = {"requestor": None, "context": None, "location": None}
+    if payload.get("err"):
+        hidden["err"] = TENANT_OPERATION_ERROR
+    return {**payload, **{key: value for key, value in hidden.items() if key in payload}}
 
 
 @router.websocket("/ws")
@@ -135,7 +151,7 @@ async def events_websocket(
             # does not go out. The partner-bound ratchet test checks for this call.
             if not frame_is_visible(host, payload):
                 continue
-            await websocket.send_json(payload)
+            await websocket.send_json(frame_for_tier(payload, caller_tier()))
 
     async def _receiver():
         # No inbound messages are expected; this only detects the browser closing.

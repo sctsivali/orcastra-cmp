@@ -32,6 +32,7 @@ from app.core.dependencies import (
     require_partner,
     require_tenant,
 )
+from app.core.tenant_errors import cluster_refusal_text
 from app.core.org_scope import (
     check_tenant_permission,
     get_scope_cache_key,
@@ -365,7 +366,7 @@ async def list_node_images(
     except LXDConnectionError as e:
         raise HTTPException(status_code=503, detail=str(e))
     except LXDOperationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=cluster_refusal_text(e))
     except Exception as e:
         logger.error(f"Error listing images from {host}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

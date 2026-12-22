@@ -42,6 +42,7 @@ from app.models.schemas import (
 )
 from app.models.db_models import Tag, TagAssignment
 from app.core.rbac import is_admin
+from app.core.tenant_visibility import tenant_acl_active
 from app.services.lxd_service import get_lxd_service
 from app.services.migration_fence import (
     MigrationFenceConflict,
@@ -316,7 +317,12 @@ async def list_categories(
     include_inactive: bool = Query(False, description="Include inactive categories"),
     tag_service: TagService = Depends(get_tag_service_dep),
 ):
-    return await tag_service.list_categories(include_inactive=include_inactive)
+    categories = await tag_service.list_categories(include_inactive=include_inactive)
+    if not tenant_acl_active():
+        return categories
+    # A custom category is another organization's word, and the count is over everyone's tags. GET
+    # /tags names the ones on the caller's own instances and counts those.
+    return [category.model_copy(update={"tag_count": 0}) for category in categories if category.is_system]
 
 
 @router.post(
@@ -374,11 +380,12 @@ async def list_tags(
     user_id: Optional[str] = Depends(get_user_id),
     tag_service: TagService = Depends(get_tag_service_dep),
 ):
-    return await tag_service.list_tags(
+    response = await tag_service.list_tags(
         category_id=category_id,
         search=search,
         user_id=user_id,
     )
+    return await tag_service.tenant_tag_list(response) if tenant_acl_active() else response
 
 
 @router.post(
@@ -459,6 +466,8 @@ async def delete_tag(
 )
 async def get_statistics(
     tag_service: TagService = Depends(get_tag_service_dep),
+    # The figures cover every organization on the platform.
+    _rbac: AuthenticatedUser = Depends(require_partner()),
 ):
     return await tag_service.get_tag_statistics()
 

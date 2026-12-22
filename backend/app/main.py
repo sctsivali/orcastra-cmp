@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.api_key_errors import key_first_validation_handler
 from app.core.error_sanitizer import (
-    client_error_body, public_server_detail, redact_database_values, reference_for, sanitize_error,
+    client_error_body, cluster_error_text, public_server_detail, redact_database_values, reference_for, sanitize_error,
 )
 from app.core.lxd_errors import read_timed_out, transport_failure_behind
 from app.middleware.byte_units import ByteUnitsMiddleware
@@ -1609,7 +1609,7 @@ Ensure your client certificates are properly configured.
             status_code=503,
             content={
                 "error": "Backend Storage Unavailable",
-                "detail": str(exc),
+                "detail": sanitize_error(exc),
                 "code": "BACKEND_TEMP_STORAGE_FULL",
             },
         )
@@ -1625,7 +1625,7 @@ Ensure your client certificates are properly configured.
             status_code=503,
             content={
                 "error": "LXD Connection Error",
-                "detail": str(exc),
+                "detail": cluster_error_text(exc),
                 "code": "LXD_CONNECTION_ERROR",
             },
         )

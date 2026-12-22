@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional
 
 import websockets
 
+from app.core.error_sanitizer import cluster_error_text
 from app.services.lxd import health
 from app.services.lxd_ws import connection_pin, pinned_connection
 from app.services.terminal_service import get_terminal_service
@@ -387,7 +388,7 @@ class LXDEventsHub:
             "status": md.get("status"),
             "status_code": md.get("status_code"),
             "progress": progress,
-            "err": md.get("err") or "",
+            "err": cluster_error_text(md.get("err") or ""),
             "class": md.get("class"),
             "may_cancel": bool(md.get("may_cancel")),
             "created_at": md.get("created_at"),

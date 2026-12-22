@@ -357,7 +357,8 @@ async def list_members(
         # important: a tenant reads its own membership only. On an OrcaHub organization the full
         # roster names every other buyer and the seller's staff.
         caller = (user.email or "").lower()
-        members = [m for m in members if (m.user_email or "").lower() == caller]
+        own = [MemberResponse.model_validate(m) for m in members if (m.user_email or "").lower() == caller]
+        return [member.model_copy(update={"invited_by": None}) for member in own]
     return [MemberResponse.model_validate(m) for m in members]
 
 

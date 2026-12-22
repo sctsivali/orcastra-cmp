@@ -40,7 +40,10 @@ from app.services.interactive_relay import END_TERMINATED
 from app.services.session_registry import SESSION_REGISTRY_DEGRADED_HEADER, get_session_registry
 from app.core.database import async_session_maker
 from app.models.db_models import SessionAuditLog
+from app.core.error_sanitizer import cluster_error_text
 from app.core.lxd_path import safe_segment
+from app.core.person_names import session_for_tier
+from app.core.task_scope import caller_tier
 from app.core.lxd_names import LXD_NAME_PATTERN
 from app.services.migration_fence import (
     MigrationFenceConflict,
@@ -581,7 +584,8 @@ async def list_active_tracked_sessions(
                 "view",
             )
         ]
-    return [s.to_dict() for s in sessions]
+    tier = caller_tier()
+    return [session_for_tier(s.to_dict(), tier=tier, caller_email=_rbac.email) for s in sessions]
 
 
 @router.get(
@@ -683,6 +687,8 @@ async def query_session_audit_logs(
             for log in logs
         ]
 
+        tier = caller_tier()
+        rows = [session_for_tier(row, tier=tier, caller_email=_rbac.email) for row in rows]
         return {
             "logs": rows,
             "total": total,
@@ -1145,7 +1151,7 @@ async def kill_all_sessions(
         
     except Exception as e:
         logger.error(f"Error killing all sessions: {e}")
-        return ActionResponse(success=False, error=str(e))
+        return ActionResponse(success=False, error=cluster_error_text(e))
 
 
 @router.delete(
@@ -1219,7 +1225,7 @@ async def kill_active_session(
         raise
     except Exception as e:
         logger.error(f"Error killing session: {e}")
-        return ActionResponse(success=False, error=str(e))
+        return ActionResponse(success=False, error=cluster_error_text(e))
 
 
 # ============ WebSocket Endpoint ============

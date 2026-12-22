@@ -10,10 +10,13 @@ from typing import Optional, Dict, Any, Tuple, List
 from dataclasses import dataclass
 from enum import Enum
 
+from pylxd.exceptions import NotFound
+
 from app.services.lxd_service import get_lxd_service
 from app.services.lxd_cert_manager import LXDCertificateManager
 from app.core.vault_client import get_vault_client
 from app.core.config import get_settings
+from app.core.error_sanitizer import cluster_error_text
 from app.core.lxd_path import safe_segment
 from app.core.org_scope import project_is_visible
 from app.core.tenant_visibility import filter_visible_lxd_references, tenant_acl_active
@@ -21,6 +24,12 @@ from app.services.lxd.project_scope import ALL_PROJECTS_READ_TIMEOUT, list_in_pr
 from app.services.lxd.project_usage import parse_lxd_size
 
 logger = logging.getLogger(__name__)
+
+
+def _read_failure(what: str) -> str:
+    """The answer for a read that failed. important: a Tenant reaches these routes and the
+    exception's text can carry the cluster's address, so it is logged and never returned."""
+    return f"Could not read {what} from the cluster. Retry the request."
 
 
 class GraphicsType(str, Enum):
@@ -176,8 +185,8 @@ class ConsoleService:
         try:
             try:
                 instance_data = read_instance(host, project, instance_name)
-            except SessionSetupError as e:
-                return None, str(e)
+            except SessionSetupError as refused:
+                return None, str(refused)  # a sentence of ours: the instance or the cluster's id
 
             instance_type = instance_data.get("type", "container")
             instance_status = instance_data.get("status", "Unknown")
@@ -218,7 +227,7 @@ class ConsoleService:
             
         except Exception as e:
             logger.error(f"Error getting capabilities for {instance_name}: {e}")
-            return None, str(e)
+            return None, _read_failure("the console capabilities")
     
     def open_console_operation(
         self,
@@ -259,8 +268,8 @@ class ConsoleService:
         operation = response.json()
         if response.status_code >= 400 or operation.get("type") == "error":
             raise SessionSetupError(
-                f"The cluster refused the console: {operation.get('error') or response.status_code}",
-                retryable=False,
+                "The cluster refused the console", retryable=False,
+                daemon=str(operation.get("error") or response.status_code),
             )
         base, _ssl = connection_material(host)
         operation_id, data_url, control_url = operation_urls(base, operation)
@@ -334,13 +343,13 @@ class ConsoleService:
                 
             except Exception as e:
                 logger.error(f"Error listing instances: {e}")
-                return [], str(e)
+                return [], _read_failure("the startup order")
             
             return entries, None
             
         except Exception as e:
             logger.error(f"Error getting startup order: {e}")
-            return [], str(e)
+            return [], _read_failure("the startup order")
     
     def update_startup_order(
         self,
@@ -406,7 +415,7 @@ class ConsoleService:
                     
                 except Exception as e:
                     logger.error(f"Failed to update {instance_name}: {str(e)}")
-                    errors.append(f"Could not update {instance_name}: {str(e)}")
+                    errors.append(f"Could not update {instance_name}: {cluster_error_text(e)}")
             
             if errors:
                 return False, "; ".join(errors)
@@ -415,7 +424,7 @@ class ConsoleService:
             
         except Exception as e:
             logger.error(f"Error updating startup order: {e}")
-            return False, str(e)
+            return False, cluster_error_text(e)
     
     def get_available_isos(
         self,
@@ -561,12 +570,12 @@ class ConsoleService:
                 
                 return None, None  # No ISO attached
                 
-            except Exception as e:
-                return None, f"Instance not found: {instance_name} - {str(e)}"
+            except NotFound:
+                return None, f"Instance not found: {instance_name}"
             
         except Exception as e:
             logger.error(f"Error getting ISO for {instance_name}: {e}")
-            return None, str(e)
+            return None, _read_failure("the attached ISO")
     
     def attach_iso(
         self,
@@ -631,11 +640,11 @@ class ConsoleService:
                 return True, msg
                 
             except Exception as e:
-                return False, f"Could not attach ISO: {str(e)}"
+                return False, f"Could not attach ISO: {cluster_error_text(e)}"
             
         except Exception as e:
             logger.error(f"Error attaching ISO: {e}")
-            return False, str(e)
+            return False, cluster_error_text(e)
     
     def eject_iso(
         self,
@@ -686,11 +695,11 @@ class ConsoleService:
                 return True, "ISO ejected successfully"
                 
             except Exception as e:
-                return False, f"Could not eject ISO: {str(e)}"
+                return False, f"Could not eject ISO: {cluster_error_text(e)}"
             
         except Exception as e:
             logger.error(f"Error ejecting ISO: {e}")
-            return False, str(e)
+            return False, cluster_error_text(e)
 
 
 _console_service: Optional[ConsoleService] = None

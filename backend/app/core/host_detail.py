@@ -82,6 +82,21 @@ def tenant_devices(devices: Optional[Mapping[str, Mapping[str, Any]]]) -> Option
     return {name: tenant_device(device or {}) for name, device in devices.items()}
 
 
+def tenant_effective(effective: Optional[Model]) -> Optional[Model]:
+    """The expanded specification without what describes the host: how a container is confined and
+    which host interface a NIC sits on."""
+    if effective is None:
+        return None
+    interfaces = getattr(effective, "interfaces")
+    return effective.model_copy(update={
+        "nesting": None,
+        "privileged": None,
+        "interfaces": None if interfaces is None else [
+            interface.model_copy(update={"parent": None}) for interface in interfaces
+        ],
+    })
+
+
 def vm_for_tier(vm: Model, tier: Tier) -> Model:
     """An instance row for a Tenant: no LXD endpoint, no cluster member, and config and devices
     cut to what describes the instance rather than its host."""
@@ -94,6 +109,7 @@ def vm_for_tier(vm: Model, tier: Tier) -> Model:
         "config": None if config is None else tenant_config(config),
         "devices": tenant_devices(getattr(vm, "devices", None)),
         "expanded_devices": tenant_devices(getattr(vm, "expanded_devices", None)),
+        "effective": tenant_effective(getattr(vm, "effective", None)),
     })
 
 
@@ -123,6 +139,7 @@ def cluster_for_tier(cluster: Model, tier: Tier) -> Model:
         clustered=None,
         certificate_common_name=None,
         error_message=None,
+        merchant_id=None,
     )
 
 
@@ -208,6 +225,8 @@ def profile_for_tier(profile: Model, tier: Tier) -> Model:
     return profile.model_copy(update={
         "config": tenant_config(getattr(profile, "config") or {}),
         "devices": tenant_devices(getattr(profile, "devices") or {}),
+        # The provider's note, as on a project, a pool, a volume and a network.
+        "description": "",
     })
 
 
@@ -260,6 +279,24 @@ def network_for_tier(network: Model, tier: Tier) -> Model:
         "config": {key: value for key, value in config.items() if key in TENANT_NETWORK_CONFIG_KEYS},
         # The description is the operator's note about the network and often names its uplink.
         "description": "",
+    })
+
+
+def acl_for_tier(acl: Model, tier: Tier) -> Model:
+    """A network ACL as a Tenant may read it: the rules, which decide its own instance's traffic.
+    The descriptions, each rule's included, and the free-form config are the provider's notes."""
+    if sees_host_detail(tier):
+        return acl
+    return acl.model_copy(update={
+        "description": "",
+        "config": {},
+        **{
+            direction: [
+                {key: value for key, value in rule.items() if key != "description"}
+                for rule in getattr(acl, direction) or []
+            ]
+            for direction in ("ingress", "egress")
+        },
     })
 
 
