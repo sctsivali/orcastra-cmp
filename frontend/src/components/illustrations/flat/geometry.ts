@@ -3,9 +3,8 @@
 
 export type Pt = readonly [number, number];
 
-/** The canvas every scene is drawn on. Objects stand on FLOOR. */
-export const CANVAS = { width: 160, height: 120 } as const;
-export const FLOOR = 110;
+/** The ground line every object stands on, on a canvas 160 wide. */
+export const FLOOR = 100;
 
 export const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -14,9 +13,16 @@ export function polar(cx: number, cy: number, radius: number, degrees: number): 
   return [r2(cx + Math.cos(t) * radius), r2(cy + Math.sin(t) * radius)];
 }
 
+const at = ([x, y]: Pt) => `${r2(x)} ${r2(y)}`;
+
+/** An open run of straight lines. */
+export function run(...points: Pt[]): string {
+  return `M${points.map(at).join("L")}`;
+}
+
 /** A closed polygon. */
 export function poly(...points: Pt[]): string {
-  return `M${points.map(([x, y]) => `${r2(x)} ${r2(y)}`).join("L")}Z`;
+  return `${run(...points)}Z`;
 }
 
 /** A rectangle with rounded corners. */
@@ -30,47 +36,22 @@ export function rect(x: number, y: number, w: number, h: number, r = 0): string 
 }
 
 export function ellipse(cx: number, cy: number, rx: number, ry = rx): string {
-  return `M${r2(cx - rx)} ${r2(cy)}A${rx} ${ry} 0 1 1 ${r2(cx + rx)} ${r2(cy)}A${rx} ${ry} 0 1 1 ${r2(cx - rx)} ${r2(cy)}Z`;
+  return `M${r2(cx - rx)} ${r2(cy)}A${rx} ${r2(ry)} 0 1 1 ${r2(cx + rx)} ${r2(cy)}A${rx} ${r2(ry)} 0 1 1 ${r2(cx - rx)} ${r2(cy)}Z`;
 }
 
-/** Half of a disc, the shaded side of a split-tone circle. `from` is where the half starts. */
-export function halfDisc(cx: number, cy: number, radius: number, from = -90): string {
-  const [ax, ay] = polar(cx, cy, radius, from);
-  const [bx, by] = polar(cx, cy, radius, from + 180);
-  return `M${ax} ${ay}A${radius} ${radius} 0 0 1 ${bx} ${by}Z`;
+/** Half of a disc, the shaded side of a split-tone circle. */
+export function halfDisc(cx: number, cy: number, radius: number): string {
+  return `M${r2(cx)} ${r2(cy - radius)}A${radius} ${radius} 0 0 1 ${r2(cx)} ${r2(cy + radius)}Z`;
 }
 
-/** A star whose sides curve inwards, the atomic-age twinkle. */
-export function star(cx: number, cy: number, outer: number, points = 4, waist = 0.16, turn = -90): string {
-  const step = 360 / points;
-  const [sx, sy] = polar(cx, cy, outer, turn);
-  let d = `M${sx} ${sy}`;
-  for (let i = 0; i < points; i += 1) {
-    const [qx, qy] = polar(cx, cy, outer * waist, turn + step * (i + 0.5));
-    const [px, py] = polar(cx, cy, outer, turn + step * (i + 1));
-    d += `Q${qx} ${qy} ${px} ${py}`;
-  }
-  return `${d}Z`;
+/** A piece of a ring between two radii, from one angle to another. */
+export function band(cx: number, cy: number, inner: number, outer: number, from: number, to: number): string {
+  const large = to - from > 180 ? 1 : 0;
+  return (
+    `M${at(polar(cx, cy, outer, from))}A${outer} ${outer} 0 ${large} 1 ${at(polar(cx, cy, outer, to))}` +
+    `L${at(polar(cx, cy, inner, to))}A${inner} ${inner} 0 ${large} 0 ${at(polar(cx, cy, inner, from))}Z`
+  );
 }
 
-/** Wedges radiating from a point, for a sunburst field. */
-export function rays(cx: number, cy: number, radius: number, count: number, share = 0.5, turn = 0): string {
-  const step = 360 / count;
-  return Array.from({ length: count }, (_, i) => {
-    const from = turn + i * step;
-    return poly([cx, cy], polar(cx, cy, radius, from), polar(cx, cy, radius, from + step * share));
-  }).join("");
-}
-
-/** A scalloped seal. */
-export function seal(cx: number, cy: number, radius: number, lobes: number, depth = 0.12): string {
-  const step = 360 / lobes;
-  const [sx, sy] = polar(cx, cy, radius * (1 - depth), 0);
-  let d = `M${sx} ${sy}`;
-  for (let i = 0; i < lobes; i += 1) {
-    const [qx, qy] = polar(cx, cy, radius * (1 + depth), step * (i + 0.5));
-    const [px, py] = polar(cx, cy, radius * (1 - depth), step * (i + 1));
-    d += `Q${qx} ${qy} ${px} ${py}`;
-  }
-  return `${d}Z`;
-}
+/** Whole numbers from 0, for repeated units. */
+export const times = (n: number) => Array.from({ length: n }, (_, i) => i);

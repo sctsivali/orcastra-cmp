@@ -85,11 +85,11 @@ const darkTokens = declared(block(".dark"));
 if (lightTokens.size < 10) fail(rel(CSS), `only ${lightTokens.size} --illo-* tokens on :root; the palette is missing`);
 for (const token of lightTokens) if (!darkTokens.has(token)) fail(rel(CSS), `${token} has no dark value in .dark`);
 for (const token of darkTokens) if (!lightTokens.has(token)) fail(rel(CSS), `${token} is set for dark only`);
-// Set per element rather than per theme: a face's fill and hairline, and the stroke width per size.
-const LOCAL = new Set(["--illo-f", "--illo-e", "--illo-sw"]);
+// Set per element rather than per theme: the ink a class carries.
+const LOCAL = new Set(["--illo-f"]);
 for (const m of css.matchAll(/(?:^|[;{\s])(fill|stroke)\s*:\s*([^;}]+)/g)) {
   const value = m[2].trim();
-  const ok = value === "none" || /^var\(--illo-(f|e)\)$/.test(value) || /^hsl\(var\(--illo-[a-z0-9-]+\)\)$/.test(value);
+  const ok = value === "none" || /^var\(--illo-f\)$/.test(value) || /^hsl\(var\(--illo-[a-z0-9-]+\)\)$/.test(value);
   if (!ok) fail(`${rel(CSS)}:${lineOf(css, m.index)}`, `${m[1]}: ${value} does not read an --illo-* token`);
 }
 for (const m of css.matchAll(/var\((--illo-[a-z0-9-]+)\)/g)) {

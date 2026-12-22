@@ -1,186 +1,119 @@
 import * as React from "react";
-import { ellipse, FLOOR, halfDisc, poly, rect, star } from "../flat/geometry";
-import { deep, Drums, Key, Monitor } from "../flat/parts";
-import { Fill, Line, Print, Shadow, Stars, type Tone } from "../flat/shapes";
+import { band, ellipse, halfDisc, poly, polar, rect, run, type Pt } from "../flat/geometry";
+import { Disk, OpenSlot, Screen, SHADE } from "../flat/parts";
+import { Fill, Line } from "../flat/shapes";
 import { IllustrationFrame, type IllustrationProps } from "../illustration-frame";
 
-// Catalog and pointer cards: solutions, providers, add-ons, keys and the shared caches.
+// Settings, Solutions and Service Providers.
 
-const BELOW = rect(-1500, FLOOR, 3160, 900);
+const PARTNERS: readonly Pt[] = [[24, 30], [136, 30], [22, 80], [138, 80], [80, 8]];
 
-/** A framed glass facade, each bay a different product and one bay still open. */
+/** A catalogue with one place still open. */
 export function PortfolioIllustration(props: IllustrationProps) {
-  const pane = (x: number, y: number, w: number, h: number, tone: Tone) => (
-    <>
-      <Fill tone={tone} d={rect(x, y, w, h)} />
-      <Fill tone={deep(tone)} d={poly([x + w, y], [x + w, y + h], [x, y + h])} />
-    </>
-  );
   return (
-    <IllustrationFrame
-      {...props}
-      field="mustard"
-      backdrop={
-        <>
-          <Fill tone="cream" d={ellipse(150, 6, 26)} />
-          <Fill tone="teal" d={BELOW} />
-          <Fill tone="teal-deep" d="M-14 110C-28 84 -22 58 -12 44C-2 58 4 84 -8 110ZM182 110C170 88 172 66 182 52C192 66 196 88 188 110Z" />
-          <Stars at={[[-20, 14, 8], [176, 34, 6]]} tone="terracotta" />
-        </>
-      }
-    >
-      <Shadow cx={80} w={148} />
-      <Print tone="mark" d={rect(10, 12, 140, 98)} />
-      <Fill tone="cream" d={rect(14, 16, 42, 28) + rect(104, 48, 42, 28)} />
-      {pane(60, 16, 40, 28, "terracotta")}
-      {pane(104, 16, 42, 28, "teal")}
-      {pane(14, 48, 42, 58, "indigo")}
-      {pane(60, 48, 40, 28, "aqua")}
-      {pane(104, 80, 42, 26, "mustard")}
-      <Fill tone="cream-deep" d={rect(60, 80, 40, 26)} />
-      <Line kind="dash" d={rect(65, 84, 30, 18)} />
-      <Fill tone="terracotta" d={star(80, 93, 6)} />
-      <Fill tone="terracotta" d={ellipse(35, 30, 9)} />
-      <Fill tone="terracotta-deep" d={halfDisc(35, 30, 9)} />
-      <Fill tone="cream" d={star(80, 30, 10, 8, 0.5) + ellipse(125, 93, 7)} />
-      <Fill tone="cream" d={poly([125, 22], [135, 38], [115, 38])} />
-      <Fill tone="mustard" d={rect(22, 58, 26, 7, 3.5) + rect(22, 71, 26, 7, 3.5) + rect(22, 84, 26, 7, 3.5)} />
-      <Fill tone="indigo" d={rect(114, 55, 7, 14) + rect(124, 59, 7, 10) + rect(134, 52, 5, 17)} />
-      <Fill tone="teal-deep" d={ellipse(74, 62, 7) + ellipse(86, 62, 7)} />
+    <IllustrationFrame {...props} field="stone" backdrop="bars">
+      <Fill tone="slate" d={rect(14, 14, 132, 86, 3)} />
+      <Fill tone="slate-deep" d={rect(19, 19, 122, 76, 1.5)} />
+      <Fill tone="paper" d={rect(24, 24, 34, 31, 1) + rect(102, 24, 34, 31, 1) + rect(63, 60, 34, 31, 1)} />
+      <Fill tone="indigo" d={rect(63, 24, 34, 31, 1) + rect(24, 60, 34, 31, 1)} />
+      <Fill tone="slate" d={rect(31, 41, 5, 8) + rect(38.5, 35, 5, 14) + rect(46, 30, 5, 19)} />
+      <Fill tone="indigo-tint" d={ellipse(80, 39.5, 9)} />
+      <Fill tone="indigo-mid" d={halfDisc(80, 39.5, 9)} />
+      <Fill tone="indigo" d={rect(108, 31, 22, 3.4, 1)} />
+      <Fill tone="slate-soft" d={rect(108, 38, 22, 3, 1) + rect(108, 44, 14, 3, 1)} />
+      <Fill tone="indigo-tint" d={poly([41, 67], [50, 83], [32, 83])} />
+      <Fill tone="indigo-mid" d={band(80, 75.5, 5, 10, 0, 270)} />
+      <Fill tone="ochre" d={band(80, 75.5, 5, 10, 270, 360)} />
+      <OpenSlot x={102} y={60} w={34} h={31} tone="slate-soft" />
+      <Line tone="paper" w={2.4} d="M119 70V81M113.5 75.5H124.5" />
     </IllustrationFrame>
   );
 }
 
-/** A hanging mobile: independent providers held in balance. */
+/** Providers joined to one platform. */
 export function EcosystemIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame
-      {...props}
-      field="aqua"
-      patch={1}
-      backdrop={
-        <>
-          <Fill tone="cream" d="M-60 132C-30 96 10 122 50 112C100 100 130 124 220 92V1020H-60Z" />
-          <Line d="M80 4V-900" />
-          <Stars at={[[-18, 6, 8], [178, 14, 9], [176, 78, 6]]} tone="terracotta" />
-        </>
-      }
-    >
-      <Line bold d="M80 4V16M22 34C50 10 112 8 142 26" />
-      <Line bold d="M-2 66C10 50 34 48 48 60M22 34V52M112 58C124 44 146 44 160 54M142 26V46" />
-      <Line d="M80 14V52M-2 66V80M48 60V74M112 58V84M160 54V66" />
-      <Print tone="indigo" d="M54 66C54 50 106 46 108 64C110 88 84 98 68 90C58 86 54 76 54 66Z" />
-      <Fill tone="indigo-deep" d="M84 53C98 52 107.5 56 108 64C110 88 84 98 68 90C84 84 90 70 84 53Z" />
-      <Fill tone="cream" d={rect(66, 64, 26, 5, 2.5) + rect(66, 73, 26, 5, 2.5)} />
-      <Fill tone="mustard" d={ellipse(87, 66.5, 2) + ellipse(87, 75.5, 2)} />
-      <Fill tone="terracotta" d={ellipse(-2, 92, 13)} />
-      <Fill tone="terracotta-deep" d={halfDisc(-2, 92, 13)} />
-      <Fill tone="mustard" d={poly([48, 74], [60, 98], [36, 98])} />
-      <Fill tone="mustard-deep" d={poly([48, 74], [60, 98], [48, 98])} />
-      <Fill tone="teal" d="M112 84C126 86 130 100 120 110C108 112 98 100 112 84Z" />
-      <Fill tone="terracotta" d={ellipse(160, 76, 11)} />
-      <Fill tone="cream" d={ellipse(160, 76, 5)} />
-      <Fill tone="mark" d={ellipse(80, 15, 2.6) + ellipse(22, 34, 2.6) + ellipse(142, 26, 2.6)} />
-    </IllustrationFrame>
-  );
-}
-
-/** Four interlocking tiles, the last one about to drop into place. */
-export function ExtensionsIllustration(props: IllustrationProps) {
-  return (
-    <IllustrationFrame
-      {...props}
-      field="teal"
-      backdrop={
-        <>
-          <Fill tone="teal-deep" d="M-60 40C-20 0 20 44 60 20C110 -10 150 -60 240 -40V-900H-60Z" />
-          <Fill tone="aqua" d={ellipse(2, 122, 26)} />
-          <Stars at={[[-14, 20, 8], [172, 96, 9], [150, 128, 5]]} tone="mustard" />
-        </>
-      }
-    >
-      <Print tone="mustard" d="M22 24H68V36C80 28 90 44 78 50C74 52 70 50 68 48V64H54C62 76 44 84 38 74C36 70 38 66 40 64H22Z" />
-      <Print tone="indigo" d="M22 64H40C38 66 36 70 38 74C44 84 62 76 54 64H68V82C80 74 92 88 80 96C75 98 70 96 68 94V110H22Z" />
-      <Fill tone="indigo-deep" d="M68 94V110H40L68 74V82C80 74 92 88 80 96C75 98 70 96 68 94Z" />
-      <Print tone="cream" d="M68 64H86C82 54 98 48 104 56C107 60 104 64 102 64H114V110H68V94C70 96 75 98 80 96C92 88 80 74 68 82Z" />
-      <Fill tone="cream-deep" d={poly([114, 72], [114, 110], [78, 110])} />
-      <g transform="translate(18 -22) rotate(12 96 42)">
-        <Print tone="terracotta" d="M68 18H114V64H102C104 64 107 60 104 56C98 48 82 54 86 64H68V48C70 50 74 52 78 50C90 44 80 28 68 36Z" />
-        <Fill tone="terracotta-deep" d="M114 22V64H102C104 64 107 60 104 56C101 52 96 51 91.5 52Z" />
-        <Fill tone="cream" d={star(97, 36, 9)} />
-      </g>
-      <Line kind="dash" d="M126 58C124 66 120 70 116 74" />
-    </IllustrationFrame>
-  );
-}
-
-/** Keys hung on a walnut rack. */
-export function KeyVaultIllustration(props: IllustrationProps) {
-  const pegs = [
-    { x: 38, tone: "terracotta", length: 36 },
-    { x: 80, tone: "indigo", length: 52 },
-    { x: 122, tone: "teal", length: 32 },
-  ] as const;
-  return (
-    <IllustrationFrame
-      {...props}
-      field="blush"
-      backdrop={
-        <>
-          <Fill tone="terracotta" d="M-60 90C-10 60 30 104 80 88C130 72 160 96 240 70V1020H-60Z" />
-          <Fill tone="mustard" d={ellipse(160, 112, 24)} />
-          <Stars at={[[-20, 42, 7], [180, 40, 9], [4, 118, 6]]} />
-        </>
-      }
-    >
-      <Print tone="wood" d={rect(10, 6, 140, 20, 4)} />
-      <Fill tone="mustard" d={ellipse(20, 16, 2.4) + ellipse(140, 16, 2.4)} />
-      {pegs.map(({ x, tone, length }) => (
+    <IllustrationFrame {...props} field="mist" backdrop="target">
+      <Line tone="slate" w={2.4} d={PARTNERS.map((at) => run([80, 57], at)).join("")} />
+      {PARTNERS.map(([x, y], i) => (
         <React.Fragment key={x}>
-          <Key cx={x} cy={42} radius={16} tone={tone} length={length} />
-          <Line bold d={`M${x} 16V38`} kind="mark" />
-          <Fill tone="cream" d={ellipse(x, 16, 4.4)} />
+          <Fill tone={i % 2 ? "slate" : "indigo-mid"} d={ellipse(x, y, 13)} />
+          <Fill tone={i % 2 ? "slate-deep" : "indigo"} d={halfDisc(x, y, 13)} />
+          <Fill tone="paper" d={ellipse(x, y, 5)} />
         </React.Fragment>
       ))}
+      <Fill tone="paper" d={ellipse(80, 57, 23)} />
+      <Fill tone="indigo" d={ellipse(80, 57, 19)} />
+      <Fill tone="indigo-deep" d={halfDisc(80, 57, 19)} />
+      <Fill tone="ochre" d={ellipse(80, 57, 5)} />
     </IllustrationFrame>
   );
 }
 
-/** A disk pack with a bolt across it: a copy kept close, answered fast. */
-export function CacheIllustration(props: IllustrationProps) {
-  const bolt = poly([106, 8], [66, 66], [90, 66], [76, 106], [128, 48], [100, 48], [124, 8]);
+/** A module on its way into the free place. */
+export function ExtensionsIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame
-      {...props}
-      field="terracotta"
-      backdrop={
-        <>
-          <Fill tone="terracotta-deep" d={BELOW} />
-          <Fill tone="blush" d={ellipse(76, 48, 62)} />
-          <Stars at={[[-12, 10, 8], [170, 18, 10], [166, 88, 6]]} />
-        </>
-      }
-    >
-      <Shadow cx={68} w={116} />
-      <Drums cx={68} foot={FLOOR - 1} w={98} h={18} gap={8} tones={["indigo", "teal", "indigo"]} />
-      <Line d="M134 66H156M130 80H148M138 52H162" bold />
-      <Print tone="mustard" d={bolt} />
-      <Fill tone="mustard-deep" d={poly([124, 8], [100, 48], [128, 48], [76, 106], [100, 56], [90, 56])} />
+    <IllustrationFrame {...props} field="mist" backdrop="dots">
+      <Fill tone="slate-deep" d={rect(24, 94, 112, 6, 1)} />
+      {([[30, 62, "indigo"], [66, 62, "slate"], [30, 28, "slate"]] as const).map(([x, y, body]) => (
+        <React.Fragment key={`${x}:${y}`}>
+          <Fill tone={body} d={rect(x, y, 32, 32, 2)} />
+          <Fill tone={SHADE[body]} d={rect(x + 16, y, 16, 32, 2)} />
+          <Fill tone="paper" d={rect(x + 7, y + 12, 18, 8, 1)} />
+        </React.Fragment>
+      ))}
+      <Fill tone="indigo-tint" d={rect(102, 62, 32, 32, 2)} />
+      <Fill tone="paper" d={rect(109, 74, 18, 8, 1)} />
+      <OpenSlot x={66} y={28} w={32} h={32} />
+      <Fill tone="indigo-mid" d={rect(110, 12, 32, 32, 2)} />
+      <Fill tone="paper" d={rect(117, 24, 18, 8, 1)} />
+      <Line tone="ochre" w={2.6} d="M106 28H88V42M83.5 38L88 43L92.5 38" />
     </IllustrationFrame>
   );
 }
 
-/** A desktop on its screen, with the pointer someone else may move. */
+export function KeyVaultIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="stone" backdrop="arc">
+      <g transform="translate(8 10) scale(0.9)">
+        <Fill tone="slate-deep" d={rect(32, 94, 14, 6) + rect(114, 94, 14, 6)} />
+        <Fill tone="slate" d={rect(22, 14, 116, 82, 3)} />
+        <Fill tone="slate-deep" d={rect(29, 21, 102, 68, 2)} />
+        <Fill tone="slate" d={rect(37, 34, 6, 11, 1) + rect(37, 66, 6, 11, 1) + rect(112, 38, 13, 35, 1.5)} />
+        <Fill tone="indigo" d={ellipse(76, 55, 30)} />
+        <Fill tone="indigo-deep" d={halfDisc(76, 55, 30)} />
+        <Fill tone="paper" d={ellipse(76, 55, 22) + rect(115, 42, 7, 9, 0.8)} />
+        <Line tone="indigo" w={3.6} d={[0, 60, 120].map((turn) => run(polar(76, 55, 15.5, turn), polar(76, 55, 15.5, turn + 180))).join("")} />
+        <Fill tone="indigo" d={ellipse(76, 55, 6.4)} />
+        <Fill tone="ochre" d={ellipse(76, 55, 2.6) + ellipse(118.5, 59, 1.8)} />
+      </g>
+    </IllustrationFrame>
+  );
+}
+
+/** Data lifted to the fastest layer. */
+export function CacheIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="mist" backdrop="half">
+      <Disk cx={66} y={76} rx={41} h={15} body="slate" />
+      <Disk cx={66} y={54} rx={41} h={15} body="indigo" />
+      <Disk cx={66} y={32} rx={41} h={15} body="indigo-mid" lit />
+      <Line tone="ochre" w={3.6} d="M125 88V32M113 44L125 31L137 44" />
+    </IllustrationFrame>
+  );
+}
+
 export function DesktopIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="blush">
-      <Shadow cx={80} w={90} />
-      <Monitor tone="teal">
-        <Fill tone="blush" d={rect(40, 32, 38, 26, 2)} />
-        <Fill tone="terracotta" d={rect(40, 32, 38, 7, 2)} />
-        <Fill tone="indigo" d={poly([84, 38], [84, 74], [93, 66], [99, 78], [106, 74.5], [100, 63], [112, 62])} />
-      </Monitor>
+    <IllustrationFrame {...props} field="mist" backdrop="bars">
+      <Screen>
+        <Fill tone="indigo-tint" d={rect(28, 30, 62, 42, 1.5)} />
+        <Fill tone="indigo" d={rect(28, 30, 62, 9, 1.5)} />
+        <Fill tone="paper" d={rect(35, 46, 34, 4, 1) + rect(35, 55, 24, 4, 1)} />
+        <Fill tone="slate" d="M88 44L122 58L107 63.5L101 79Z" />
+        <Fill tone="slate-deep" d="M88 44L107 63.5L101 79Z" />
+        <Fill tone="ochre" d={ellipse(134, 82, 2.4)} />
+      </Screen>
     </IllustrationFrame>
   );
 }
-

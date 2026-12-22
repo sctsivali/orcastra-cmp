@@ -23,7 +23,7 @@ const SCENE = '[data-slot="card-illustration"]';
 const FALLBACK = '[data-slot="illustration-fallback"]';
 const HINT = "orcastra-personalization";
 // The brand ink, read from illustrations.css: #4B36A3 on light, #8B78E6 on dark.
-const INDIGO = { light: [75, 54, 163], dark: [139, 120, 230] };
+const INDIGO = { light: [69, 52, 152], dark: [125, 107, 214] };
 
 const themeOf = (testInfo) => (testInfo.project.name.includes("dark") ? "dark" : "light");
 const isMobile = (testInfo) => testInfo.project.name.startsWith("mobile");
@@ -179,9 +179,8 @@ async function expectRows(page, kind) {
       const from = svg.querySelectorAll("*");
       clone.querySelectorAll("*").forEach((el, i) => {
         const cs = getComputedStyle(from[i]);
-        el.setAttribute("style", `display:${cs.display};fill:${cs.fill};stroke:${cs.stroke};stroke-width:${cs.strokeWidth};stroke-dasharray:${cs.strokeDasharray};vector-effect:non-scaling-stroke`);
+        el.setAttribute("style", `display:${cs.display};fill:${cs.fill};stroke:${cs.stroke};stroke-width:${cs.strokeWidth};stroke-dasharray:${cs.strokeDasharray}`);
       });
-      clone.querySelectorAll(".illo-shadow").forEach((el) => el.remove());
       const r = svg.getBoundingClientRect();
       const [w, h] = [Math.round(r.width), Math.round(r.height)];
       clone.removeAttribute("class");
@@ -212,7 +211,7 @@ async function expectRows(page, kind) {
       const s = svg.getBoundingClientRect();
       let ground = -Infinity;
       for (const shape of svg.querySelectorAll("polygon, polyline, path, ellipse, circle")) {
-        if (shape.closest(".illo-shadow, .illo-backdrop") || getComputedStyle(shape).display === "none") continue;
+        if (shape.closest(".illo-backdrop") || getComputedStyle(shape).display === "none") continue;
         ground = Math.max(ground, shape.getBoundingClientRect().bottom);
       }
       out.push({ top: Math.round(c.top), slotTop: s.top - c.top, gutter: c.right - s.right, ground: ground - c.top, poster: svg.dataset.size === "poster", weight: await paint(svg) });
@@ -270,8 +269,8 @@ async function expectKpiTiles(page) {
 }
 
 /**
- * Launcher cards (Home features, Settings, footers): a poster panel 38% of the card wide, from 104px
- * to 280px, and the classic icon in its place below 300px. Data cards (Technologies): the small
+ * Launcher cards (Home features, Settings, footers): a poster panel 34% of the card wide, from 104px
+ * to 240px, and the classic icon in its place below 300px. Data cards (Technologies): the small
  * scene beside the title down to 260px, then the icon tile.
  */
 async function expectSideScenes(page, kind) {
@@ -292,7 +291,7 @@ async function expectSideScenes(page, kind) {
     expect(card.shown, `a ${card.width}px card`).toBe(card.width >= (launcher ? 300 : 260));
     if (card.icon !== null) expect(card.icon, `a ${card.width}px card shows its icon in the scene's place`).toBe(!card.shown);
     if (card.shown && launcher) {
-      const share = Math.min(280, Math.max(104, (card.width - 2) * 0.38));
+      const share = Math.min(240, Math.max(104, (card.width - 2) * 0.34));
       expect(Math.abs(card.sceneWidth - share), `a ${card.width}px card gives its poster ${Math.round(share)}px`).toBeLessThanOrEqual(1);
     }
     if (card.shown && !launcher) expect(card.sceneWidth).toBe(88);
@@ -408,7 +407,7 @@ test("a rebranded accent turns the indigo and leaves the other inks as mixed", a
   await answerProjects(page);
   await installBranding(page, "partner", SHOWN);
   await openHome(page);
-  const drawn = { mustard: await ink(page, "mustard"), teal: await ink(page, "teal"), terracotta: await ink(page, "terracotta") };
+  const drawn = { slate: await ink(page, "slate"), "slate-deep": await ink(page, "slate-deep"), ochre: await ink(page, "ochre") };
 
   await installBranding(page, "partner", { organization: { ...SHOWN.organization, colors: { accentColor: "#c62828" } } });
   await openHome(page);

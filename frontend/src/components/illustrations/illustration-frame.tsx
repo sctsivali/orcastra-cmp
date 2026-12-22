@@ -1,17 +1,18 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { rect } from "./flat/geometry";
+import { ellipse } from "./flat/geometry";
+import { Backdrop, Fill, type BackdropKind, type Ground } from "./flat/shapes";
 
 /**
  * How much of the scene a surface has room for.
  *   sm      the object alone, in the corner of a data tile or beside a title
- *   md, lg  a medallion: the object on an organic patch, above an empty state or a gate message
+ *   md, lg  a medallion: the object on a round ground, above an empty state or a gate message
  *   poster  the whole print, filling an IllustrationPanel to its edges
  */
 export type IllustrationSize = "sm" | "md" | "lg" | "poster";
 
-/** The colour a scene is printed on. Neighbouring posters use different ones. */
-export type IllustrationField = "mustard" | "terracotta" | "teal" | "aqua" | "blush" | "indigo";
+/** The neutral a scene is printed on. Neighbouring posters alternate them. */
+export type IllustrationField = Ground;
 
 // Fixed boxes at 4:3, so a card reserves the same room before and after hydration. A card kind may
 // step a size down by its own width (illustrations.css), also before first paint.
@@ -22,20 +23,14 @@ const SIZE: Record<IllustrationSize, string> = {
   poster: "absolute inset-0 h-full w-full",
 };
 
-// The canvas is 160 by 120. A medallion and a poster stand back from it to leave air around the
-// object; what a poster draws beyond its view box still shows, out to the panel's edge.
+// Objects are drawn 160 wide and stand on y = 100. A medallion and a poster stand back to leave air
+// around them; what a poster draws beyond its view box still shows, out to the panel's edge.
 const VIEW: Record<IllustrationSize, string> = {
-  sm: "0 0 160 120",
-  md: "-28 -20 216 162",
-  lg: "-28 -20 216 162",
-  poster: "-14 -14 188 141",
+  sm: "0 -6 160 120",
+  md: "-24 -20 208 156",
+  lg: "-24 -20 208 156",
+  poster: "-12 -13 184 142",
 };
-
-// Cut-paper patches for the medallion, one per lean, so a page of empty states is not one stamp.
-const PATCH = [
-  "M14 84C-14 52 10 2 58 -6C96 -13 118 8 148 14C184 22 190 74 164 102C142 126 108 116 78 122C48 127 32 106 14 84Z",
-  "M-6 40C2 4 44 -14 84 -8C112 -4 132 -16 154 4C186 34 178 92 142 112C108 130 84 112 52 120C14 128 -16 88 -6 40Z",
-] as const;
 
 export interface IllustrationProps {
   size?: IllustrationSize;
@@ -51,15 +46,13 @@ export interface IllustrationProps {
 export function IllustrationFrame({
   size = "md",
   field,
-  patch = 0,
   backdrop,
   className,
   children,
 }: IllustrationProps & {
   field: IllustrationField;
-  patch?: 0 | 1;
-  /** Drawn behind the object on a poster only, as far past the canvas as it likes. */
-  backdrop?: React.ReactNode;
+  /** The form behind the object, on a poster only. */
+  backdrop: BackdropKind;
   children: React.ReactNode;
 }) {
   return (
@@ -73,11 +66,14 @@ export function IllustrationFrame({
     >
       {size === "poster" && (
         <g className="illo-backdrop">
-          <path className={`illo-fill illo-field-${field}`} d={rect(-1500, -900, 3160, 1920)} />
-          {backdrop}
+          <Backdrop kind={backdrop} ground={field} />
         </g>
       )}
-      {(size === "md" || size === "lg") && <path className={`illo-backdrop illo-fill illo-field-${field}`} d={PATCH[patch]} />}
+      {(size === "md" || size === "lg") && (
+        <g className="illo-backdrop">
+          <Fill tone={field} d={ellipse(80, 58, 74)} />
+        </g>
+      )}
       <g className="illo-scene">{children}</g>
     </svg>
   );

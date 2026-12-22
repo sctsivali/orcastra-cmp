@@ -1,137 +1,84 @@
-/* Card illustrations: flat, mid-century modern prints.
+/* Card illustrations: flat scenes in the manner of 1960s corporate design.
 
-   A short set of inks (indigo, mustard, terracotta, teal, walnut and their tints, on cream paper)
-   with a dark key line. Indigo is the brand's and turns by --personalization-accent-hue-shift
-   (0deg for the shipped accent), so a deployment branded red gets red where Orcastra has indigo. The other inks stay as
-   mixed: turning all of them together would keep neither the brand nor the harmony. The orca loader
-   is the brand mark and never turns.
+   Strict geometry on a neutral ground. Indigo and slate draw the objects, light units sit in them,
+   and ochre marks one point in a scene, such as a status light. Indigo is the brand's and turns by
+   --personalization-accent-hue-shift (0deg for the shipped accent), so a deployment branded red gets
+   red where Orcastra has indigo. The other inks stay as mixed. The orca loader is the brand mark and
+   never turns.
 
-   Components emit class names, never colours. Each tone sets --illo-f and .illo-fill paints it.
-   Values are HSL triplets, with the source hex beside each. */
+   Components emit class names, never colours. Each tone sets --illo-f; .illo-fill and .illo-line
+   paint it. Values are HSL triplets, with the source hex beside each. */
 
 :root {
-  --illo-indigo: calc(251.6deg + var(--personalization-accent-hue-shift, 0deg)) 50.2% 42.5%; /* #4B36A3 */
-  --illo-indigo-deep: calc(255.0deg + var(--personalization-accent-hue-shift, 0deg)) 59.2% 27.8%; /* #321D71 */
-  --illo-indigo-soft: calc(251.7deg + var(--personalization-accent-hue-shift, 0deg)) 54.1% 66.7%; /* #8E7CD8 */
-  --illo-mustard: 40.0deg 76.3% 53.7%; /* #E3A72F */
-  --illo-mustard-deep: 37.9deg 75.0% 43.9%; /* #C4861C */
-  --illo-terracotta: 14.5deg 63.4% 53.9%; /* #D4633F */
-  --illo-terracotta-deep: 13.9deg 62.0% 42.4%; /* #AF4829 */
-  --illo-teal: 176.2deg 50.5% 37.3%; /* #2F8F89 */
-  --illo-teal-deep: 178.4deg 55.1% 27.1%; /* #1F6B69 */
-  --illo-aqua: 166.4deg 32.8% 73.7%; /* #A6D2C8 */
-  --illo-blush: 24.3deg 74.0% 80.4%; /* #F2C6A8 */
-  --illo-cream: 40.5deg 72.5% 90.0%; /* #F8ECD3 */
-  --illo-cream-deep: 39.3deg 53.7% 78.8%; /* #E6D2AC */
-  --illo-wood: 23.5deg 47.9% 32.4%; /* #7A4A2B */
-  --illo-mark: 257.4deg 38.0% 19.6%; /* #2A1F45 */
-  --illo-ink: 257.4deg 38.0% 19.6%; /* #2A1F45 */
-  --illo-shadow: 257.4deg 38.0% 19.6%; /* #2A1F45 */
-  --illo-field-mustard: 40.8deg 80.6% 63.5%; /* #EDBD57 */
-  --illo-field-terracotta: 17.4deg 66.1% 64.1%; /* #E08A67 */
-  --illo-field-teal: 173.6deg 30.6% 52.0%; /* #5FAAA2 */
-  --illo-field-aqua: 163.1deg 33.3% 81.2%; /* #BFDFD6 */
-  --illo-field-blush: 24.8deg 74.4% 84.7%; /* #F5D3BB */
-  --illo-field-indigo: calc(253.4deg + var(--personalization-accent-hue-shift, 0deg)) 58.0% 80.4%; /* #BDB0EA */
+  --illo-indigo: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 49% 40%; /* #453498 */
+  --illo-indigo-deep: calc(251deg + var(--personalization-accent-hue-shift, 0deg)) 54% 28%; /* #2F216E */
+  --illo-indigo-mid: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 44% 63%; /* #8577CA */
+  --illo-indigo-tint: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 45% 85%; /* #CDC8EA */
+  --illo-slate: 223.6deg 13.6% 47.6%; /* #69728A */
+  --illo-slate-deep: 224.0deg 16.9% 34.9%; /* #4A5268 */
+  --illo-slate-soft: 223.6deg 14.9% 71.0%; /* #AAB0C0 */
+  --illo-paper: 0.0deg 0.0% 100.0%; /* #FFFFFF */
+  --illo-ochre: 38.5deg 62.4% 50.0%; /* #CF9630 */
+  --illo-mist: 240.0deg 17.2% 94.3%; /* #EEEEF3 */
+  --illo-mist-soft: 240.0deg 20.8% 90.6%; /* #E2E2EC */
+  --illo-mist-firm: 235.7deg 18.9% 85.5%; /* #D3D4E1 */
+  --illo-stone: 40.0deg 24.3% 92.7%; /* #F1EEE8 */
+  --illo-stone-soft: 37.5deg 25.8% 87.8%; /* #E8E2D8 */
+  --illo-stone-firm: 39.0deg 21.3% 81.6%; /* #DAD3C6 */
 }
 
-/* Dark: the same print at night. Fields sink, objects keep their inks a step brighter, and the key
-   line turns to cream. `mark` stays dark, because the cream paper it is drawn on stays light. */
+/* Dark: the grounds sink and the objects keep their inks a step brighter. The warm ground turns to a
+   blue slate, because a dark warm neutral reads as mud beside the console's own dark. */
 .dark {
-  --illo-indigo: calc(250.4deg + var(--personalization-accent-hue-shift, 0deg)) 68.7% 68.6%; /* #8B78E6 */
-  --illo-indigo-deep: calc(250.9deg + var(--personalization-accent-hue-shift, 0deg)) 45.8% 52.9%; /* #6450BE */
-  --illo-indigo-soft: calc(251.5deg + var(--personalization-accent-hue-shift, 0deg)) 100.0% 82.5%; /* #B7A6FF */
-  --illo-mustard: 39.8deg 70.6% 54.7%; /* #DDA63A */
-  --illo-mustard-deep: 38.0deg 68.4% 42.2%; /* #B57F22 */
-  --illo-terracotta: 14.8deg 61.6% 56.1%; /* #D46C4A */
-  --illo-terracotta-deep: 14.0deg 55.0% 42.7%; /* #A94D31 */
-  --illo-teal: 175.6deg 43.2% 43.5%; /* #3F9F98 */
-  --illo-teal-deep: 178.4deg 47.5% 31.4%; /* #2A7674 */
-  --illo-aqua: 167.1deg 29.5% 66.1%; /* #8FC2B7 */
-  --illo-blush: 23.3deg 58.8% 73.3%; /* #E3B293 */
-  --illo-cream: 40.4deg 60.5% 85.1%; /* #F0E1C2 */
-  --illo-cream-deep: 39.0deg 41.7% 70.4%; /* #D3BD94 */
-  --illo-wood: 28.1deg 46.7% 55.1%; /* #C28F57 */
-  --illo-mark: 257.4deg 38.0% 19.6%; /* #2A1F45 */
-  --illo-ink: 40.4deg 60.5% 85.1%; /* #F0E1C2 */
-  --illo-shadow: 258.0deg 35.7% 5.5%; /* #0C0913 */
-  --illo-field-mustard: 37.5deg 59.7% 26.3%; /* #6B4D1B */
-  --illo-field-terracotta: 11.4deg 46.8% 31.0%; /* #74382A */
-  --illo-field-teal: 181.2deg 46.8% 21.4%; /* #1D4F50 */
-  --illo-field-aqua: 177.1deg 30.9% 26.7%; /* #2F5957 */
-  --illo-field-blush: 0.0deg 22.7% 29.4%; /* #5C3A3A */
-  --illo-field-indigo: calc(252.0deg + var(--personalization-accent-hue-shift, 0deg)) 41.7% 28.2%; /* #362A66 */
+  --illo-indigo: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 57% 63%; /* #7D6BD6 */
+  --illo-indigo-deep: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 44% 47%; /* #5543AD */
+  --illo-indigo-mid: calc(249deg + var(--personalization-accent-hue-shift, 0deg)) 66% 75%; /* #A295E9 */
+  --illo-indigo-tint: calc(250deg + var(--personalization-accent-hue-shift, 0deg)) 68% 86%; /* #CBC3F4 */
+  --illo-slate: 223.6deg 14.0% 53.9%; /* #79829A */
+  --illo-slate-deep: 224.5deg 15.7% 38.6%; /* #535B72 */
+  --illo-slate-soft: 223.8deg 14.1% 63.9%; /* #969DB0 */
+  --illo-paper: 252.0deg 29.4% 93.3%; /* #EBE9F3 */
+  --illo-ochre: 39.6deg 67.6% 56.5%; /* #DBA845 */
+  --illo-mist: 254.1deg 20.0% 16.7%; /* #262233 */
+  --illo-mist-soft: 253.6deg 20.8% 20.8%; /* #2F2A40 */
+  --illo-mist-firm: 253.8deg 20.0% 25.5%; /* #3A344E */
+  --illo-stone: 225.0deg 18.6% 16.9%; /* #232733 */
+  --illo-stone-soft: 225.0deg 18.5% 21.2%; /* #2C3140 */
+  --illo-stone-firm: 225.0deg 17.4% 27.1%; /* #393F51 */
 }
 
-[data-slot="card-illustration"] {
-  --illo-sw: 1.1px;
-}
-[data-slot="card-illustration"][data-size="sm"] {
-  --illo-sw: 1px;
-}
-[data-slot="card-illustration"][data-size="lg"],
-[data-slot="card-illustration"][data-size="poster"] {
-  --illo-sw: 1.3px;
-}
-/* At 88px the key lines and drawer slots would be noise; the shapes carry the subject. */
+/* At 88px these marks would be noise; the shapes carry the subject. */
 [data-slot="card-illustration"][data-size="sm"] .illo-fine {
   display: none;
-}
-/* Lines keep their pixel width at every scene size. */
-[data-slot="card-illustration"] * {
-  vector-effect: non-scaling-stroke;
 }
 
 .illo-indigo { --illo-f: hsl(var(--illo-indigo)); }
 .illo-indigo-deep { --illo-f: hsl(var(--illo-indigo-deep)); }
-.illo-indigo-soft { --illo-f: hsl(var(--illo-indigo-soft)); }
-.illo-mustard { --illo-f: hsl(var(--illo-mustard)); }
-.illo-mustard-deep { --illo-f: hsl(var(--illo-mustard-deep)); }
-.illo-terracotta { --illo-f: hsl(var(--illo-terracotta)); }
-.illo-terracotta-deep { --illo-f: hsl(var(--illo-terracotta-deep)); }
-.illo-teal { --illo-f: hsl(var(--illo-teal)); }
-.illo-teal-deep { --illo-f: hsl(var(--illo-teal-deep)); }
-.illo-aqua { --illo-f: hsl(var(--illo-aqua)); }
-.illo-blush { --illo-f: hsl(var(--illo-blush)); }
-.illo-cream { --illo-f: hsl(var(--illo-cream)); }
-.illo-cream-deep { --illo-f: hsl(var(--illo-cream-deep)); }
-.illo-wood { --illo-f: hsl(var(--illo-wood)); }
-.illo-mark { --illo-f: hsl(var(--illo-mark)); }
-.illo-field-mustard { --illo-f: hsl(var(--illo-field-mustard)); }
-.illo-field-terracotta { --illo-f: hsl(var(--illo-field-terracotta)); }
-.illo-field-teal { --illo-f: hsl(var(--illo-field-teal)); }
-.illo-field-aqua { --illo-f: hsl(var(--illo-field-aqua)); }
-.illo-field-blush { --illo-f: hsl(var(--illo-field-blush)); }
-.illo-field-indigo { --illo-f: hsl(var(--illo-field-indigo)); }
+.illo-indigo-mid { --illo-f: hsl(var(--illo-indigo-mid)); }
+.illo-indigo-tint { --illo-f: hsl(var(--illo-indigo-tint)); }
+.illo-slate { --illo-f: hsl(var(--illo-slate)); }
+.illo-slate-deep { --illo-f: hsl(var(--illo-slate-deep)); }
+.illo-slate-soft { --illo-f: hsl(var(--illo-slate-soft)); }
+.illo-paper { --illo-f: hsl(var(--illo-paper)); }
+.illo-ochre { --illo-f: hsl(var(--illo-ochre)); }
+.illo-mist { --illo-f: hsl(var(--illo-mist)); }
+.illo-mist-soft { --illo-f: hsl(var(--illo-mist-soft)); }
+.illo-mist-firm { --illo-f: hsl(var(--illo-mist-firm)); }
+.illo-stone { --illo-f: hsl(var(--illo-stone)); }
+.illo-stone-soft { --illo-f: hsl(var(--illo-stone-soft)); }
+.illo-stone-firm { --illo-f: hsl(var(--illo-stone-firm)); }
 
 .illo-fill {
   fill: var(--illo-f);
 }
-.illo-shadow {
-  fill: hsl(var(--illo-shadow));
-  fill-opacity: 0.16;
-}
-.dark .illo-shadow {
-  fill-opacity: 0.55;
-}
 .illo-line {
   fill: none;
-  stroke: hsl(var(--illo-ink));
-  stroke-width: var(--illo-sw);
+  stroke: var(--illo-f);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.illo-line-mark {
-  stroke: hsl(var(--illo-mark));
-}
-.illo-line-cream {
-  stroke: hsl(var(--illo-cream));
-}
-.illo-line-dash {
-  stroke-dasharray: 3 4;
-}
-.illo-bold {
-  stroke-width: calc(var(--illo-sw) * 2.4);
+.illo-open {
+  stroke-dasharray: 4 3;
 }
 
 /* The account's or the organization's choice, set on <html> before first paint (app/layout.tsx).
@@ -165,7 +112,7 @@ html[data-illustrations="hide"] [data-slot="illustration-fallback"] {
 /* Each card kind that holds a scene is a size container, so the scene steps down or aside by the
    card's own width in any grid, resolved before first paint. Where a tile has a fallback icon, it
    returns wherever the scene steps aside.
-   illo-launch: a poster panel at the card's right edge, 38% of the card between 104px and 280px.
+   illo-launch: a poster panel at the card's right edge, 34% of the card between 104px and 240px.
    Below 300px the text needs the card and the icon returns.
    illo-kpi: scene top right. Below 300px it shrinks to 72px so the figures keep about 85px; below
    220px the number keeps the tile.
@@ -179,7 +126,7 @@ html[data-illustrations="hide"] [data-slot="illustration-fallback"] {
   container-type: inline-size;
 }
 .illo-launch [data-slot="illustration-panel"] {
-  width: clamp(104px, 38cqi, 280px);
+  width: clamp(104px, 34cqi, 240px);
   min-height: 168px;
 }
 .illo-stat [data-slot="card-illustration"] {
@@ -223,12 +170,4 @@ html[data-illustrations="hide"] [data-slot="illustration-fallback"] {
   .illo-card [data-slot="illustration-fallback"] {
     display: contents;
   }
-}
-
-/* A second pass at half strength, for sun rays that should stay behind the object. */
-.illo-tint {
-  opacity: 0.45;
-}
-.dark .illo-tint {
-  opacity: 0.16;
 }

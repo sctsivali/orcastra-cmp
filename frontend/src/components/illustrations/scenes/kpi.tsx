@@ -1,188 +1,193 @@
 import * as React from "react";
-import { ellipse, FLOOR, halfDisc, poly, polar, rect } from "../flat/geometry";
-import { Cabinet, Certificate, Key, Legs, Monitor, RecordPlayer, StatusToken, type TokenGlyph } from "../flat/parts";
-import { Fill, Line, Print, Shadow } from "../flat/shapes";
+import { ellipse, halfDisc, poly, polar, rect, run, times } from "../flat/geometry";
+import { arrow, Certificate, Key, Pane, Rack, Screen, Seal, type SealGlyph } from "../flat/parts";
+import { Fill, Line } from "../flat/shapes";
 import { IllustrationFrame, type IllustrationProps } from "../illustration-frame";
 
-// Data tiles show these at 88px, so each is one or two large forms and its fine lines drop out. A
+// Data tiles show these at 88px, so each is one or two large forms and its fine marks drop out. A
 // scene names the tile's subject; the number beside it is the only thing that changes.
 
 export function ClustersIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="aqua">
-      <Shadow cx={80} w={120} />
-      <Cabinet x={24} w={56} units={4} unit={20} tone="indigo" />
-      <Cabinet x={86} w={50} units={2} unit={20} tone="terracotta" />
+    <IllustrationFrame {...props} field="mist" backdrop="half">
+      <Rack x={26} w={48} h={86} lit={2} />
+      <Rack x={82} w={48} h={59} body="slate" />
     </IllustrationFrame>
   );
 }
 
-/** A console set, screen lit, with a container standing on it: machines and containers together. */
 export function InstancesIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="mustard">
-      <Shadow cx={80} w={124} />
-      <Legs x={22} w={116} y={FLOOR - 12} h={12} />
-      <Print tone="teal" d={rect(20, 38, 120, 60, 6)} />
-      <Fill tone="teal-deep" d={rect(110, 38, 30, 60, 6)} />
-      <Fill tone="cream" d="M30 50C50 46 82 46 102 50C105 60 105 76 102 86C82 90 50 90 30 86C27 76 27 60 30 50Z" />
-      <Line kind="mark" bold d="M42 60L52 68L42 76M58 77H74" />
-      <Fill tone="mustard" d={ellipse(125, 56, 6) + ellipse(125, 74, 6)} />
-      <Print tone="indigo" d={rect(34, 10, 30, 28, 2)} />
-      <Fill tone="indigo-deep" d={rect(49, 10, 15, 28, 2)} />
-      <Print tone="terracotta" d={rect(68, 18, 22, 20, 2)} />
-      <Fill tone="terracotta-deep" d={poly([79, 18], [90, 18], [90, 38], [79, 38])} />
+    <IllustrationFrame {...props} field="stone" backdrop="quarter">
+      <Pane x={18} y={18} w={124} h={82}>
+        <Line tone="indigo" w={5.5} d="M37 47L52 60L37 73" />
+        <Line tone="slate" w={5.5} d="M63 75H88" />
+      </Pane>
     </IllustrationFrame>
   );
 }
 
-/** The needle is down: something is playing. */
 export function RunningIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="blush">
-      <Shadow cx={80} w={130} />
-      <RecordPlayer playing />
+    <IllustrationFrame {...props} field="mist" backdrop="half">
+      <Rack x={18} w={62} h={74} body="slate" />
+      <Fill tone="indigo" d={ellipse(106, 62, 38)} />
+      <Fill tone="indigo-deep" d={halfDisc(106, 62, 38)} />
+      <Fill tone="paper" d={poly([94, 43], [128, 62], [94, 81])} />
     </IllustrationFrame>
   );
 }
 
-/** The same turntable at rest, its arm parked. */
 export function StoppedIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="aqua">
-      <Shadow cx={80} w={130} />
-      <RecordPlayer playing={false} />
+    <IllustrationFrame {...props} field="stone" backdrop="half">
+      <Rack x={18} w={62} h={74} body="indigo" />
+      <Fill tone="slate" d={ellipse(106, 62, 38)} />
+      <Fill tone="slate-deep" d={halfDisc(106, 62, 38)} />
+      <Fill tone="paper" d={rect(92, 48, 28, 28, 1.5)} />
     </IllustrationFrame>
   );
 }
 
-/** A roadside warning sign. */
 export function WarningsIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="blush">
-      <Shadow cx={80} w={84} />
-      <Fill tone="wood" d={poly([48, 82], [56, 82], [44, FLOOR], [40, FLOOR]) + poly([104, 82], [112, 82], [120, FLOOR], [116, FLOOR])} />
-      <Print tone="indigo" d="M74 9C77 4 83 4 86 9L134 84C137 90 134 95 128 95H32C26 95 23 90 26 84Z" />
-      <Fill tone="mustard" d="M80 19L122 86H38Z" />
-      <Fill tone="mustard-deep" d="M80 19L122 86H80Z" />
-      <Fill tone="mark" d={poly([75, 40], [85, 40], [82.5, 66], [77.5, 66]) + ellipse(80, 75, 4.6)} />
+    <IllustrationFrame {...props} field="mist" backdrop="quarter">
+      <Fill tone="indigo" d="M75 14A6 6 0 0 1 85 14L137 91A6 6 0 0 1 132 100H28A6 6 0 0 1 23 91Z" />
+      <Fill tone="indigo-deep" d="M80 11.4A6 6 0 0 1 85 14L137 91A6 6 0 0 1 132 100H80Z" />
+      <Fill tone="paper" d={poly([80, 28], [121, 90], [39, 90])} />
+      <Fill tone="ochre" d={poly([75, 46], [85, 46], [83, 70], [77, 70]) + ellipse(80, 79, 4.6)} />
     </IllustrationFrame>
   );
 }
 
-// Key and certificate tiles: the thing itself, and for a status tile a seal in front of it.
-
-function KeyStatus({ glyph }: { glyph: TokenGlyph }) {
+function KeyState({ glyph }: { glyph: SealGlyph }) {
   return (
     <>
-      <Key cx={46} cy={31} length={52} radius={28} shaft={14} />
-      <StatusToken cx={110} cy={74} glyph={glyph} radius={35} />
+      <Key cx={48} cy={40} radius={28} />
+      <Seal cx={109} cy={67} radius={33} glyph={glyph} />
     </>
   );
 }
 
 export function KeysActiveIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="blush"><KeyStatus glyph="check" /></IllustrationFrame>;
-}
-
-export function KeysExpiredIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="aqua"><KeyStatus glyph="clock" /></IllustrationFrame>;
-}
-
-export function KeysRevokedIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="mustard"><KeyStatus glyph="cross" /></IllustrationFrame>;
-}
-
-/** Certificates held for the fleet: one framed behind another. */
-export function CertificatesIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="mustard">
-      <Certificate x={18} y={10} w={86} h={62} tone="teal" />
-      <Certificate x={50} y={36} w={92} h={66} />
+    <IllustrationFrame {...props} field="stone" backdrop="quarter">
+      <KeyState glyph="check" />
     </IllustrationFrame>
   );
 }
 
-function CertificateStatus({ glyph }: { glyph: TokenGlyph }) {
+export function KeysExpiredIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="stone" backdrop="quarter">
+      <KeyState glyph="clock" />
+    </IllustrationFrame>
+  );
+}
+
+export function KeysRevokedIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="stone" backdrop="quarter">
+      <KeyState glyph="cross" />
+    </IllustrationFrame>
+  );
+}
+
+export function CertificatesIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="mist" backdrop="bars">
+      <Certificate x={44} y={16} w={100} h={68} body="slate" />
+      <Certificate x={16} y={32} w={100} h={68} />
+      <Fill tone="ochre" d={ellipse(98, 82, 6)} />
+    </IllustrationFrame>
+  );
+}
+
+function CertificateState({ glyph }: { glyph: SealGlyph }) {
   return (
     <>
-      <Certificate x={18} y={14} w={100} h={74} />
-      <StatusToken cx={112} cy={78} glyph={glyph} radius={31} />
+      <Certificate x={16} y={18} w={106} h={74} />
+      <Seal cx={118} cy={72} radius={28} glyph={glyph} />
     </>
   );
 }
 
 export function CertificatesValidIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="blush"><CertificateStatus glyph="check" /></IllustrationFrame>;
-}
-
-export function CertificatesExpiringIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="aqua"><CertificateStatus glyph="clock" /></IllustrationFrame>;
-}
-
-export function CertificatesExpiredIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="mustard"><CertificateStatus glyph="cross" /></IllustrationFrame>;
-}
-
-// Session tiles: a console open on a screen, time spent in it, and data leaving or arriving.
-
-export function SessionsActiveIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="mustard">
-      <Shadow cx={80} w={90} />
-      <Monitor>
-        <Line kind="mark" bold d="M46 42L58 52L46 62M66 62H86" />
-        <Fill tone="teal" d={ellipse(115, 38, 5)} />
-      </Monitor>
+    <IllustrationFrame {...props} field="mist" backdrop="bars">
+      <CertificateState glyph="check" />
     </IllustrationFrame>
   );
 }
 
-function Tray({ down }: { down: boolean }) {
-  const tone = down ? "indigo" : "terracotta";
-  const arrow = down
-    ? poly([60, 6], [100, 6], [100, 40], [124, 40], [80, 82], [36, 40], [60, 40])
-    : poly([80, 4], [124, 46], [100, 46], [100, 82], [60, 82], [60, 46], [36, 46]);
-  const shade = down
-    ? poly([80, 6], [100, 6], [100, 40], [124, 40], [80, 82])
-    : poly([80, 4], [124, 46], [100, 46], [100, 82], [80, 82]);
+export function CertificatesExpiringIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="mist" backdrop="bars">
+      <CertificateState glyph="clock" />
+    </IllustrationFrame>
+  );
+}
+
+export function CertificatesExpiredIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="mist" backdrop="bars">
+      <CertificateState glyph="cross" />
+    </IllustrationFrame>
+  );
+}
+
+export function SessionsActiveIllustration(props: IllustrationProps) {
+  return (
+    <IllustrationFrame {...props} field="stone" backdrop="half">
+      <Screen>
+        <Line tone="indigo" w={5} d="M34 38L48 50L34 62" />
+        <Line tone="slate" w={5} d="M58 64H82" />
+        <Fill tone="ochre" d={ellipse(128, 34, 5)} />
+      </Screen>
+    </IllustrationFrame>
+  );
+}
+
+/** The tray both transfers share; the arrow tells them apart. */
+function Tray() {
   return (
     <>
-      <Shadow cx={80} w={124} />
-      <Fill tone="cream-deep" d={poly([28, 66], [132, 66], [142, 80], [18, 80])} />
-      <Print tone={tone} d={arrow} />
-      <Fill tone={down ? "indigo-deep" : "terracotta-deep"} d={shade} />
-      <Print tone="teal" d={poly([18, 78], [142, 78], [136, 102], [24, 102])} />
-      <Fill tone="teal-deep" d={poly([92, 78], [142, 78], [136, 102], [76, 102])} />
-      <Fill tone="mustard" d={rect(66, 86, 28, 7, 3.5)} />
-      <Fill tone="wood" d={poly([32, 102], [40, 102], [36, FLOOR], [33, FLOOR]) + poly([120, 102], [128, 102], [127, FLOOR], [124, FLOOR])} />
+      <Fill tone="slate" d="M18 66H40V80H120V66H142V97A3 3 0 0 1 139 100H21A3 3 0 0 1 18 97Z" />
+      <Fill tone="slate-deep" d="M80 80H120V66H142V97A3 3 0 0 1 139 100H80Z" />
+      <Fill tone="ochre" d={ellipse(130, 90, 2.8)} />
     </>
   );
 }
 
 export function DownloadIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="mustard"><Tray down /></IllustrationFrame>;
+  return (
+    <IllustrationFrame {...props} field="mist" backdrop="half">
+      <Tray />
+      <Fill tone="indigo" d={arrow(80, 8, 74, 28, 12)} />
+      <Fill tone="indigo-deep" d={poly([80, 8], [92, 8], [92, 46], [108, 46], [80, 74])} />
+    </IllustrationFrame>
+  );
 }
 
 export function UploadIllustration(props: IllustrationProps) {
-  return <IllustrationFrame {...props} field="aqua"><Tray down={false} /></IllustrationFrame>;
+  return (
+    <IllustrationFrame {...props} field="stone" backdrop="half">
+      <Tray />
+      <Fill tone="indigo" d={arrow(80, 74, 8, 28, 12)} />
+      <Fill tone="indigo-deep" d={poly([80, 74], [92, 74], [92, 36], [108, 36], [80, 8])} />
+    </IllustrationFrame>
+  );
 }
 
-/** A desk clock on splayed legs. */
 export function DurationIllustration(props: IllustrationProps) {
   return (
-    <IllustrationFrame {...props} field="blush">
-      <Shadow cx={80} w={90} />
-      <Fill tone="wood" d={poly([48, 80], [58, 88], [42, FLOOR], [38, FLOOR]) + poly([112, 80], [102, 88], [118, FLOOR], [122, FLOOR])} />
-      <Print tone="indigo" d={ellipse(80, 54, 46)} />
+    <IllustrationFrame {...props} field="mist" backdrop="quarter">
+      <Fill tone="indigo" d={ellipse(80, 54, 46)} />
       <Fill tone="indigo-deep" d={halfDisc(80, 54, 46)} />
-      <Fill tone="cream" d={ellipse(80, 54, 35)} />
-      {Array.from({ length: 12 }, (_, i) => {
-        const [cx, cy] = polar(80, 54, 28, i * 30);
-        return <Fill key={i} tone={i % 3 === 0 ? "terracotta" : "mustard"} d={ellipse(cx, cy, i % 3 === 0 ? 3.4 : 2)} />;
-      })}
-      <Line kind="mark" bold d="M80 54V33M80 54L96 63" />
-      <Fill tone="mark" d={ellipse(80, 54, 4)} />
+      <Fill tone="paper" d={ellipse(80, 54, 37)} />
+      <Line fine tone="slate" w={2} d={times(12).map((i) => run(polar(80, 54, 32, i * 30), polar(80, 54, i % 3 ? 29.5 : 26, i * 30))).join("")} />
+      <Line tone="indigo" w={4.6} d="M80 30V54L97 64" />
+      <Fill tone="ochre" d={ellipse(80, 54, 4)} />
     </IllustrationFrame>
   );
 }
