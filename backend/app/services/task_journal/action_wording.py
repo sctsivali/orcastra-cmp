@@ -180,3 +180,23 @@ AUDIT_ACTION_WORDING: Dict[str, str] = {
     "volume.snapshot.restore": "Restoring storage volume",
     "warning.delete": "Deleting cluster warning",
 }
+
+# The actions only Orcastra Mini records: certificate sign-in, its operators and its audit chain.
+AUDIT_ACTION_WORDING.update(
+    {
+        "audit.export": "Exporting the audit log",
+        "audit.prune": "Removing expired audit records",
+        "audit.verify": "Verifying the audit log",
+        "auth.cert_bootstrap": "Setting up the first administrator",
+        "auth.cert_login": "Signing in with a certificate",
+        "identity.certificate_issue": "Issuing a certificate to operator",
+        "identity.certificate_renew": "Renewing the certificate of operator",
+        "identity.certificate_revoke": "Revoking a certificate of operator",
+        "identity.delete": "Deleting operator",
+        "identity.issue": "Adding operator",
+        "identity.recover_admin": "Recovering administrator access for",
+        "identity.restore": "Restoring operator",
+        "identity.revoke": "Revoking operator",
+        "identity.update": "Updating operator",
+    }
+)
