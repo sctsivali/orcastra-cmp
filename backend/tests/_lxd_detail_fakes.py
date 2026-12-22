@@ -178,10 +178,14 @@ def app(monkeypatch: pytest.MonkeyPatch, module, service: SlowService) -> FastAP
         module,
         "get_cache_manager",
         lambda: SimpleNamespace(
+            get=lambda *a, **k: None,
+            set=lambda *a, **k: None,
+            get_resource_generation=lambda *a, **k: 0,
             invalidate_resource_cache=lambda *a, **k: calls["invalidated"].extend(a),
             invalidate_instance_cache=lambda *a, **k: calls["invalidated"].append("instances"),
             delete_pattern=lambda *a, **k: None,
         ),
+        raising=False,
     )
 
     async def _db():

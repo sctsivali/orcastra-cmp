@@ -573,6 +573,8 @@ async def create_storage_volume(
     except HTTPException:
         raise
     except Exception as e:
+        # A slow cluster may still apply it.
+        _invalidate_volume_lists()
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="creating the storage volume", noun="Storage volume", name=request.name
@@ -648,6 +650,8 @@ async def update_storage_volume(
     except HTTPException:
         raise
     except Exception as e:
+        # A slow cluster may still apply it.
+        _invalidate_volume_lists()
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="updating the storage volume", noun="Storage volume", name=volume_name
@@ -753,6 +757,8 @@ async def delete_storage_volume(
     except HTTPException:
         raise
     except Exception as e:
+        # A slow cluster may still apply it.
+        _invalidate_volume_lists()
         current_write().failed(e)
         raise cluster_call_error(
             logger, e, host=host, action="deleting the storage volume", noun="Storage volume", name=volume_name

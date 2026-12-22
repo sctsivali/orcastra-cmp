@@ -378,7 +378,7 @@ def test_a_verified_adopt_drops_the_reachability_caches(monkeypatch, cache, adop
 def test_check_auth_uses_the_shared_reachability_invalidation():
     from app.routers import cluster_registration
 
-    source = inspect.getsource(cluster_registration.check_cluster_authentication)
+    source = inspect.getsource(cluster_registration._authenticate_cluster)
     assert "invalidate_cluster_reachability(cluster_id)" in source
     assert 'delete_pattern("api_responses", "nodes:*")' not in source, "one helper, not a second copy"
 

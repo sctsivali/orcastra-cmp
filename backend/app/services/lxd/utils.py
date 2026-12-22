@@ -7,6 +7,7 @@ import pylxd
 from pylxd import exceptions as pylxd_exceptions
 from requests import exceptions as requests_exceptions
 
+from app.core.lxd_errors import OperationStillRunning
 from app.models.schemas import VMStatus
 from app.core.lxd_path import safe_segment
 from app.core.lxd_segment import lxd_segment
@@ -247,7 +248,7 @@ def wait_for_lxd_operation(
             if status in _TERMINAL_OPERATION_STATUSES:
                 break
             if remaining <= 0:
-                raise pylxd_exceptions.LXDAPIException(_SyntheticResponse(
+                raise OperationStillRunning(_SyntheticResponse(
                     f"Operation {operation_id} is still {status or 'running'} after {timeout}s"
                 ))
 

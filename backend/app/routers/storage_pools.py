@@ -173,7 +173,10 @@ def _pool_write_error(exc: Exception, pool_name: str, host: str = "", *, submitt
     received the write.
     """
     if isinstance(exc, LXDAPIException):
-        return lxd_http_error(exc, "Storage pool", pool_name)
+        error = lxd_http_error(exc, "Storage pool", pool_name)
+        if error.status_code == 504:
+            _invalidate_pool_lists()
+        return error
     if isinstance(exc, LXDConnectionError):
         return HTTPException(status_code=503, detail=f"Could not connect to {host}")
     if host and isinstance(exc, _TRANSPORT_ERRORS):

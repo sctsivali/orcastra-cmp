@@ -146,11 +146,12 @@ class CacheInvalidationCoverageTest(unittest.TestCase):
             for fn in _mutating_handlers(tree):
                 if fn.name in EXEMPT or _invalidates(fn):
                     continue
+                # Called, or handed to a bounded runner (run_peer_read(_helper, ...)).
                 delegates = any(
-                    isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name)
-                    and n.func.id in helpers
+                    isinstance(called, ast.Name) and called.id in helpers
                     for n in ast.walk(fn)
+                    if isinstance(n, ast.Call)
+                    for called in (n.func, *n.args)
                 )
                 if not delegates:
                     gaps.append(f"{path.name}:{fn.lineno} {fn.name}")

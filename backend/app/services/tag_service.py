@@ -7,8 +7,9 @@ resource's LXD `user.tags` config, where LXD itself keeps tags.
 
 import logging
 import re
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, func, and_, or_
 from sqlalchemy.orm import selectinload
@@ -24,9 +25,16 @@ from app.models.schemas import (
 )
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from app.services.lxd.utils import wait_for_lxd_operation
+from app.core.blocking import run_peer_read, run_peer_write
+from app.core.lxd_errors import cluster_call_error
 from app.core.lxd_path import safe_segment
+from app.services.lxd.lazy_client import connect_or_get_client
 
 logger = logging.getLogger(__name__)
+
+TAG_OPERATION_WAIT_SECONDS = 30
+# A connect, a read, a write and the wait for its operation.
+TAG_WRITE_WALL_SECONDS = 60.0
 
 # ============================================
 # Default Tag Categories (System Tags)
@@ -743,9 +751,10 @@ class TagService:
             )
         
         # No tags left: clear the LXD copy too.
+        synced = False
         if sync_to_lxd and self.lxd_service:
             try:
-                await self._sync_tags_to_lxd(
+                synced = await self._sync_tags_to_lxd(
                     resource_type, resource_id, resource_host, resource_project
                 )
             except Exception as e:
@@ -757,7 +766,7 @@ class TagService:
             success=True,
             message="All tags removed",
             assigned_tags=[],
-            synced_to_lxd=True,
+            synced_to_lxd=synced,
         )
     
     async def get_resource_tags(
@@ -964,49 +973,67 @@ class TagService:
             resource_type, resource_id, resource_host, resource_project
         )
         tags_str = ",".join(resource_tags.tags)
-        
-        try:
+        host = self._tag_cluster(resource_type, resource_id, resource_host)
+
+        def _write() -> None:
+            client = self._connected(host)
             if resource_type == "node":
-                client = self.lxd_service.connection_manager.get_client(resource_id)
-                response = client.api.get()
-                server_data = response.json()["metadata"]
-                if "config" not in server_data:
-                    server_data["config"] = {}
-                server_data["config"]["user.tags"] = tags_str
-                client.api.put(json={"config": server_data["config"]})
-                
+                server_data = client.api.get().json()["metadata"]
+                config = {**(server_data.get("config") or {}), "user.tags": tags_str}
+                client.api.put(json={"config": config})
             elif resource_type == "project":
-                client = self.lxd_service.connection_manager.get_client(resource_host)
                 project = client.projects.get(safe_segment(resource_id))
                 project.config["user.tags"] = tags_str
                 project.save()
-                
             elif resource_type == "instance":
-                client = self.lxd_service.connection_manager.get_client(resource_host)
-                response = client.api.instances[safe_segment(resource_id)].get(
-                    params={'project': resource_project or 'default'}
-                )
-                instance_data = response.json()['metadata']
-                if 'config' not in instance_data:
-                    instance_data['config'] = {}
-                instance_data['config']['user.tags'] = tags_str
-                put_response = client.api.instances[safe_segment(resource_id)].put(
-                    json=instance_data,
-                    params={'project': resource_project or 'default'}
-                )
+                node = client.api.instances[safe_segment(resource_id)]
+                params = {'project': resource_project or 'default'}
+                instance_data = node.get(params=params).json()['metadata']
+                instance_data['config'] = {**(instance_data.get('config') or {}), 'user.tags': tags_str}
                 # important: an instance update is asynchronous; LXD answers 202 and does the work
                 # afterwards. Returning without the wait would report synced_to_lxd=true for a
                 # write that can still fail (instance mid-operation, config rejected), and nothing
                 # revisits the discrepancy.
-                wait_for_lxd_operation(client, put_response)
+                wait_for_lxd_operation(
+                    client, node.put(json=instance_data, params=params), timeout=TAG_OPERATION_WAIT_SECONDS
+                )
 
+        def _forget() -> None:
+            # The assignments are already saved, so a caller that left must not keep the old lists.
+            self._invalidate_tag_cache()
+            self._invalidate_resource_cache(resource_type)
+
+        # The tag routes hold the cluster's configuration lock across the save and this write
+        # (guard_migration_mutations), so an older tag list cannot land after a newer one.
+        try:
+            await run_peer_write(
+                _write,
+                peer=host,
+                lane="tags",
+                label=f"tags.sync[{host}]",
+                timeout=TAG_WRITE_WALL_SECONDS,
+                after_cancel=_forget,
+            )
             logger.info(f"Synced tags to LXD for {resource_type}:{resource_id}")
             return True
-            
+        except HTTPException as refused:
+            logger.warning(f"Tags of {resource_type}:{resource_id} were not written to {host}: {refused.detail}")
         except Exception as e:
-            logger.error(f"Failed to sync tags to LXD: {e}")
-            return False
-    
+            cluster_call_error(
+                logger, e, host=host, action="writing the tags", noun=resource_type.capitalize(), name=resource_id
+            )
+        return False
+
+    def _connected(self, host: str) -> Any:
+        """Blocking. The cluster's client, or a 503 when it is unreachable."""
+        from app.services.lxd_service import require_client
+
+        return require_client(connect_or_get_client(self.lxd_service, host), host)
+
+    @staticmethod
+    def _tag_cluster(resource_type: str, resource_id: str, resource_host: Optional[str]) -> str:
+        return resource_id if resource_type == "node" else (resource_host or "")
+
     async def import_tags_from_lxd(
         self,
         resource_type: str,
@@ -1023,33 +1050,31 @@ class TagService:
                 assigned_tags=[],
             )
         
-        tags_str = ""
-        
-        try:
+        host = self._tag_cluster(resource_type, resource_id, resource_host)
+
+        def _read() -> str:
+            client = self._connected(host)
+            config: Dict[str, Any] = {}
             if resource_type == "node":
-                client = self.lxd_service.connection_manager.get_client(resource_id)
-                response = client.api.get()
-                server_data = response.json()["metadata"]
-                tags_str = server_data.get("config", {}).get("user.tags", "")
-                
+                config = client.api.get().json()["metadata"].get("config") or {}
             elif resource_type == "project":
-                client = self.lxd_service.connection_manager.get_client(resource_host)
-                project = client.projects.get(safe_segment(resource_id))
-                tags_str = project.config.get("user.tags", "")
-                
+                config = client.projects.get(safe_segment(resource_id)).config or {}
             elif resource_type == "instance":
-                client = self.lxd_service.connection_manager.get_client(resource_host)
                 response = client.api.instances[safe_segment(resource_id)].get(
                     params={'project': resource_project or 'default'}
                 )
-                instance_data = response.json()['metadata']
-                tags_str = instance_data.get("config", {}).get("user.tags", "")
-            
+                config = response.json()['metadata'].get("config") or {}
+            return config.get("user.tags") or ""
+
+        try:
+            tags_str = await run_peer_read(_read, peer=host, label=f"tags.read[{host}]")
         except Exception as e:
-            logger.error(f"Failed to get tags from LXD: {e}")
+            failure = e if isinstance(e, HTTPException) else cluster_call_error(
+                logger, e, host=host, action="reading the tags", noun=resource_type.capitalize(), name=resource_id
+            )
             return BulkTagAssignResponse(
                 success=False,
-                message=f"Failed to get tags from LXD: {e}",
+                message=f"Failed to get tags from LXD: {failure.detail}",
                 assigned_tags=[],
             )
         

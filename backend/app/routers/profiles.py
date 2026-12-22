@@ -38,7 +38,7 @@ from app.core.blocking import (
     settle_late_write,
 )
 from app.core.host_detail import profile_for_tier, profile_list_for_tier
-from app.core.lxd_errors import log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
+from app.core.lxd_errors import OperationStillRunning, log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
 from app.core.task_scope import caller_tier
 from app.core.org_scope import (
     get_scope_cache_key,
@@ -321,6 +321,9 @@ def _lxd_status(exc: Exception) -> Optional[int]:
 
 def _refusal(exc: Exception, profile_name: str) -> HTTPException:
     """The daemon's own refusal as the operator should read it."""
+    if isinstance(exc, OperationStillRunning):
+        get_cache_manager().invalidate_resource_cache("profiles")
+        return lxd_http_error(exc, "Profile", profile_name)
     status = _lxd_status(exc)
     text = str(exc)
     if status == 412:

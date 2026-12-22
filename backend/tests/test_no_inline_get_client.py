@@ -79,9 +79,9 @@ BASELINE = {
     # that already run in a thread. Each count below is a blocking revalidation on the loop.
     "app/routers/cluster_registration.py": 0,
     "app/routers/console.py": 0,
-    "app/routers/my_keys.py": 1,
+    "app/routers/my_keys.py": 0,
     "app/services/lxd/lxd_service.py": 0,
-    "app/services/tag_service.py": 6,
+    "app/services/tag_service.py": 0,
     # Converted: the connect runs inside the same bounded worker as the daemon calls after it
     # (or through lazy_client.client_for), so a reintroduced inline call fails here.
     "app/routers/instances.py": 0,

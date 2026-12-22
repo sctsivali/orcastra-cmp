@@ -307,7 +307,11 @@ def _lxd_http_error(exc: Exception, network_name: str) -> HTTPException:
     """Map an LXD/daemon error onto a meaningful status instead of a blanket 500."""
     # The mapping lives in app/core/lxd_errors; this wrapper names the noun once for the
     # call sites below.
-    return lxd_http_error(exc, "Network", network_name)
+    error = lxd_http_error(exc, "Network", network_name)
+    if error.status_code == 504:
+        # The cluster is still applying the change, so no list may answer with the old state.
+        _invalidate_network_lists()
+    return error
 
 
 _TRANSPORT_ERRORS = (requests.Timeout, requests.ConnectionError)

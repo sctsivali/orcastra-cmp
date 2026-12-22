@@ -33,11 +33,24 @@ _IN_USE = ("in use", "is used by", "is busy", "busy running")
 _UNREACHABLE = ("connect", "connection", "unreachable", "timed out", "timeout")
 
 
+class OperationStillRunning(LXDAPIException):
+    """The wait for an LXD operation ran out while the daemon was still working on it.
+
+    important: not a refusal. The change may still be applied, so it is answered 504, as a read
+    timeout is, and never as a failure the caller may simply repeat.
+    """
+
+
+STILL_RUNNING_DETAIL = "The cluster is still working on this change; check it again before retrying"
+
+
 def lxd_http_error(exc: Exception, noun: str, name: str) -> HTTPException:
     """Map an LXD/daemon error onto a meaningful status instead of a blanket 500.
 
     `noun` and `name` only shape the 404 and 409 wording, ex; ("Image", fingerprint).
     """
+    if isinstance(exc, OperationStillRunning):
+        return HTTPException(status_code=504, detail=STILL_RUNNING_DETAIL)
     msg = str(exc)
     low = msg.lower()
     if any(t in low for t in _NOT_FOUND):
@@ -154,7 +167,7 @@ def audit_error_code(exc: BaseException) -> str:
 
     if isinstance(exc, BlockingPoolFull):
         return "BUSY"
-    if isinstance(exc, BlockingTimeout) or read_timed_out(exc):
+    if isinstance(exc, (BlockingTimeout, OperationStillRunning)) or read_timed_out(exc):
         return "LXD_TIMEOUT"
     if isinstance(exc, _TRANSPORT_FAILURES) or type(exc).__name__ in (
         "LXDConnectionError",

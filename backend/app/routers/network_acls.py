@@ -42,7 +42,14 @@ from pylxd.exceptions import LXDAPIException
 
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_peer_read, run_peer_write
-from app.core.lxd_errors import log_lxd_failure, lxd_offload_error, lxd_transport_error, read_timed_out
+from app.core.lxd_errors import (
+    OperationStillRunning,
+    log_lxd_failure,
+    lxd_http_error,
+    lxd_offload_error,
+    lxd_transport_error,
+    read_timed_out,
+)
 from app.core.lxd_path import safe_segment
 from app.services.lxd.utils import wait_for_lxd_operation, write_timeout
 from app.services.lxd.lazy_client import connect_or_get_client
@@ -139,6 +146,8 @@ def _acl_failure(exc: Exception, host: str, action: str, what: str) -> HTTPExcep
     log_lxd_failure(logger, what, exc)
     if not isinstance(exc, LXDAPIException):
         return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
+    if isinstance(exc, OperationStillRunning):
+        return lxd_http_error(exc, "Network ACL", what)
     return HTTPException(status_code=_http_status_for(exc), detail=_detail_for(exc))
 
 

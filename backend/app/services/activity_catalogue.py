@@ -40,8 +40,17 @@ ACTION_CATEGORIES = {
     "user.ssh_key.download": EventCategory.IDENTITY,
     "user.ssh_key.groups_cleanup": EventCategory.IDENTITY,
     "user.ssh_key.activity.export": EventCategory.IDENTITY,
+    # Who may do what on the cluster itself, outside the dashboard's own roles.
+    "lxd.group.create": EventCategory.IDENTITY,
+    "lxd.group.update": EventCategory.IDENTITY,
+    "lxd.group.delete": EventCategory.IDENTITY,
+    "lxd.group.identity.add": EventCategory.IDENTITY,
+    "lxd.group.identity.remove": EventCategory.IDENTITY,
+    "lxd.identity.delete": EventCategory.IDENTITY,
     
     # LXD Infrastructure
+    "server.config.update": EventCategory.LXD_INFRA,
+    "warning.delete": EventCategory.LXD_INFRA,
     "cluster.register": EventCategory.LXD_INFRA,
     "cluster.delete": EventCategory.LXD_INFRA,
     "cluster.auth_check": EventCategory.LXD_INFRA,
@@ -97,6 +106,7 @@ ACTION_CATEGORIES = {
     "storage.pool.delete": EventCategory.STORAGE,
     "storage.volume.create": EventCategory.STORAGE,
     "storage.volume.delete": EventCategory.STORAGE,
+    "storage.volume.update": EventCategory.STORAGE,
     "storage.volume.resize": EventCategory.STORAGE,
     
     # Network
@@ -104,6 +114,7 @@ ACTION_CATEGORIES = {
     "network.delete": EventCategory.NETWORK,
     "network.acl.create": EventCategory.NETWORK,
     "network.acl.delete": EventCategory.NETWORK,
+    "network.acl.update": EventCategory.NETWORK,
     
     # Admin
     "terminal.session.create": EventCategory.ADMIN,
@@ -311,6 +322,14 @@ OPS_EVENT_ACTIONS = frozenset(
 
 # High severity actions
 HIGH_SEVERITY_ACTIONS = {
+    # Each changes who can reach a cluster, or how it runs, past the dashboard's own checks.
+    "server.config.update",
+    "lxd.group.create",
+    "lxd.group.update",
+    "lxd.group.delete",
+    "lxd.group.identity.add",
+    "lxd.group.identity.remove",
+    "lxd.identity.delete",
     # Each brings Vault one step closer to releasing every secret it holds.
     "vault.unseal.submit",
     "vault.unseal.reset",

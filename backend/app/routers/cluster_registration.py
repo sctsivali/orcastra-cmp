@@ -29,7 +29,8 @@ from app.models.schemas import (
     GeoLocation,
 )
 from app.core.config import get_settings
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking, run_peer_read
+from app.core.lxd_errors import log_lxd_failure, lxd_offload_error
 from app.core.vault_client import get_vault_client
 from app.core import vault_probe
 from app.core.registry_guard import require_known_registry, vault_unavailable_error
@@ -626,6 +627,154 @@ async def register_cluster(
                 await closing_serialization.__aexit__(None, None, None)
 
 
+# Under the 20 s the browser waits for this answer.
+CHECK_AUTH_WALL_SECONDS = 18.0
+
+
+def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) -> ClusterAuthCheckResponse:
+    """Blocking. Probe the cluster and, when it trusts the certificate, record what it is."""
+    # use_breaker=False: an operator-initiated check probes for real rather than replay a
+    # 60-second-old failure.
+    auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False)
+    connected, message = auth_probe.trusted, auth_probe.message
+    
+    if connected:
+        try:
+            client = cert_manager.connect_with_vault_cert(cluster_id, force=True)
+            server_info = client.api.get().json()
+            
+            # Re-detect and update cluster type from authenticated live connection
+            final_cluster_type = None
+            final_clustered = None
+            try:
+                metadata_info = server_info.get("metadata", {})
+                environment = metadata_info.get("environment", {})
+
+                # The first payload that carries `environment`, so the first reliable reading
+                # of both the hypervisor family and the clustering state.
+                detected_type = detect_cluster_type_from_metadata(metadata_info)
+                final_cluster_type = detected_type
+                final_clustered = detect_clustered_from_metadata(metadata_info)
+
+                logger.info(
+                    f"Authenticated detection for {cluster_id}: {detected_type}\n"
+                    f"  - server_clustered: {environment.get('server_clustered', False)}\n"
+                    f"  - server: {environment.get('server', 'N/A')}\n"
+                    f"  - server_name: {environment.get('server_name', 'N/A')}"
+                )
+                
+                # Update metadata in Vault and node_metadata store
+                settings = get_settings()
+                vault_metadata = cert_manager.vault.vault_read(
+                    f"{settings.vault_clusters_path}/{cluster_id}/metadata"
+                )
+                current_type = vault_metadata.get("type")
+                current_clustered = vault_metadata.get("clustered")
+                current_endpoint = vault_metadata.get("endpoint", "")
+                clean_endpoint = normalize_endpoint(current_endpoint)
+
+                # important: the only place either fact is written, and only after the host
+                # answered a trusted request; an untrusted probe cannot see `environment`.
+                # Both resolvers prefer a live client, so a stored reading answers only when
+                # there is nobody to ask. `clustered` is stored because the members picker
+                # must tell a host pending trust from an offline clustered host. The write
+                # condition includes it so a host with the right type still gets it written.
+                if (
+                    current_type != detected_type
+                    or current_clustered != final_clustered
+                    or current_endpoint != clean_endpoint
+                ):
+                    logger.info(
+                        f"Updating cluster metadata for {cluster_id}: "
+                        f"type {current_type} -> {detected_type}, "
+                        f"clustered {current_clustered} -> {final_clustered}"
+                    )
+                    vault_metadata["type"] = detected_type
+                    vault_metadata["clustered"] = final_clustered
+                    # Heal a stored endpoint with a trailing slash while the record is being
+                    # written; the probe normalizes on read anyway.
+                    vault_metadata["endpoint"] = clean_endpoint
+                    cert_manager.vault.vault_kv_put(
+                        f"{settings.vault_clusters_path}/{cluster_id}/metadata",
+                        vault_metadata
+                    )
+
+                    # Also update node_metadata store
+                    from app.core.node_metadata import get_node_metadata_store
+                    metadata_store = get_node_metadata_store()
+                    metadata_store.set_node_type(cluster_id, detected_type)
+                else:
+                    logger.info(f"Cluster type for {cluster_id} unchanged: {detected_type}")
+            except Exception as type_err:
+                logger.warning(f"Failed to re-detect cluster type for {cluster_id}: {type_err}")
+            
+            # Add the connection to the LXD service's connection manager so the cluster is
+            # in the active list for project and instance queries.
+            try:
+                from app.services.lxd_service import get_lxd_service
+                lxd_service = get_lxd_service()
+
+                settings = get_settings()
+                cert_data = cert_manager.vault.vault_read(
+                    f"{settings.vault_clusters_path}/{cluster_id}/certs"
+                )
+                metadata = cert_manager.vault.vault_read(
+                    f"{settings.vault_clusters_path}/{cluster_id}/metadata"
+                )
+
+                lxd_service.connection_manager.connect_with_vault_cert(
+                    cluster_id=cluster_id,
+                    endpoint=metadata["endpoint"],
+                    cert_content=cert_data["client.crt"],
+                    key_content=cert_data["client.key"],
+                    verify=False,
+                    force=True,
+                )
+                logger.info(f"Added authenticated cluster {cluster_id} to LXD service connection manager")
+            except Exception as conn_err:
+                logger.warning(f"Failed to add connection to LXD service: {conn_err}")
+            
+            from app.core.cache import get_cache_manager
+            cache = get_cache_manager()
+            if cache:
+                cache.invalidate_cluster_reachability(cluster_id)
+            
+            return ClusterAuthCheckResponse(
+                cluster_id=cluster_id,
+                connected=True,
+                authenticated=True,
+                status=ClusterStatus.ONLINE,
+                message="Connection successful and authenticated",
+                server_info=server_info.get("metadata", {}),
+                cluster_type=final_cluster_type,
+                clustered=final_clustered,
+            )
+        except Exception as e:
+            logger.error(f"Failed to get server info for {cluster_id}: {e}")
+            return ClusterAuthCheckResponse(
+                cluster_id=cluster_id,
+                connected=True,
+                authenticated=False,
+                status=ClusterStatus.ERROR,
+                # The exception text names the host's address and Vault paths; it is in the
+                # log line above.
+                message="Connected, but the server information could not be read.",
+            )
+    else:
+        # A cluster that never answered is offline, not a trust problem, so the status
+        # comes from reachability.
+        unreachable_status, _reason_code, _detail = derive_status(
+            connected=False, reachable=auth_probe.reachable, error=message
+        )
+        return ClusterAuthCheckResponse(
+            cluster_id=cluster_id,
+            connected=bool(auth_probe.reachable),
+            authenticated=False,
+            status=unreachable_status,
+            message=message
+        )
+
+
 @router.post(
     "/check-auth",
     response_model=ClusterAuthCheckResponse,
@@ -653,149 +802,17 @@ async def check_cluster_authentication(
     # this a partner could probe and mutate clusters belonging to other organisations.
     verify_cluster_access(request.cluster_id)
     try:
-        cluster_id = request.cluster_id
-
-        # use_breaker=False: an operator-initiated check probes for real rather than replay a
-        # 60-second-old failure.
-        auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False)
-        connected, message = auth_probe.trusted, auth_probe.message
-        
-        if connected:
-            try:
-                client = cert_manager.connect_with_vault_cert(cluster_id, force=True)
-                server_info = client.api.get().json()
-                
-                # Re-detect and update cluster type from authenticated live connection
-                final_cluster_type = None
-                final_clustered = None
-                try:
-                    metadata_info = server_info.get("metadata", {})
-                    environment = metadata_info.get("environment", {})
-
-                    # The first payload that carries `environment`, so the first reliable reading
-                    # of both the hypervisor family and the clustering state.
-                    detected_type = detect_cluster_type_from_metadata(metadata_info)
-                    final_cluster_type = detected_type
-                    final_clustered = detect_clustered_from_metadata(metadata_info)
-
-                    logger.info(
-                        f"Authenticated detection for {cluster_id}: {detected_type}\n"
-                        f"  - server_clustered: {environment.get('server_clustered', False)}\n"
-                        f"  - server: {environment.get('server', 'N/A')}\n"
-                        f"  - server_name: {environment.get('server_name', 'N/A')}"
-                    )
-                    
-                    # Update metadata in Vault and node_metadata store
-                    settings = get_settings()
-                    vault_metadata = cert_manager.vault.vault_read(
-                        f"{settings.vault_clusters_path}/{cluster_id}/metadata"
-                    )
-                    current_type = vault_metadata.get("type")
-                    current_clustered = vault_metadata.get("clustered")
-                    current_endpoint = vault_metadata.get("endpoint", "")
-                    clean_endpoint = normalize_endpoint(current_endpoint)
-
-                    # important: the only place either fact is written, and only after the host
-                    # answered a trusted request; an untrusted probe cannot see `environment`.
-                    # Both resolvers prefer a live client, so a stored reading answers only when
-                    # there is nobody to ask. `clustered` is stored because the members picker
-                    # must tell a host pending trust from an offline clustered host. The write
-                    # condition includes it so a host with the right type still gets it written.
-                    if (
-                        current_type != detected_type
-                        or current_clustered != final_clustered
-                        or current_endpoint != clean_endpoint
-                    ):
-                        logger.info(
-                            f"Updating cluster metadata for {cluster_id}: "
-                            f"type {current_type} -> {detected_type}, "
-                            f"clustered {current_clustered} -> {final_clustered}"
-                        )
-                        vault_metadata["type"] = detected_type
-                        vault_metadata["clustered"] = final_clustered
-                        # Heal a stored endpoint with a trailing slash while the record is being
-                        # written; the probe normalizes on read anyway.
-                        vault_metadata["endpoint"] = clean_endpoint
-                        cert_manager.vault.vault_kv_put(
-                            f"{settings.vault_clusters_path}/{cluster_id}/metadata",
-                            vault_metadata
-                        )
-
-                        # Also update node_metadata store
-                        from app.core.node_metadata import get_node_metadata_store
-                        metadata_store = get_node_metadata_store()
-                        metadata_store.set_node_type(cluster_id, detected_type)
-                    else:
-                        logger.info(f"Cluster type for {cluster_id} unchanged: {detected_type}")
-                except Exception as type_err:
-                    logger.warning(f"Failed to re-detect cluster type for {cluster_id}: {type_err}")
-                
-                # Add the connection to the LXD service's connection manager so the cluster is
-                # in the active list for project and instance queries.
-                try:
-                    from app.services.lxd_service import get_lxd_service
-                    lxd_service = get_lxd_service()
-
-                    settings = get_settings()
-                    cert_data = cert_manager.vault.vault_read(
-                        f"{settings.vault_clusters_path}/{cluster_id}/certs"
-                    )
-                    metadata = cert_manager.vault.vault_read(
-                        f"{settings.vault_clusters_path}/{cluster_id}/metadata"
-                    )
-
-                    lxd_service.connection_manager.connect_with_vault_cert(
-                        cluster_id=cluster_id,
-                        endpoint=metadata["endpoint"],
-                        cert_content=cert_data["client.crt"],
-                        key_content=cert_data["client.key"],
-                        verify=False,
-                        force=True,
-                    )
-                    logger.info(f"Added authenticated cluster {cluster_id} to LXD service connection manager")
-                except Exception as conn_err:
-                    logger.warning(f"Failed to add connection to LXD service: {conn_err}")
-                
-                from app.core.cache import get_cache_manager
-                cache = get_cache_manager()
-                if cache:
-                    cache.invalidate_cluster_reachability(cluster_id)
-                
-                return ClusterAuthCheckResponse(
-                    cluster_id=cluster_id,
-                    connected=True,
-                    authenticated=True,
-                    status=ClusterStatus.ONLINE,
-                    message="Connection successful and authenticated",
-                    server_info=server_info.get("metadata", {}),
-                    cluster_type=final_cluster_type,
-                    clustered=final_clustered,
-                )
-            except Exception as e:
-                logger.error(f"Failed to get server info for {cluster_id}: {e}")
-                return ClusterAuthCheckResponse(
-                    cluster_id=cluster_id,
-                    connected=True,
-                    authenticated=False,
-                    status=ClusterStatus.ERROR,
-                    # The exception text names the host's address and Vault paths; it is in the
-                    # log line above.
-                    message="Connected, but the server information could not be read.",
-                )
-        else:
-            # A cluster that never answered is offline, not a trust problem, so the status
-            # comes from reachability.
-            unreachable_status, _reason_code, _detail = derive_status(
-                connected=False, reachable=auth_probe.reachable, error=message
-            )
-            return ClusterAuthCheckResponse(
-                cluster_id=cluster_id,
-                connected=bool(auth_probe.reachable),
-                authenticated=False,
-                status=unreachable_status,
-                message=message
-            )
-            
+        return await run_peer_read(
+            _authenticate_cluster,
+            request.cluster_id,
+            cert_manager,
+            peer=request.cluster_id,
+            label=f"cluster.check_auth[{request.cluster_id}]",
+            timeout=CHECK_AUTH_WALL_SECONDS,
+        )
+    except (BlockingTimeout, BlockingPoolFull) as slow:
+        log_lxd_failure(logger, f"Checking {request.cluster_id}", slow)
+        raise lxd_offload_error(slow, request.cluster_id, "checking the cluster") from None
     except LXDLocalStorageError:
         # important: keep above the generic handler. probe_connection raises this when the
         # backend's own disk cannot hold the TLS material, which says nothing about the cluster
