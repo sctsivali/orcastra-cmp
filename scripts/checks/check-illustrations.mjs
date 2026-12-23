@@ -16,6 +16,9 @@
  *   8. Only the indigo inks turn with the deployment's accent; every indigo ink does.
  *   9. The flat look stays: no isometric kit or wording comes back.
  *  10. A poster fills an IllustrationPanel, whose card clips it, and nothing else does.
+ *  11. A message that stands in for a page, tab or main table has a scene: every EmptyState,
+ *      TableEmptyRow and ReadErrorState passes one, is a loading placeholder, or sits in a dialog
+ *      or side panel listed in ICON_ONLY.
  *
  * Usage: node scripts/checks/check-illustrations.mjs [repo-root]
  */
@@ -34,6 +37,36 @@ const MAX_KIT_LINES = 500;
 // Empty-scan protection: a guard that finds nothing must not pass.
 const MIN_SCENES = 20;
 const MIN_USE_SITES = 20;
+
+// Dialogs, drawers and side panels, where a scene would push the controls out of a small space:
+// their messages keep the icon alone. Everything else is a page. Paths under frontend/src; a
+// trailing slash covers a folder.
+const ICON_ONLY = [
+  "app/inventory/clusters/components/cluster-detail-dialog.tsx",
+  "app/inventory/groups/components/group-detail-dialog.tsx",
+  "app/inventory/images/components/image-detail-dialog.tsx",
+  "app/inventory/migrations/components/migration-job-dialog.tsx",
+  // The steps of the New Migration dialog, and the resource list it shares with the job dialog.
+  "app/inventory/migrations/components/migration-findings.tsx",
+  "app/inventory/migrations/components/migration-network-mapping.tsx",
+  "app/inventory/migrations/components/migration-resource-table.tsx",
+  "app/inventory/migrations/components/migration-stage-overview.tsx",
+  "app/inventory/monitoring/components/instance-distribution-dialog.tsx",
+  "app/technologies/components/hardware-detail-dialog.tsx",
+  "app/technologies/components/tenant-instance-technologies.tsx",
+  "components/console/pane-error-boundary.tsx",
+  "components/detail/detail-list-dialog.tsx",
+  "components/gpu/gpu-panel.tsx",
+  "components/guest-credentials/",
+  // The image picker inside the create form.
+  "components/instance-create-form.tsx",
+  "components/instance-files/",
+  "components/member-resources/",
+  "components/node-detail/",
+  "components/task-panel/",
+  "components/tenant-access-dialog.tsx",
+  "components/used-by/",
+];
 
 const failures = [];
 const fail = (where, message) => failures.push(`${where}: ${message}`);
@@ -214,12 +247,46 @@ if (useSites < MIN_USE_SITES) fail("frontend/src", `found ${useSites} scene use 
 
 if (panels < 5) fail("frontend/src", `found ${panels} poster panels, expected at least 5; is the scan reading the right tree?`);
 
+// 11. No page message without a scene. The shared components in components/ui only pass theirs on.
+const MESSAGE = /<(EmptyState|TableEmptyRow|ReadErrorState)\b/g;
+const MIN_MESSAGES = 60;
+const iconOnlyUsed = new Set();
+let messages = 0;
+// The opening tag from its name to its closing bracket; a ">" inside a {prop} does not close it.
+function openingTag(code, from) {
+  let depth = 0;
+  for (let i = from; i < code.length; i += 1) {
+    if (code[i] === "{") depth += 1;
+    else if (code[i] === "}") depth -= 1;
+    else if (code[i] === ">" && depth === 0) return code.slice(from, i + 1);
+  }
+  return code.slice(from);
+}
+for (const file of walk(SRC).filter((f) => f.endsWith(".tsx") && !f.startsWith(KIT))) {
+  const path = relative(SRC, file);
+  if (path.startsWith("components/ui/")) continue;
+  const code = stripComments(readFileSync(file, "utf8"));
+  for (const m of code.matchAll(MESSAGE)) {
+    messages += 1;
+    const tag = openingTag(code, m.index);
+    const entry = ICON_ONLY.find((e) => (e.endsWith("/") ? path.startsWith(e) : path === e));
+    if (entry) {
+      iconOnlyUsed.add(entry);
+      continue;
+    }
+    if (/\sillustration=\{/.test(tag) || /iconClassName="animate-spin"/.test(tag)) continue;
+    fail(`${rel(file)}:${lineOf(code, m.index)}`, `<${m[1]}> has no scene; pass illustration (NoMatchIllustration for a filter that matched nothing), or list a dialog in ICON_ONLY`);
+  }
+}
+for (const entry of ICON_ONLY) if (!iconOnlyUsed.has(entry)) fail("scripts/checks/check-illustrations.mjs", `ICON_ONLY lists ${entry}, which holds no such message; remove it`);
+if (messages < MIN_MESSAGES) fail("frontend/src", `found ${messages} page and panel messages, expected at least ${MIN_MESSAGES}`);
+
 if (failures.length) {
   console.error(`illustrations: ${failures.length} problem(s)`);
   for (const f of failures) console.error(`  ${f}`);
   process.exit(1);
 }
 console.log(
-  `illustrations: ${scenes.size} scenes, ${useSites} use sites, ${lightTokens.size} tokens in both themes; ` +
+  `illustrations: ${scenes.size} scenes, ${useSites} use sites, ${messages} messages, ${lightTokens.size} tokens in both themes; ` +
     "colour only in the stylesheet, flat, one decorative svg root, hideable, no scene used as an icon",
 );

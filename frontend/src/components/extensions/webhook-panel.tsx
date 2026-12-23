@@ -26,6 +26,9 @@ import type {
   WebhookDeliveryState,
   WebhookSecretResponse,
 } from "@/types/api";
+import { ActivityIllustration } from "@/components/illustrations/scenes/activity";
+import { ExtensionsIllustration } from "@/components/illustrations/scenes/catalog";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * Delivery log page size, paged by server offset. The log is a feed rather than a `<Table>`: it
@@ -173,6 +176,7 @@ function WebhookPanelContent({ installId, vocabulary, onSecretIssued }: WebhookP
         ) : subscriptionRows.length === 0 ? (
           <EmptyState
             icon={Send}
+            illustration={ExtensionsIllustration}
             title="Nothing is subscribed yet"
             description="Add an endpoint below and this add-on will start receiving events."
           />
@@ -317,6 +321,7 @@ function WebhookPanelContent({ installId, vocabulary, onSecretIssued }: WebhookP
           <Skeleton className="h-32 rounded-lg" />
         ) : deliveryRows.length === 0 ? (
           <EmptyState
+            illustration={stateFilter ? NoMatchIllustration : ActivityIllustration}
             title={stateFilter ? "No delivery in that state" : "Nothing has been delivered yet"}
             description={
               stateFilter

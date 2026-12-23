@@ -48,6 +48,8 @@ import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { TABLE_PAGE_SIZE, TABLE_PAGE_SIZES } from "@/lib/pagination";
 import { inventoryLinks } from "@/lib/inventory-links";
+import { ClustersIllustration } from "@/components/illustrations/scenes/kpi";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const MEMBERS = defineTable<any>()({
   searchPlaceholder: "Search members",
@@ -302,6 +304,7 @@ function ClusterMembersContent() {
             ) : (
               <EmptyState
                 icon={Server}
+                illustration={ClustersIllustration}
                 title="No cluster selected"
                 description="Pick a cluster above to see its members."
               />
@@ -309,18 +312,21 @@ function ClusterMembersContent() {
           ) : unreachable ? (
             <EmptyState
               icon={AlertTriangle}
+              illustration={DisconnectedIllustration}
               title="Could not reach this cluster"
               description={`${node} did not answer, so its members cannot be listed. This says nothing about whether clustering is enabled.`}
             />
           ) : !isClustered ? (
             <EmptyState
               icon={Server}
+              illustration={ClustersIllustration}
               title="Standalone server"
               description="This cluster runs on one server, so it has no members to list."
             />
           ) : members.length === 0 ? (
             <EmptyState
               icon={Server}
+              illustration={DisconnectedIllustration}
               title="No members found"
               description="Could not retrieve cluster member information"
             />
@@ -345,6 +351,7 @@ function ClusterMembersContent() {
                     <TableEmptyRow
                       colSpan={6}
                       icon={Server}
+                      illustration={NoMatchIllustration}
                       title="No member matches the current filters"
                       description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(members.length, "member")} in this cluster.`}
                       action={

@@ -64,6 +64,7 @@ import { clusterStatusMeta } from "@/lib/cluster-status";
 import { inventoryLinks } from "@/lib/inventory-links";
 import { EmptyClustersIllustration } from "@/components/illustrations/scenes/onboarding";
 import { PageReadError } from "@/components/ui/read-error-state";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 
 const CLUSTERS = defineTable<any>()({
@@ -350,6 +351,7 @@ function ClustersContent() {
                   <TableEmptyRow
                     colSpan={6}
                     icon={Server}
+                    illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : EmptyClustersIllustration}
                     title="No clusters found"
                     description={
                       filters.activeFilterCount > 0

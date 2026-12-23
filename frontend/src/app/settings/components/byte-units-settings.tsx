@@ -6,6 +6,7 @@ import { usePersonalization } from "@/components/personalization-provider";
 import { BYTE_SCALES, BYTE_UNIT_SYSTEMS, DEFAULT_BYTE_UNITS, type ByteUnitSystem } from "@/lib/byte-units";
 import { byteFormat } from "@/lib/byte-format";
 import { cn, formatCount } from "@/lib/utils";
+import { UnitsIllustration } from "@/components/illustrations/scenes/account";
 
 const TITLE_ID = "byte-units-title";
 // 8 GiB, a common memory limit: it reads differently in the two systems, which is the point.
@@ -34,11 +35,16 @@ export function ByteUnitsSettings() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle id={TITLE_ID}>Units</CardTitle>
-        <CardDescription>
-          How sizes read across the console: memory, disks, pools, images, files and transfers.
-        </CardDescription>
+      <CardHeader className="illo-card">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle id={TITLE_ID}>Units</CardTitle>
+            <CardDescription>
+              How sizes read across the console: memory, disks, pools, images, files and transfers.
+            </CardDescription>
+          </div>
+          <UnitsIllustration size="sm" className="-mt-1" />
+        </div>
       </CardHeader>
       <CardContent className="space-y-3">
         <div role="radiogroup" aria-labelledby={TITLE_ID} className="grid gap-2 sm:grid-cols-2">

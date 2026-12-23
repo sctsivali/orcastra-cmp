@@ -43,6 +43,7 @@ import { useRowFocus } from "@/hooks/use-row-focus";
 import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 
 /**
@@ -332,7 +333,7 @@ function ImagesContent() {
                   // The actions column moves with the role.
                   colSpan={columnCount}
                   icon={ImageIcon}
-                  illustration={filters.activeFilterCount > 0 ? undefined : ImagesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : ImagesIllustration}
                   title={filters.activeFilterCount > 0 ? "No images found" : "No images yet"}
                   description={
                     filters.activeFilterCount > 0

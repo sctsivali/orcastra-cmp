@@ -62,6 +62,8 @@ import { currentQuery, replaceQuery } from "@/lib/url-state";
 import { formatDateTimeSeconds, formatRelativeTime, toMillis } from "@/lib/utils";
 import { Role } from "@/types/rbac";
 import type { TaskRecord } from "@/types/tasks";
+import { TasksIllustration } from "@/components/illustrations/scenes/activity";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // The full-page view of the task journal. The dock shows the newest 50 to 200 tasks; this page
 // reads a time window of up to 500 and filters, sorts and pages them client side like every
@@ -384,6 +386,7 @@ function OperationsContent() {
                 <TableEmptyRow
                   colSpan={COLUMN_COUNT}
                   icon={ListChecks}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : TasksIllustration}
                   title={filters.activeFilterCount > 0 ? "No task matches the current filters." : "No tasks in this range"}
                   description={
                     filters.activeFilterCount > 0

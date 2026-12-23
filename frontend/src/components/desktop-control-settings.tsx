@@ -49,6 +49,7 @@ import { ReadErrorState } from "@/components/ui/read-error-state";
 import { ShieldAlert } from "lucide-react";
 import type { DesktopControlPolicy } from "@/types/api";
 import { DesktopIllustration } from "@/components/illustrations/scenes/catalog";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 type Draft = {
   enabled: boolean;
@@ -243,7 +244,7 @@ export function DesktopControlSettings() {
         {orgsQuery.isLoading ? (
           <p className="text-sm text-muted-foreground" role="status">Loading organizations…</p>
         ) : orgsQuery.error && !orgsQuery.data ? (
-          <ReadErrorState noun="organizations" error={orgsQuery.error} onRetry={() => void orgsQuery.refetch()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="organizations" error={orgsQuery.error} onRetry={() => void orgsQuery.refetch()} />
         ) : organizations.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             You are not a member of an organization, so there is no consent to give here.
@@ -272,6 +273,7 @@ export function DesktopControlSettings() {
 
             {policyQuery.error && !policyQuery.data ? (
               <ReadErrorState
+                illustration={DisconnectedIllustration}
                 noun="desktop control consent"
                 error={policyQuery.error}
                 onRetry={() => void policyQuery.refetch()}

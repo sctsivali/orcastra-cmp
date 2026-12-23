@@ -11,6 +11,7 @@ import { RefreshButton } from "@/components/ui/refresh-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useNodeAvailability } from "@/hooks/use-lxd";
 import { clusterStatusMeta } from "@/lib/cluster-status";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 function AvailabilitySkeleton() {
   return (
@@ -64,6 +65,7 @@ export function TenantClusterStatusCards() {
       ) : isError ? (
         <EmptyState
           icon={WifiOff}
+          illustration={DisconnectedIllustration}
           title="Could not load cluster availability"
           description="Refresh to try the availability check again."
         />

@@ -48,6 +48,7 @@ import { TableToolbar } from "@/components/ui/table-toolbar";
 import { useTableFilters } from "@/hooks/use-table-filters";
 import { defineTable, fromSort } from "@/lib/table-filter";
 import { NodeLink } from "@/components/ui/node-link";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const IDENTITIES = defineTable<any>()({
   searchPlaceholder: "Search identities",
@@ -199,7 +200,7 @@ function IdentitiesContent() {
           {identities.length === 0 ? (
             <EmptyState illustration={KeyVaultIllustration} title="No identities found" />
           ) : sortedIdentities.length === 0 ? (
-            <EmptyState title="No identities match your search criteria" />
+            <EmptyState illustration={NoMatchIllustration} title="No identities match your search criteria" />
           ) : (
             <>
               <Table>

@@ -20,6 +20,7 @@ import { projectRowKey } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { ProjectsIllustration } from "@/components/illustrations/scenes/platform";
 import { INSTANCE_PAGE_SIZE, ProjectCard } from "./project-card";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 interface ProjectsSectionProps {
   projectsData: ProjectListResponse[] | undefined;
@@ -431,6 +432,7 @@ function ProjectsSectionContent({ projectsData, projectsLoading, projectsError, 
                 <div className="col-span-full">
                   <EmptyState
                     icon={FolderKanban}
+                    illustration={NoMatchIllustration}
                     title="No projects found"
                     description="Try a different search, or clear a filter."
                   />
@@ -442,12 +444,14 @@ function ProjectsSectionContent({ projectsData, projectsLoading, projectsError, 
                   {projectsError ? (
                     <EmptyState
                       icon={AlertTriangle}
+                      illustration={DisconnectedIllustration}
                       title="Could not load projects"
                       description="The request for the project list did not complete. Refresh to try again."
                     />
                   ) : allNodesUnreachable ? (
                     <EmptyState
                       icon={AlertTriangle}
+                      illustration={DisconnectedIllustration}
                       title="No cluster answered"
                       description="Every cluster in scope failed to report its projects, so this list is unknown rather than empty."
                     />

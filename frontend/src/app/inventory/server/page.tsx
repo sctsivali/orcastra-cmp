@@ -184,6 +184,7 @@ export default function ServerPage() {
           <CardContent>
             <EmptyState
               icon={Server}
+              illustration={DisconnectedIllustration}
               title="No server details to show"
               description={
                 reach.unreachable.length || reach.partial.length

@@ -5,8 +5,10 @@
 import { AlertCircle, Clock, RotateCcw } from "lucide-react";
 import { AuthBrandMark, BUILT_IN_NAME, useAuthFooterText } from "@/components/branding/auth-brand-mark";
 import { usePublicBranding } from "@/components/branding/public-branding-context";
+import { IllustrationFallback } from "@/components/illustrations/illustration-frame";
 import { LoadingLottie } from "@/components/loading-lottie";
 import { Button } from "@/components/ui/button";
+import { AccessGateIllustration, DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 export type ConsoleLinkNoticeTone = "opening" | "refused" | "ended";
 
@@ -23,6 +25,7 @@ export function ConsoleLinkNotice({
   const branding = usePublicBranding();
   const footer = useAuthFooterText();
   const name = branding?.app_name ?? BUILT_IN_NAME;
+  const Scene = tone === "ended" ? DisconnectedIllustration : AccessGateIllustration;
   return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-6 bg-background px-6 py-10 text-center">
       <AuthBrandMark withoutLogo="nothing" />
@@ -34,11 +37,14 @@ export function ConsoleLinkNotice({
           </>
         ) : (
           <>
-            {tone === "ended" ? (
-              <Clock className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-            ) : (
-              <AlertCircle className="mx-auto h-8 w-8 text-status-offline" aria-hidden="true" />
-            )}
+            <Scene size="md" className="mx-auto" />
+            <IllustrationFallback>
+              {tone === "ended" ? (
+                <Clock className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="mx-auto h-8 w-8 text-status-offline" aria-hidden="true" />
+              )}
+            </IllustrationFallback>
             <h1 className="text-base font-semibold text-balance">
               {tone === "ended" ? "Console Session Ended" : "Console Not Available"}
             </h1>

@@ -41,6 +41,7 @@ import type {
 } from "@/types";
 import { PoliciesIllustration } from "@/components/illustrations/scenes/onboarding";
 import { plural } from "@/lib/utils";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** Resolved once in the component, where the organization list is in scope. */
 interface PolicyContext {
@@ -325,7 +326,7 @@ function PolicyManagementSectionContent() {
             ) : policiesError && !policiesData ? (
               // A failed read must not show "No access policies yet", which would invite creating
               // policies that already exist.
-              <ReadErrorState noun="access policies" error={policiesError} onRetry={() => void refetchPolicies()} />
+              <ReadErrorState illustration={DisconnectedIllustration} noun="access policies" error={policiesError} onRetry={() => void refetchPolicies()} />
             ) : policies.length === 0 ? (
               <EmptyState
                 icon={ShieldCheck}
@@ -378,6 +379,7 @@ function PolicyManagementSectionContent() {
                       <TableEmptyRow
                         colSpan={POLICY_COLUMN_COUNT}
                         icon={ShieldCheck}
+                        illustration={NoMatchIllustration}
                         title="No policy matches the current filters"
                         description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(policies.length, "policy", "policies")}.`}
                         action={

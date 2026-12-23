@@ -73,6 +73,9 @@ import {
   sessionProtocolLabel,
   type SessionIntegration,
 } from "@/lib/session-display";
+import { ActivityIllustration } from "@/components/illustrations/scenes/activity";
+import { SessionsActiveIllustration } from "@/components/illustrations/scenes/kpi";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import {
   sessionConnectionStatusDisplay,
   type SessionConnectionStatus,
@@ -469,6 +472,7 @@ function ActiveSessionsTab() {
           {currentError && currentSessions.length === 0 ? (
             <EmptyState
               icon={WifiOff}
+              illustration={DisconnectedIllustration}
               title={currentError}
               action={<Button variant="outline" size="sm" onClick={() => void fetchSessions(true).catch(() => {})}>Retry</Button>}
             />
@@ -478,6 +482,7 @@ function ActiveSessionsTab() {
             currentSessions.length > 0 && filters.activeFilterCount > 0 ? (
               <EmptyState
                 icon={Terminal}
+                illustration={NoMatchIllustration}
                 title="No session matches the current filters"
                 description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(currentSessions.length, "session")}.`}
                 action={
@@ -489,6 +494,7 @@ function ActiveSessionsTab() {
             ) : (
               <EmptyState
                 icon={Terminal}
+                illustration={SessionsActiveIllustration}
                 title="No active sessions"
                 description="Sessions appear here when you connect to a console or terminal."
               />
@@ -839,6 +845,7 @@ function SessionHistoryTab() {
           {currentError && currentLogs.length === 0 ? (
             <EmptyState
               icon={WifiOff}
+              illustration={DisconnectedIllustration}
               title={currentError}
               action={<Button variant="outline" size="sm" onClick={() => void fetchLogs(true).catch(() => {})}>Retry</Button>}
             />
@@ -847,6 +854,7 @@ function SessionHistoryTab() {
           ) : sorted.length === 0 ? (
             <EmptyState
               icon={History}
+              illustration={currentLogs.length === 0 ? ActivityIllustration : NoMatchIllustration}
               title={currentLogs.length === 0 ? "No session history" : "No matching entries"}
               description={currentLogs.length === 0 ? "Your past sessions will appear here once you disconnect." : "Try adjusting your filter."}
             />

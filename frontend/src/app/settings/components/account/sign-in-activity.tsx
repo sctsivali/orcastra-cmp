@@ -20,6 +20,9 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { describeUserAgent } from "@/lib/user-agent";
 import { formatDateTime, toMillis } from "@/lib/utils";
 import { useAccountTable } from "./use-account-table";
+import { ActivityIllustration } from "@/components/illustrations/scenes/activity";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
+import { SignInIllustration } from "@/components/illustrations/scenes/account";
 
 const FIRST_READ = 20;
 // The most the server lists (services/account_sign_ins.MAX_HISTORY).
@@ -108,12 +111,17 @@ export function SignInActivity() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Sign-In Activity</CardTitle>
-        <CardDescription>
-          Every sign-in to this dashboard from the last {retentionDays} days. If you see one you do not
-          recognise, change your password at your identity provider and tell your administrator.
-        </CardDescription>
+      <CardHeader className="illo-card">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle>Sign-In Activity</CardTitle>
+            <CardDescription>
+              Every sign-in to this dashboard from the last {retentionDays} days. If you see one you do not
+              recognise, change your password at your identity provider and tell your administrator.
+            </CardDescription>
+          </div>
+          <SignInIllustration size="sm" className="-mt-1" />
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {query.isPending ? (
@@ -122,10 +130,11 @@ export function SignInActivity() {
             <Skeleton className="h-32 w-full" />
           </div>
         ) : query.isError ? (
-          <ReadErrorState noun="sign-ins" error={query.error} onRetry={() => void query.refetch()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="sign-ins" error={query.error} onRetry={() => void query.refetch()} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={LogIn}
+            illustration={ActivityIllustration}
             title="No sign-in recorded yet"
             description="Sign-ins are recorded from this version of Orcastra on. Your next sign-in will be listed here."
           />
@@ -157,6 +166,7 @@ export function SignInActivity() {
                     <TableEmptyRow
                       colSpan={SIGN_INS.columns.length}
                       icon={LogIn}
+                      illustration={NoMatchIllustration}
                       title="No sign-in matches the current filters"
                       action={
                         <Button variant="outline" size="sm" onClick={() => filters.clearAll()}>

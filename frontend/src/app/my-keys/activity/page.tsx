@@ -32,6 +32,8 @@ import { formatDateTime, formatCount } from "@/lib/utils";
 import { Role } from "@/types/rbac";
 import type { KeyActivityEntry } from "@/types/my-keys";
 import { activityLabel, clientText } from "../components/key-activity-line";
+import { ActivityIllustration } from "@/components/illustrations/scenes/activity";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // Every key's activity at once: the dashboard trail (created, downloaded, deleted, refused) and
 // what LXD did under each key's certificate. The server window is read whole, up to a ceiling,
@@ -203,9 +205,9 @@ function KeyActivityContent() {
           {isLoading ? (
             <LoadingLottiePage />
           ) : isError && !data ? (
-            <ReadErrorState noun="key activity" error={error} onRetry={() => void refetch()} />
+            <ReadErrorState noun="key activity" illustration={DisconnectedIllustration} error={error} onRetry={() => void refetch()} />
           ) : (data?.rows.length ?? 0) === 0 ? (
-            <EmptyState icon={Download} title="No key activity" description="Nothing was recorded for these keys in this time range." />
+            <EmptyState icon={Download} illustration={ActivityIllustration} title="No key activity" description="Nothing was recorded for these keys in this time range." />
           ) : (
             <>
               <Table data-testid="key-activity-table">
@@ -223,7 +225,7 @@ function KeyActivityContent() {
                 </TableHeader>
                 <TableBody>
                   {paged.length === 0 ? (
-                    <TableEmptyRow colSpan={8} title="No event matches the current filters" />
+                    <TableEmptyRow illustration={NoMatchIllustration} colSpan={8} title="No event matches the current filters" />
                   ) : (
                     paged.map((entry) => (
                       <TableRow key={entry.id} data-row-key={entry.id} data-kind={entry.kind}>

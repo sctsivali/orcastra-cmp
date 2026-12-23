@@ -45,6 +45,7 @@ import type {
   IntegrationOrganization, UserGroupEntry, UserGroupOrganization, UserGroupRole,
 } from "@/types";
 import { UsersIllustration } from "@/components/illustrations/scenes/onboarding";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * Every assigned user across every organization the caller runs, in one list that grows with the
@@ -287,7 +288,7 @@ function AssignedUsersPanelContent() {
             <span className="ml-2 text-muted-foreground">Loading users…</span>
           </div>
         ) : usersError && !users ? (
-          <ReadErrorState noun="users" error={usersError} onRetry={() => void refetchUsers()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="users" error={usersError} onRetry={() => void refetchUsers()} />
         ) : userRows.length === 0 ? (
           <EmptyState
             icon={Users}
@@ -316,6 +317,7 @@ function AssignedUsersPanelContent() {
                     <TableEmptyRow
                       colSpan={USER_COLUMN_COUNT + (isAdmin ? 1 : 0)}
                       icon={Users}
+                      illustration={NoMatchIllustration}
                       title="No user matches the current filters"
                       description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(userRows.length, "user")}.`}
                       action={

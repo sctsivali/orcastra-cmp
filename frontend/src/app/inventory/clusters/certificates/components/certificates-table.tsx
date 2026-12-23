@@ -12,6 +12,7 @@ import type { CertificateInfo } from "@/types/api";
 
 import { certToTime } from "./certificate-helpers";
 import { CertificateRow } from "./certificate-row";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 export const CERTIFICATES = defineTable<CertificateInfo>()({
   searchPlaceholder: "Search cluster, endpoint or fingerprint",
@@ -123,6 +124,7 @@ export function CertificatesTable({
           <TableEmptyRow
             colSpan={COLUMNS}
             icon={ShieldCheck}
+            illustration={NoMatchIllustration}
             title="No certificate matches the current filters"
             description={`${plural(activeFilterCount, "filter")} active on ${plural(total, "certificate")}.`}
             action={

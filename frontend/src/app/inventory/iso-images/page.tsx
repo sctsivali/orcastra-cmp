@@ -48,6 +48,7 @@ import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { IsoImagesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** One key for a row and for the upload dialog's report of what it wrote. */
 const isoRowKey = (v: { node?: string | null; project?: string | null; pool?: string | null; name: string }) =>
@@ -378,7 +379,7 @@ function IsoImagesContent() {
               {paginated.length === 0 ? (
                 // A filtered-empty list gets its own row: "yet" with a scene would read as a first run.
                 filters.activeFilterCount > 0 ? (
-                  <TableEmptyRow colSpan={columnCount} icon={Disc} title="No ISO images match the filters" />
+                  <TableEmptyRow colSpan={columnCount} icon={Disc} illustration={NoMatchIllustration} title="No ISO images match the filters" />
                 ) : (
                   <TableEmptyRow
                     colSpan={columnCount}

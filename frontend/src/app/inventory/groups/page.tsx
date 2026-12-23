@@ -67,6 +67,7 @@ import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { plural } from "@/lib/utils";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // filter-coverage: no project dimension. permissions[].url carries ?project= when LXD scopes
 // it (projectsFromUsedBy parses that shape), but group permissions in practice are `/1.0`
@@ -301,6 +302,7 @@ function GroupsContent() {
                   <TableEmptyRow
                     colSpan={6}
                     icon={Users}
+                    illustration={NoMatchIllustration}
                     title="No groups found"
                     description={
                       filters.activeFilterCount > 0

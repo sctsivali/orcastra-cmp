@@ -22,6 +22,7 @@ import {
   hostCpuReading,
   throttleReading,
 } from "@/components/system-resources/rates";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 /** Two consecutive answers, kept together so a delta never straddles a render. */
 interface Samples {
@@ -87,7 +88,7 @@ export function SystemResourceUsagePanel() {
     return (
       <Card>
         <CardContent className="pt-6">
-          <ReadErrorState noun="dashboard host figures" error={error} onRetry={() => void refreshNow().catch(() => undefined)} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="dashboard host figures" error={error} onRetry={() => void refreshNow().catch(() => undefined)} />
         </CardContent>
       </Card>
     );

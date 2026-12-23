@@ -30,6 +30,8 @@ import { EMPTY_VALUE, plural } from "@/lib/utils";
 import type { CredentialSource } from "@/types/credential-sources";
 import { CredentialSourceDialog } from "./credential-source-dialog";
 import { CredentialSourceTestDialog } from "./credential-source-test-dialog";
+import { KeyVaultIllustration } from "@/components/illustrations/scenes/catalog";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const formatLabel = (source: CredentialSource) => FORMAT_EXAMPLE[source.format]?.label ?? source.format;
 const readableLabel = (source: CredentialSource) => (source.enabled ? "On" : "Off");
@@ -149,12 +151,13 @@ function CredentialSourcesContent() {
     body = <Skeleton className="h-32 rounded-lg" />;
   } else if (sourcesQuery.error && !sourcesQuery.data) {
     body = (
-      <ReadErrorState noun="credential sources" error={sourcesQuery.error} onRetry={() => void sourcesQuery.refetch()} />
+      <ReadErrorState illustration={DisconnectedIllustration} noun="credential sources" error={sourcesQuery.error} onRetry={() => void sourcesQuery.refetch()} />
     );
   } else if (sources.length === 0) {
     body = (
       <EmptyState
         icon={FileKey2}
+        illustration={KeyVaultIllustration}
         title="No credential sources yet"
         description="Add the file an app image writes its first-login credentials to. Until then, keys with instance.credentials can read nothing."
         action={addButton}
@@ -186,6 +189,7 @@ function CredentialSourcesContent() {
               <TableEmptyRow
                 colSpan={6}
                 icon={FileKey2}
+                illustration={NoMatchIllustration}
                 title="No source matches the current filters"
                 description={`${plural(filters.activeFilterCount, "filter")} active`}
               />

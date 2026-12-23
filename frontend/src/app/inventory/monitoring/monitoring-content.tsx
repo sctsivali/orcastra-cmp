@@ -177,6 +177,7 @@ import { platformWarnings } from "@/lib/alarm-counts";
 import { AlarmStatisticsCard } from "./components/alarm-statistics-card";
 import { ResourceUtilizationCard, capacityScope } from "./components/resource-utilization-card";
 import { StoragePoolsCard } from "./components/storage-pools-card";
+import { EmptyClustersIllustration } from "@/components/illustrations/scenes/onboarding";
 
 const CHART_COLORS = {
   cpu: "#3b82f6",
@@ -2073,7 +2074,7 @@ export default function MonitoringContent() {
               <NodeCard key={node.node_name} node={node} displayName={labelOf(node.node_name)} />
             ))}
             {filteredNodes.length === 0 && (
-              <EmptyState icon={Server} title="No clusters connected" className="col-span-full py-8" />
+              <EmptyState icon={Server} illustration={EmptyClustersIllustration} title="No clusters connected" className="col-span-full py-8" />
             )}
           </div>
         </CardContent>

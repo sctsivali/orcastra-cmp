@@ -57,6 +57,7 @@ import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { plural } from "@/lib/utils";
 import { PoliciesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // Rows are the shared NetworkACLInfo type; a local copy would drift from what the API sends.
 /** One key for a row and for the dialog's report of what it wrote. */
@@ -271,7 +272,7 @@ function NetworkACLsContent() {
                 <TableEmptyRow
                   colSpan={(nodes.length > 0 ? 8 : 7) + (canManageACL ? 1 : 0)}
                   icon={ShieldCheck}
-                  illustration={filters.activeFilterCount > 0 ? undefined : PoliciesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : PoliciesIllustration}
                   title={filters.activeFilterCount > 0 ? "No network ACLs found" : "No network ACLs yet"}
                   description={
                     filters.activeFilterCount > 0

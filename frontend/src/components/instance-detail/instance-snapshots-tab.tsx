@@ -267,7 +267,7 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
             </TableHeader>
             <TableBody>
               {paginated.length === 0 ? (
-                <TableEmptyRow colSpan={6} icon={History} title="No snapshots on this page" />
+                <TableEmptyRow colSpan={6} icon={History} illustration={SnapshotsIllustration} title="No snapshots on this page" />
               ) : (
                 paginated.map((snapshot) => (
                   <TableRow key={snapshot.name}>

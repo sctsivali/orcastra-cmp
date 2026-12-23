@@ -29,7 +29,7 @@ const { auth } = NextAuth({ ...authConfig, callbacks: { ...authConfig.callbacks,
  * renders, which then reports its own pages; the static baseline in next.config.js sends the same
  * directives instead, and the request keeps the policy that carries the nonce.
  */
-function withContentSecurityPolicy(request: NextRequest): NextResponse {
+function withContentSecurityPolicy(request: NextRequest, rewriteTo?: URL): NextResponse {
   const nonce = newNonce();
   const mode = scriptPolicyMode(process.env.CSP_SCRIPT_POLICY);
   const { enforced, reportOnly } = contentSecurityPolicies({
@@ -41,7 +41,8 @@ function withContentSecurityPolicy(request: NextRequest): NextResponse {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", mode === "enforce" ? enforced : reportOnly);
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  const init = { request: { headers: requestHeaders } };
+  const response = rewriteTo ? NextResponse.rewrite(rewriteTo, init) : NextResponse.next(init);
   if (mode === "enforce") response.headers.set("Content-Security-Policy", enforced);
   response.headers.set("Content-Security-Policy-Report-Only", reportOnly);
   return response;
@@ -68,10 +69,12 @@ const authMiddleware = auth((request) => {
   }
 
   // App Router may stream a not-found page with HTTP 200. Unknown Settings paths are rejected
-  // before rendering so clients that check status codes see the 404.
+  // before rendering so clients that check status codes see the 404, by way of an address no route
+  // answers: that is what makes Next send app/not-found.tsx with the status. The browser keeps
+  // the address it asked for.
   if (request.nextUrl.pathname.startsWith("/settings/") &&
       !isSettingsTab(request.nextUrl.pathname.slice("/settings/".length))) {
-    return new NextResponse("Not found", { status: 404 });
+    return withContentSecurityPolicy(request, new URL("/no-such-page", request.nextUrl));
   }
 
   return withContentSecurityPolicy(request);

@@ -6,7 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { AccessGateIllustration } from "@/components/illustrations/scenes/states";
+import { AccessGateIllustration, DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 import { LoadingLottieMedium, LoadingLottiePage } from "@/components/loading-lottie";
 import { PageReadError, ReadErrorState } from "@/components/ui/read-error-state";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -416,6 +416,7 @@ function MigrationCenterContent() {
               <TabsContent key={tab.view} value={tab.view} className="mt-0">
                 {jobsUnavailable ? (
                   <ReadErrorState
+                    illustration={DisconnectedIllustration}
                     noun="migration jobs"
                     error={jobsQuery.error}
                     onRetry={() => void jobsQuery.refetch()}
@@ -438,6 +439,7 @@ function MigrationCenterContent() {
             <TabsContent value="drafts" className="mt-0">
               {plansQuery.isError && !plansQuery.data ? (
                 <ReadErrorState
+                  illustration={DisconnectedIllustration}
                   noun="migration drafts"
                   error={plansQuery.error}
                   onRetry={() => void plansQuery.refetch()}

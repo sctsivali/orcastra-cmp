@@ -20,6 +20,8 @@ import { useTableFilters } from "@/hooks/use-table-filters";
 import { defineTable, fromSort } from "@/lib/table-filter";
 import { formatDateTimeSeconds, formatLabel } from "@/lib/utils";
 import type { MigrationJob } from "@/types/migrations";
+import { MigrationIllustration } from "@/components/illustrations/scenes/activity";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import {
   activeRetentionDeadline,
   endpointLabel,
@@ -144,6 +146,7 @@ function MigrationJobTableContent({
             <TableEmptyRow
               colSpan={9}
               icon={Route}
+              illustration={jobs.length ? NoMatchIllustration : MigrationIllustration}
               title={jobs.length ? "No migration matches the active filters" : emptyTitle}
               description={jobs.length ? "Clear or adjust the filters to see other jobs." : emptyDescription}
             />

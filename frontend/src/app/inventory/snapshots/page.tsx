@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { EmptyState } from "@/components/ui/empty-state";
-import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import { SnapshotsIllustration } from "@/components/illustrations/scenes/onboarding";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { TableToolbar } from "@/components/ui/table-toolbar";
@@ -224,17 +224,20 @@ function SnapshotsContent() {
           title: "No cluster answered",
           description:
             "Nothing could be read right now, so this is not an empty fleet. The banner above names the clusters that did not answer.",
+          illustration: DisconnectedIllustration,
         }
       : filters.activeFilterCount > 0
         ? {
             title: "No snapshots here",
             description: "No snapshot matches the current filters.",
+            illustration: NoMatchIllustration,
           }
         : unreachableNodes.length > 0
           ? {
               title: "No snapshots here",
               description:
                 "The clusters that answered hold none. The banner above names the ones that did not.",
+              illustration: SnapshotsIllustration,
             }
           : {
               title: "No snapshots here",

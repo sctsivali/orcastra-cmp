@@ -50,6 +50,7 @@ import { NodeLink } from "@/components/ui/node-link";
 import { CreateKeyDialog } from "./components/create-key-dialog";
 import { KeyActivityDialog } from "./components/key-activity-dialog";
 import { DeleteKeyDialog, KeyStats } from "./components/key-stats-and-delete";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 
 // important: byte-identical to SHARED_CLUSTER_DETAIL in backend/app/core/whole_cluster_access.py.
@@ -380,6 +381,7 @@ function MyKeysContent() {
             ) : (
               <EmptyState
                 icon={Key}
+                illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : KeyVaultIllustration}
                 title="No keys found"
                 description={
                   filters.activeFilterCount > 0

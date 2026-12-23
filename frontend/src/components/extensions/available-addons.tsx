@@ -16,6 +16,7 @@ import { useTableSort } from "@/hooks/use-table-sort";
 import { defineTable, fromSort } from "@/lib/table-filter";
 import type { ExtensionDetail } from "@/types/api";
 import { plural } from "@/lib/utils";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * Catalogue page sizes. Each divides by one, two and three columns, so a full page of cards never
@@ -119,6 +120,7 @@ function AvailableAddonsContent({
     return (
       <EmptyState
         icon={RotateCcw}
+        illustration={DisconnectedIllustration}
         title="Could not load the catalogue"
         description={error.message}
         action={
@@ -164,6 +166,7 @@ function AvailableAddonsContent({
       {paginated.length === 0 ? (
         <EmptyState
           icon={Puzzle}
+          illustration={NoMatchIllustration}
           title="No add-on matches the current filters"
           description={`${plural(filters.activeFilterCount, "filter")} active`}
           action={
