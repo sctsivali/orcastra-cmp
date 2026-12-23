@@ -40,6 +40,51 @@ make mini-build                      # svlct/orcastra-dashboard-mini:{backend,fr
 make mini-up                         # MINI_PROJECT=orcastra-mini by default
 ```
 
+Or in one command on a host with Docker (`mini/install.sh` wraps `mini/install.py`, standard
+library only):
+
+```bash
+make mini-install MINI_HOST=192.168.1.20 MINI_INSTALL_FLAGS="--auto-unseal --flow"
+```
+
+The installer writes `.env.mini` (mode 600; a rerun keeps every secret and follows a new
+`--host`/`--port`), copies the templates into `config/`, makes a self-signed LAN certificate when
+none exists, starts the stack, initialises and unseals Vault and sets up the PKI the dashboard
+signs client certificates with. `make mini-env` writes only the env file.
+
+### Vault auto-unseal (`--auto-unseal`, profile `auto-unseal`)
+
+The installer keeps the threshold of unseal shares in `config/vault/unseal-keys/` (mode 600) and
+the `vault-unsealer` service unseals Vault after every restart. Shares on the same disk as Vault
+protect against nothing but a stopped container: it is the convenience choice for a trial or a
+lab. Without the flag the shares are printed once and Vault is unsealed by hand.
+
+### Orcastra Flow (`--flow`, profile `flow`)
+
+Orcastra Flow, the official Orcastra add-on, gives a Mini a public address
+`<slug>.flow.orcastra.io` without publishing the LXD cluster. An Administrator opens
+**Orcastra Flow** in the sidebar and selects **Connect to Orcastra Flow**; Flow signs them in and
+sends the browser back with a one-time code (OAuth code + PKCE). The backend keeps the agent's
+credentials in `config/flow/` (mode 600) and `orca-flow-agent` opens the tunnel.
+
+- The tunnel is TLS passthrough. The agent forwards to nginx's `8443` listener (PROXY protocol,
+  never published on the host); TLS, the client certificate and sign-in end in this Mini, so Flow
+  sees no plaintext.
+- nginx sets `X-Orcastra-Via` (`lan` on 443, `flow` on 8443) on every request and overwrites the
+  browser's own. The first Administrator is never enrolled through the tunnel, and while a Mini is
+  connected only a request nginx marked `lan` enrolls.
+- **Disconnect** deletes the credentials and revokes the instance at Flow.
+
+### Updates from Orcastra Flow
+
+`make mini-updater-install` installs `orcastra-mini-updater` as a systemd path unit on the host. Flow
+drops a signed request in `config/flow/updates/`; the updater checks the Ed25519 signature against
+`config/flow/update-signing.pub`, the instance, a validity window of at most 24 hours, a single-use
+nonce and that the version is newer. It then backs up the database to `/var/backups/orcastra-mini`,
+pulls and restarts the backend and frontend, waits for health and rolls back to the previous version
+when they do not come up. The result is in `config/flow/update-status.json`. The agent itself never
+reaches Docker.
+
 ## Keeping Mini current
 
 Every CMP release is merged into this branch:
