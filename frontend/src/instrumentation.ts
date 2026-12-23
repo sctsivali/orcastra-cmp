@@ -1,11 +1,19 @@
-// Runs once when the Next.js server starts. It reports a session secret still at the env
+// Runs once when the Next.js server starts. It turns on compression for the API's JSON
+// (lib/server/compress-api-json.ts) and reports a session secret still at the env
 // template's placeholder, or too short, by name only: NEXTAUTH_SECRET signs every session cookie,
 // and the template's value is public. Reported rather than refused, like the backend's
 // SECRET_KEY check (backend/app/core/secret_hygiene.py), so an upgrade never stops on it.
 const MIN_SECRET_LENGTH = 32;
 
-export function register(): void {
-  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+export async function register(): Promise<void> {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { installApiJsonCompression } = await import("@/lib/server/compress-api-json");
+    installApiJsonCompression();
+    reportSessionSecret();
+  }
+}
+
+function reportSessionSecret(): void {
   const secret = process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET ?? "";
   let problem: string | null = null;
   if (!secret) problem = "is not set";

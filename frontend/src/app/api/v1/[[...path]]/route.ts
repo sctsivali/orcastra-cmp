@@ -8,9 +8,9 @@
  * Content-Length/Content-Encoding still describe the compressed body, which truncates it in the
  * browser. buildForwardHeaders asks the backend for `identity` so the body streams through
  * unbuffered. Next (15.5.29 and later, the GHSA-pc58-hwjq-p385 fix) drops content-length,
- * content-encoding and transfer-encoding from every route handler response, so the browser leg
- * is always a chunked, unencoded body: this handler cannot compress it, and the edge in front of
- * the deployment (Cloudflare, nginx) is where compression belongs. Because the body streams, a
+ * content-encoding and transfer-encoding from every route handler response, so this handler hands
+ * over a plain body. The server compresses the JSON among them afterwards
+ * (lib/server/compress-api-json.ts); everything else leaves unencoded. Because the body streams, a
  * backend failure mid-body reaches the client truncated instead of as the 502 JSON below.
  */
 import { NextRequest, NextResponse } from "next/server";
