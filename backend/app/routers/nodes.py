@@ -5,6 +5,7 @@ Provides endpoints for monitoring node connectivity.
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 import logging
+import time
 import asyncio
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from app.models.schemas import (
     GpuCardListResponse,
 )
 from app.services.lxd import status as lxd_status
+from app.services.lxd import status_share
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.services.lxd_service import (
     LXDService,
@@ -199,7 +201,9 @@ async def get_nodes_status(
     cache = get_cache_manager()
 
     async def build() -> Built:
-        statuses = await lxd_service.check_nodes_status_async()
+        # A list that only expired reuses what the collector read this cycle; Refresh never does.
+        known, known_at = ({}, None) if fresh else status_share.take(cache, lxd_service.get_node_names())
+        statuses = await lxd_service.check_nodes_status_async(known=known)
         # important: check before anything is cached, or an unreadable registry with nothing
         # known is cached for 180 s as an empty fleet with all_connected=True.
         require_known_registry([status.name for status in statuses])
@@ -208,13 +212,15 @@ async def get_nodes_status(
         # apply_cluster_filter(cert_manager.list_clusters()) set.
 
         # important: stamped here, where the fan-out finished, and carried through the cache
-        # verbatim. Restamping on a cached read would report a three-minute-old body as current.
+        # verbatim. Restamping on a cached read would report a three-minute-old body as current. With
+        # shared statuses it is the time of the oldest one, and the entry expires that much sooner.
+        read_at = time.time() if known_at is None else known_at
         response = NodesStatusResponse(
             nodes=statuses,
             all_connected=all(node.connected for node in statuses),
-            collected_at=datetime.now(timezone.utc),
+            collected_at=datetime.fromtimestamp(read_at, timezone.utc),
         )
-        return Built(value=response, body=response.model_dump(), fresh_for=180)
+        return Built(value=response, body=response.model_dump(), fresh_for=180 - int(time.time() - read_at))
 
     served = await swr.serve(
         cache=cache,

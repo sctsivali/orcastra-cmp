@@ -39,6 +39,7 @@ from app.services.monitoring_usage import (
     select_consumers,
     summary as usage_summary,
 )
+from app.services.lxd import status_share
 from app.services.lxd.cpu_allocation import allocation_ratio
 from app.services.lxd_service import (
     LXDService,
@@ -162,7 +163,10 @@ async def get_monitoring_dashboard(
 
         # The fleet's instances and every cluster's status, in parallel, each status read
         # bounded on its own (services/monitoring_sweep.py).
+        read_started, capacity_before = time.time(), status_share.generation(cache)
         fleet = await read_fleet(lxd_service, timer)
+        if scope_key == COLLECTED_SCOPE_KEY:
+            status_share.publish(cache, fleet.statuses, started=read_started, before=capacity_before)
         all_vms, connected_nodes = fleet.vms, fleet.connected
         node_statuses_list = fleet.statuses
         # An unreadable registry with nothing known is not a fleet of zeros. The background

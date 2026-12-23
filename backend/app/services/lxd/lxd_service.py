@@ -353,13 +353,18 @@ class LXDService:
                 error=str(e)
             )
     
-    async def check_nodes_status_async(self) -> List[NodeStatus]:
-        """Check connection status for all nodes in parallel (async version)."""
+    async def check_nodes_status_async(self, known: Optional[Dict[str, NodeStatus]] = None) -> List[NodeStatus]:
+        """Connection status of every node in the caller's scope, read in parallel.
+
+        `known` holds statuses read a moment ago (status_share); those clusters are not asked again.
+        """
         settings = get_settings()
-        node_names = self.get_node_names()
+        known = known or {}
+        all_names = self.get_node_names()
+        node_names = [name for name in all_names if name not in known]
         
         if not node_names:
-            return []
+            return [known[name] for name in all_names]
         
         loop = asyncio.get_event_loop()
         tasks = [
@@ -389,7 +394,10 @@ class LXDService:
             else:
                 result.append(status)
         
-        return result
+        if not known:
+            return result
+        read = {status.name: status for status in result}
+        return [known.get(name) or read[name] for name in all_names]
     
     def get_node_resources(self, node_name: str) -> Dict[str, Any]:
         """Resources of one node, aggregated over its members when the host is clustered.

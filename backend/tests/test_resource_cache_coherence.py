@@ -156,7 +156,7 @@ def test_capacity_read_racing_an_instance_change_is_not_cached(monkeypatch) -> N
     manager = CacheManager(redis_url=None)
 
     class Service:
-        async def check_nodes_status_async(self):
+        async def check_nodes_status_async(self, known=None):
             manager.invalidate_instance_cache()
             return []
 

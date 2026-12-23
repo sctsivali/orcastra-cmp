@@ -73,7 +73,7 @@ class _Fleet:
         self.statuses = statuses
         self.cert_manager = None
 
-    async def check_nodes_status_async(self):
+    async def check_nodes_status_async(self, known=None):
         return list(self.statuses)
 
 

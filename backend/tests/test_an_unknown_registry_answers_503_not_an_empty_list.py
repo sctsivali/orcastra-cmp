@@ -82,7 +82,7 @@ class _Fleet:
     def get_node_names(self):
         return list(self.names)
 
-    async def check_nodes_status_async(self):
+    async def check_nodes_status_async(self, known=None):
         return []
 
     async def read_fleet_inventory(self):
