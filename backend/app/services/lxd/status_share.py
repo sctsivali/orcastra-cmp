@@ -14,14 +14,12 @@ import logging
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app.core.cache import CAPACITY_GENERATION_KIND, get_resource_list_generation
+from app.core.cache import CAPACITY_GENERATION_KIND, SHARED_STATUS_KEY, get_resource_list_generation
 from app.models.schemas import NodeStatus
 from app.services.lxd import health
 
 logger = logging.getLogger(__name__)
 
-# Under `nodes:`, so every sweep of the cluster status lists clears it too.
-SHARED_STATUS_KEY = "nodes:shared:v1"
 # Longer than one collector cycle (a sweep plus its 30 s pause).
 SHARED_STATUS_MAX_AGE_SECONDS = 90
 
@@ -42,6 +40,9 @@ def publish(cache: Any, statuses: Iterable[NodeStatus], *, started: float, befor
             {"at": started, "generation": before, "statuses": rows},
             ttl=SHARED_STATUS_MAX_AGE_SECONDS,
         )
+    else:
+        # Nobody answered: the reading before this one must not go on saying they do.
+        cache.delete("api_responses", SHARED_STATUS_KEY)
 
 
 def take(cache: Any, names: List[str]) -> Tuple[Dict[str, NodeStatus], Optional[float]]:
@@ -57,9 +58,14 @@ def take(cache: Any, names: List[str]) -> Tuple[Dict[str, NodeStatus], Optional[
     if body.get("generation") != generation(cache) or (isinstance(changed_at, float) and at <= changed_at):
         return {}, None
     rows = body.get("statuses") or {}
+    failures = health.failure_times()
+
+    def failed_since(name: str) -> bool:
+        # The failure itself, not only the trip: a trip lapses before the reading does.
+        return health.is_tripped(name) or failures.get(name, 0.0) >= at
+
     try:
-        # A cluster that failed since is asked again: the breaker knows it before the next sweep.
-        taken = {n: NodeStatus(**rows[n]) for n in names if n in rows and not health.is_tripped(n)}
+        taken = {n: NodeStatus(**rows[n]) for n in names if n in rows and not failed_since(n)}
     except Exception as exc:  # noqa: BLE001 - an unreadable share costs a read, never the page
         logger.warning("Ignoring the shared cluster statuses: %s", exc)
         return {}, None

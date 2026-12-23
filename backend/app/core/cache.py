@@ -63,6 +63,9 @@ SNAPSHOT_SIZES_KEY_PREFIX = "snapshot_sizes:host="
 RESOURCE_LIST_GENERATION_KEY_PREFIX = "resource_list_generation"
 CACHE_CLEAR_GENERATION_KEY = "cache_clear_generation"
 CAPACITY_GENERATION_KIND = "capacity"
+# The collector's cluster statuses (services/lxd/status_share.py). Under `nodes:`, so every sweep of
+# the cluster status lists clears it too.
+SHARED_STATUS_KEY = "nodes:shared:v1"
 # When a cache family was last superseded (CacheManager.supersede). Outside every `<kind>:` sweep.
 SUPERSEDED_KEY_PREFIX = "superseded"
 # Longer than any response entry lives (core/swr.py: soft TTL plus CONFIG_MAX_STALE_SECONDS).
@@ -679,6 +682,7 @@ class CacheManager:
         The per-cluster resource bodies are not served through core/swr.py, so they are cleared.
         """
         self.supersede(CAPACITY_GENERATION_KIND)
+        self.delete("api_responses", SHARED_STATUS_KEY)
         self.delete_pattern("lxd_resources", f"{MICROCLOUD_RESOURCES_CACHE_PREFIX}:*")
         self.delete_pattern("lxd_resources", f"{MEMBER_RESOURCES_CACHE_PREFIX}:*")
 
@@ -736,6 +740,7 @@ class CacheManager:
             failures.append(exc)
         for namespace, pattern in (
             ("api_responses", f"{NODES_STATUS_CACHE_KEY}*"),
+            ("api_responses", f"{SHARED_STATUS_KEY}*"),
             ("api_responses", f"{REGIONS_OVERVIEW_CACHE_KEY}*"),
             ("lxd_resources", f"{MICROCLOUD_RESOURCES_CACHE_PREFIX}:*"),
             ("lxd_resources", f"{MEMBER_RESOURCES_CACHE_PREFIX}:*"),

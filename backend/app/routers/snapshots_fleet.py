@@ -204,6 +204,9 @@ async def list_fleet_snapshots(
         in_scope = sorted(lxd_service.get_node_names())
         nodes_to_query = [host] if host is not None else in_scope
         request_started = time.monotonic()
+        manager = getattr(lxd_service, "connection_manager", None)
+        # Before the fan-out: a cluster that first fails during it is not a known outage.
+        down_before = {name for name in in_scope if known_down(name, manager) is not None}
 
         async def _gather(node: str):
             return await run_blocking(
@@ -329,8 +332,7 @@ async def list_fleet_snapshots(
         whole = not unreachable_nodes and not partial
         # A cluster known to be down is the full answer, and its recovery supersedes this list. One
         # that only failed this read may have snapshots the next read will show.
-        manager = getattr(lxd_service, "connection_manager", None)
-        settled = not partial and all(known_down(name, manager) for name in unreachable_nodes)
+        settled = not partial and set(unreachable_nodes) <= down_before
         return Built(
             value=response,
             body=response.model_dump(),

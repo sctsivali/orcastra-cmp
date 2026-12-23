@@ -118,6 +118,10 @@ COLLECTED_SCOPE_KEY = "dashboard:scope=all"
 COLLECTED_DASHBOARD_TTL = 120
 
 
+# A dashboard built from older statuses is still kept this long, so one page's reads share it.
+_MIN_FRESH_SECONDS = 5
+
+
 def _dashboard_ttl(scope_key: str) -> int:
     return COLLECTED_DASHBOARD_TTL if scope_key == COLLECTED_SCOPE_KEY else _DASHBOARD_CACHE_TTL
 
@@ -469,6 +473,8 @@ async def get_monitoring_dashboard(
         # would only keep host figures at rest under its key.
         if (
             connected_nodes
+            # A point is stamped now, and shared statuses are up to a sweep old.
+            and not known
             and not tenant_acl_active()
             and _resource_generation(cache, _MONITORING_CACHE_KIND) == monitoring_generation
             and claim_history_slot(
@@ -514,11 +520,11 @@ async def get_monitoring_dashboard(
         # refused by swr.serve through the monitoring generation.
         if not connected_nodes:
             logger.warning("Not caching monitoring dashboard: no cluster answered")
-        return Built(
-            value=response,
-            body=response.model_dump(),
-            fresh_for=_dashboard_ttl(scope_key) if connected_nodes else None,
-        )
+        # Shared statuses have used up part of the TTL already.
+        ttl = _dashboard_ttl(scope_key)
+        if known_at is not None:
+            ttl = max(_MIN_FRESH_SECONDS, ttl - int(time.time() - known_at))
+        return Built(value=response, body=response.model_dump(), fresh_for=ttl if connected_nodes else None)
 
     # The collector rebuilds through here with fresh=True every cycle. swr.serve reads the cache
     # before any lock, so a reader never waits behind that rebuild; only a real miss or another

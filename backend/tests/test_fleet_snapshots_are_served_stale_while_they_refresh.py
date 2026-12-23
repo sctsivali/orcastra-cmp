@@ -88,10 +88,10 @@ def test_a_reachability_change_clears_the_list(monkeypatch):
     assert service.reads == 2
 
 
-@pytest.mark.parametrize("known,window", [("offline", swr.CONFIG_MAX_STALE_SECONDS), (None, None)])
-def test_only_an_outage_already_known_keeps_the_long_window(monkeypatch, known, window):
-    """A cluster that merely failed this read may have snapshots the next one shows."""
-    from app.routers import snapshots_fleet
+@pytest.mark.parametrize("known_before", [True, False])
+def test_only_an_outage_already_known_keeps_the_long_window(monkeypatch, known_before):
+    """A cluster that first failed during this read may have snapshots the next one shows."""
+    from app.services.lxd import health
 
     manager = _manager()
     service = _SnapshotService(manager, invalidate_during_read=False)
@@ -100,13 +100,19 @@ def test_only_an_outage_already_known_keeps_the_long_window(monkeypatch, known, 
 
     def read_cluster(lxd_service, host, project):
         if host == "mc-down":
+            health.record_failure(host, "no answer")
             raise LXDConnectionError("no answer")
         return read(lxd_service, host, project)
 
     service.read_cluster = read_cluster
-    monkeypatch.setattr(snapshots_fleet, "known_down", lambda name, manager=None: known if name == "mc-down" else None)
-    with _snapshot_client(manager, service, monkeypatch) as client:
-        body = client.get("/snapshots").json()
+    health.clear("mc-down")
+    if known_before:
+        health.record_failure("mc-down", "no answer")
+    try:
+        with _snapshot_client(manager, service, monkeypatch) as client:
+            body = client.get("/snapshots").json()
+    finally:
+        health.clear("mc-down")
     assert body["unreachable_nodes"] == ["mc-down"]
     [entry] = [unwrap(v) for k, (v, _) in manager.memory_cache.cache.items() if "snapshots_fleet:list" in k]
-    assert entry.max_stale == window
+    assert entry.max_stale == (swr.CONFIG_MAX_STALE_SECONDS if known_before else None)

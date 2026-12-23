@@ -161,6 +161,14 @@ def _pool_reading(client: Any, cluster_id: str, pool: Any) -> Optional[PoolReadi
         return None
 
 
+def _pool_readings(client: Any, cluster_id: str, pools: List[Any]) -> List[PoolReading]:
+    """The space of every pool that reports it, read side by side."""
+    readings = map_in_threads(
+        lambda pool: _pool_reading(client, cluster_id, pool), pools, width=POOL_READS_AT_ONCE
+    )
+    return [reading for reading in readings if reading is not None]
+
+
 async def build_regions_overview(
     lxd_service: LXDService,
     fresh: bool = False,
@@ -308,13 +316,7 @@ async def build_regions_overview(
                                     try:
                                         pools = client.storage_pools.all()
                                         storage_drivers.update(pool.driver for pool in pools)
-                                        region_pool_readings = [
-                                            reading for reading in map_in_threads(
-                                                lambda pool: _pool_reading(client, cluster_id, pool),
-                                                pools, width=POOL_READS_AT_ONCE,
-                                            )
-                                            if reading is not None
-                                        ]
+                                        region_pool_readings = _pool_readings(client, cluster_id, pools)
                                     except Exception:
                                         pass
                                     region_storage = summarise_cluster_storage(region_pool_readings)

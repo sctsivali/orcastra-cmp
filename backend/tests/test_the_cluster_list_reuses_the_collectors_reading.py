@@ -135,3 +135,30 @@ def test_refresh_reads_every_cluster(monkeypatch, cache):
     _, built = read_list(monkeypatch, cache, service, fresh=True)
     assert sorted(service.asked) == ["a", "b"]
     assert built.fresh_for == 180
+
+
+def test_a_sweep_nobody_answered_retires_the_reading_before_it(cache):
+    share(cache, "a", ago=30)
+    status_share.publish(
+        cache, [status("a", connected=False)], started=time.time(), before=status_share.generation(cache)
+    )
+    assert status_share.take(cache, ["a"]) == ({}, None)
+
+
+def test_a_failure_after_the_reading_outlasts_the_breakers_trip(cache, monkeypatch):
+    share(cache, "a", "b", ago=80)
+    failed = {"a": time.time() - 65, "b": time.time() - 85}
+    monkeypatch.setattr(health, "failure_times", lambda: failed)
+    assert set(status_share.take(cache, ["a", "b"])[0]) == {"b"}
+
+
+@pytest.mark.parametrize("write", [
+    lambda c: c.invalidate_capacity_cache(), lambda c: c.supersede_capacity(),
+])
+def test_a_write_removes_the_reading_even_if_its_token_is_lost(cache, write):
+    share(cache, "a")
+    write(cache)
+    for key in list(cache.memory_cache.cache):
+        if "resource_list_generation" in key or "superseded" in key:
+            cache.memory_cache.delete(key)
+    assert status_share.take(cache, ["a"]) == ({}, None)

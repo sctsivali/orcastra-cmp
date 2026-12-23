@@ -55,10 +55,11 @@ def test_a_pool_the_tenant_cannot_see_is_never_read(monkeypatch):
 
 
 def test_a_region_reads_its_pools_side_by_side(together):
-    from app.core.blocking import map_in_threads
+    import inspect
 
     client = SimpleNamespace(api=SimpleNamespace(
         storage_pools={n: SimpleNamespace(resources=SimpleNamespace(get=None)) for n in NAMES}
     ))
-    readings = map_in_threads(lambda pool: regions._pool_reading(client, "nuc1", pool), _pools(), width=4)
-    assert [r.name if r else None for r in readings] == ["hdd", "nvme", None]
+    readings = regions._pool_readings(client, "nuc1", _pools())
+    assert [r.name for r in readings] == ["hdd", "nvme"]
+    assert "_pool_readings(client, cluster_id, pools)" in inspect.getsource(regions.build_regions_overview)

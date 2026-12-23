@@ -187,11 +187,13 @@ def test_a_visitors_dashboard_names_the_time_of_a_shared_status(monkeypatch, fre
     """The collector and Refresh pass fresh: they read every cluster and stamp the read itself."""
     import time
 
+    from app.core.cache_envelope import unwrap
     from app.routers import monitoring
     from tests.test_monitoring_member_cache_generation_fences import (
         _GenerationCache,
         _MetadataStore,
         _scoped,
+        _stored_points,
     )
 
     service = _Service(FleetInventory([row("web", host="a")], ["a"], [], {}), [_online("a")])
@@ -216,3 +218,6 @@ def test_a_visitors_dashboard_names_the_time_of_a_shared_status(monkeypatch, fre
 
     age = time.time() - result.timestamp.timestamp()
     assert (asked, round(age, -1)) == ((["a"], 0) if fresh else ([], 50))
+    assert _stored_points(cache) == (1 if fresh else 0), "an older reading is not charted as current"
+    [entry] = [e for e in map(unwrap, cache.store.values()) if e.fresh_for is not None]
+    assert entry.fresh_for == (monitoring._dashboard_ttl(_scoped("dashboard")) if fresh else 5)
