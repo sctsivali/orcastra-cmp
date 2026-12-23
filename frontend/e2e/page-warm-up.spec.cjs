@@ -46,6 +46,20 @@ test("an idle page reads the other menus once, in turn, and never asks for fresh
   expect(seen.most(), "one menu at a time; a menu may need two reads").toBeLessThanOrEqual(2);
 });
 
+test("reloading the page does not read the other menus again", async ({ page, context }) => {
+  await authenticate(context, "partner", { idleWarmUp: true });
+  await installInventoryHardeningFixtures(page, "partner");
+  const seen = await record(page);
+  await page.goto("/inventory/storage-volumes");
+  await expect.poll(() => seen.calls.some((call) => call.path.startsWith("/regions")), { timeout: 25_000 }).toBe(true);
+  const read = () => seen.calls.filter((call) => /^\/(networks|ipam|profiles|images|snapshots)$/.test(call.path)).length;
+  const before = read();
+  expect(before).toBeGreaterThan(0);
+  await page.reload();
+  await page.waitForTimeout(12_000);
+  expect(read(), "the server still holds these lists").toBe(before);
+});
+
 test("hiding and showing the tab during a read keeps one read at a time", async ({ page, context }) => {
   await authenticate(context, "partner", { idleWarmUp: true });
   await installInventoryHardeningFixtures(page, "partner");
@@ -95,5 +109,8 @@ test("a list served from the cache states when the clusters were read", async ({
   await installInventoryHardeningFixtures(page, "partner");
   await record(page);
   await page.goto("/inventory/storage-volumes");
-  await expect(page.getByText(/40m ago|40 min/).first()).toBeVisible();
+  const age = page.getByText(/40m ago|40 min/).first();
+  // A phone has no room for the label and keeps the time on the refresh button.
+  if (page.viewportSize().width < 640) await expect(age).toBeAttached();
+  else await expect(age).toBeVisible();
 });
