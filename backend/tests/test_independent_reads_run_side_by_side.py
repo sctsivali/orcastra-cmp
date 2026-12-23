@@ -50,6 +50,20 @@ def test_a_failure_reaches_the_caller():
         map_in_threads(read, [1, 2, 3])
 
 
+def test_a_failure_drops_the_calls_still_waiting():
+    """A sealed Vault refuses every key: the caller must not wait for all of them to say so."""
+    calls = []
+
+    def read(item):
+        calls.append(item)
+        threading.Event().wait(0.01)
+        raise RuntimeError("sealed")
+
+    with pytest.raises(RuntimeError, match="sealed"):
+        map_in_threads(read, range(200), width=2)
+    assert len(calls) < 50
+
+
 @pytest.mark.parametrize("broken,ids,complete", [(None, ["a", "b", "c"], True), ("b", ["a", "c"], False)])
 def test_a_key_that_cannot_be_read_makes_the_roster_partial(broken, ids, complete):
     def vault_read(path):

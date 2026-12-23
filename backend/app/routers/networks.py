@@ -119,14 +119,12 @@ NETWORK_MAX_IN_FLIGHT_PER_CLUSTER = 1
 
 
 def _invalidate_network_lists() -> None:
-    """A network write changes the networks list and the gateway rows IPAM shows for it.
-
-    Both are cleared; otherwise IPAM shows a stale gateway row until its 120 s TTL runs out.
-    """
+    """A network write changes the networks list, its gateway rows in IPAM and its ACLs' `used_by`."""
     cache = get_cache_manager()
     # One family per call: some cache stand-ins accept a single kind.
     cache.invalidate_resource_cache("networks")
     cache.invalidate_resource_cache("ipam")
+    cache.invalidate_resource_cache("network_acls")
 
 
 async def _run_network_blocking(

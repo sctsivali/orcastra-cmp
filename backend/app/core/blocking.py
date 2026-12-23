@@ -376,7 +376,11 @@ def map_in_threads(fn: Callable[[Any], T], items: Iterable[Any], *, width: int =
         return [fn(item) for item in work]
     with ThreadPoolExecutor(max_workers=min(width, len(work)), thread_name_prefix="map") as pool:
         futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in work]
-        return [future.result() for future in futures]
+        try:
+            return [future.result() for future in futures]
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
 
 async def run_to_completion(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:

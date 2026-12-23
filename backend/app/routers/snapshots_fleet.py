@@ -41,7 +41,7 @@ from app.routers.instance_snapshots import (
 )
 from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.lxd import health
-from app.services.lxd.fanout import complete_reasons, down_text, known_down
+from app.services.lxd.fanout import DEGRADED_CACHE_TTL, complete_reasons, down_text, known_down
 
 logger = logging.getLogger(__name__)
 
@@ -326,11 +326,12 @@ async def list_fleet_snapshots(
             logger.warning("Not caching fleet snapshots: no cluster answered")
         # A scope naming no cluster is cheap to read again, so it is not cached either, and the
         # warning above stays quiet for a tenant whose ACL grants nothing.
+        whole = not unreachable_nodes and not partial
         return Built(
             value=response,
             body=response.model_dump(),
-            fresh_for=_CACHE_TTL if answered else None,
-            max_stale=CONFIG_MAX_STALE_SECONDS,
+            fresh_for=(_CACHE_TTL if whole else min(_CACHE_TTL, DEGRADED_CACHE_TTL)) if answered else None,
+            max_stale=CONFIG_MAX_STALE_SECONDS if whole else None,
         )
 
     # Stale-while-revalidate: nothing polls this list, so with a plain TTL nearly every visit would

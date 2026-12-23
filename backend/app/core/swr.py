@@ -210,6 +210,7 @@ async def _build_and_store(
     finally:
         _building.reset(token)
     if built.fresh_for is None:
+        _end_long_window(cache, key, base_key.partition(":")[0], started, generation, before)
         return built
     if get_scope_cache_key(base_key) != key:
         # The scope this read computed with is not the one its key names. Never write it.
@@ -241,6 +242,41 @@ async def _build_and_store(
         if delete is not None:
             delete(NAMESPACE, key)
     return built
+
+
+def _end_long_window(
+    cache: Any, key: str, family: str, started: float, generation: Optional[Callable[[], Any]], before: Any
+) -> None:
+    """Stop showing an old list for the rest of its hour once a newer read could not be kept.
+
+    A cluster now refuses, or answered in part, so the answer is not cached. The entry falls back to
+    the default window; one known to predate a change goes at once.
+    """
+    entry, _ = _read(cache, key)
+    delete = getattr(cache, "delete", None)
+    if entry is None or delete is None or (entry.build_started_at or 0.0) > started:
+        return
+    if _superseded(cache, family, entry):
+        delete(NAMESPACE, key)
+        return
+    if entry.max_stale is None or entry.stored_at is None or entry.fresh_for is None:
+        return
+    left = int(entry.stored_at + entry.fresh_for + SWR_MAX_STALE_SECONDS - time.time())
+    if left <= 0:
+        delete(NAMESPACE, key)
+        return
+    cache.set(
+        NAMESPACE,
+        key,
+        wrap(
+            entry.value, stored_at=entry.stored_at, build_started_at=entry.build_started_at or 0.0,
+            fresh_for=entry.fresh_for,
+        ),
+        ttl=left,
+    )
+    # A mutation that swept the key between the read and the write above must win.
+    if generation is not None and generation() != before:
+        delete(NAMESPACE, key)
 
 
 def _schedule_refresh(

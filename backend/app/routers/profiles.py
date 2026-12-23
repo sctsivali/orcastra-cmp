@@ -274,6 +274,13 @@ async def _profile_write_target(
     return client, owner
 
 
+def _invalidate_profile_lists() -> None:
+    """A profile write changes the profile list and the `used_by` of what its devices name."""
+    cache = get_cache_manager()
+    for kind in ("profiles", "networks", "network_acls", "storage_pools", "storage_volumes"):
+        cache.invalidate_resource_cache(kind)
+
+
 async def _run_profile_blocking(
     function: Any,
     *args: Any,
@@ -306,7 +313,7 @@ async def _run_profile_blocking(
     except asyncio.CancelledError:
         await drain_key(_executor, host)
         # The worker ran to its end before the cancellation went on: a profile may have changed.
-        get_cache_manager().invalidate_resource_cache("profiles")
+        _invalidate_profile_lists()
         raise
 
 
@@ -337,7 +344,7 @@ def _lxd_status(exc: Exception) -> Optional[int]:
 def _refusal(exc: Exception, profile_name: str) -> HTTPException:
     """The daemon's own refusal as the operator should read it."""
     if isinstance(exc, OperationStillRunning):
-        clear_lists_while_a_write_lands(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
+        clear_lists_while_a_write_lands(_invalidate_profile_lists)
         return lxd_http_error(exc, "Profile", profile_name)
     status = _lxd_status(exc)
     text = str(exc)
@@ -653,7 +660,7 @@ async def create_profile(
         current_write().succeeded(description=request.description)
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
-        get_cache_manager().invalidate_resource_cache("profiles")
+        _invalidate_profile_lists()
         return {
             "success": True,
             "message": f"Profile {request.name} created successfully",
@@ -793,7 +800,7 @@ async def update_profile(
         current_write().succeeded()
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
-        get_cache_manager().invalidate_resource_cache("profiles")
+        _invalidate_profile_lists()
         return {
             "success": True,
             "message": f"Profile {profile_name} updated successfully",
@@ -899,7 +906,7 @@ async def delete_profile(
         current_write().succeeded()
         
         # Readers hold a cached list; without this the change is invisible until the TTL.
-        get_cache_manager().invalidate_resource_cache("profiles")
+        _invalidate_profile_lists()
         return {
             "success": True,
             "message": f"Profile {profile_name} deleted successfully"
@@ -914,7 +921,7 @@ async def delete_profile(
         current_write().failed(exc)
         if isinstance(exc, BlockingTimeout):
             # The delete may still land after this answer; clear the list once the worker ends.
-            exc.when_finished(lambda: get_cache_manager().invalidate_resource_cache("profiles"))
+            exc.when_finished(_invalidate_profile_lists)
         raise _profile_blocking_refusal(exc) from exc
     except Exception as e:
         _log_write_failure(f"Profile delete of {profile_name} on {host}", e)

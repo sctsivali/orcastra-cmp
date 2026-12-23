@@ -38,9 +38,7 @@ def test_every_mapping_answers_504(monkeypatch) -> None:
     cleared = []
     monkeypatch.setattr(networks, "_invalidate_network_lists", lambda: cleared.append("networks"))
     monkeypatch.setattr(storage_pools, "_invalidate_pool_lists", lambda: cleared.append("pools"))
-    monkeypatch.setattr(
-        profiles, "get_cache_manager", lambda: SimpleNamespace(invalidate_resource_cache=cleared.append)
-    )
+    monkeypatch.setattr(profiles, "_invalidate_profile_lists", lambda: cleared.append("profiles"))
     exc = _still_running()
     answers = [
         lxd_http_error(exc, "Image", "qa"),

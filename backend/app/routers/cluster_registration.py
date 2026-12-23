@@ -488,6 +488,9 @@ async def register_cluster(
         if cache:
             cache.invalidate_resource_cache("clusters", "regions")
             cache.invalidate_capacity_cache()
+            # A reused id must not open on the lists its previous registration left, should the
+            # clearance at deregistration have failed.
+            cache.invalidate_cluster_reachability(cluster_id)
             # The cluster list also reads the vault_list cache.
             vault_list_path = settings.vault_clusters_path.replace("/data/", "/metadata/")
             cache.delete("vault_list", vault_list_path)

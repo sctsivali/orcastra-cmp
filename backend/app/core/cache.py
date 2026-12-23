@@ -581,8 +581,12 @@ class CacheManager:
         A tenant's scoped keys already hash the ACL (org_scope.get_scope_cache_key), so a changed
         grant reads fresh keys anyway. This clears the shared lists that do not, and is the one
         call provisioning, revoke, the term sweeper and policy edits make.
+
+        important: a scope key names clusters and projects, not who holds them. A project deleted on
+        the cluster and provisioned again to someone else gives its new holder the old one's key, so
+        every list is cleared here, images included.
         """
-        self.invalidate_resource_cache("clusters", "projects", "regions", "warnings", "monitoring")
+        self.invalidate_resource_cache("clusters", "projects", "regions", "warnings", "monitoring", "images")
         self.invalidate_instance_cache()
         self.invalidate_availability_cache()
         self.delete_pattern("api_responses", "nodes:*")
@@ -671,6 +675,8 @@ class CacheManager:
         self.invalidate_instance_lists()
         self.invalidate_resource_cache("project_usage")
         self.supersede_storage("monitoring", "ipam", *INSTANCE_DEPENDENT_KINDS)
+        # One cluster's metrics are a plain entry, which a superseded mark does not reach.
+        self.delete_pattern("api_responses", "monitoring:node:*")
 
     def supersede_after_project_change(self) -> None:
         """The soft form of invalidate_project_caches."""

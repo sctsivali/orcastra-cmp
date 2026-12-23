@@ -200,7 +200,7 @@ def test_every_sweep_reaches_every_configuration_list() -> None:
     for sweep, extra in (
         (lambda m: m.invalidate_instance_cache(), set()),
         (lambda m: m.invalidate_after_external_write(), {"images"}),
-        (lambda m: m.invalidate_after_access_change(), set()),
+        (lambda m: m.invalidate_after_access_change(), {"images"}),
         (lambda m: m.invalidate_cluster_reachability("a"), {"images"}),
     ):
         manager = CacheManager(redis_url=None)
@@ -209,3 +209,30 @@ def test_every_sweep_reaches_every_configuration_list() -> None:
         sweep(manager)
         left = {k for k in lists | extra if manager.get("api_responses", f"{k}:list:e1:x") is not None}
         assert left == set(), left
+
+
+def test_a_write_clears_every_list_that_shows_its_used_by(monkeypatch) -> None:
+    """A network or profile names the ACLs, networks and pools it uses, and those lists show it back."""
+    from types import SimpleNamespace
+
+    from app.routers import networks, profiles
+
+    cleared: set = set()
+    manager = SimpleNamespace(invalidate_resource_cache=lambda *kinds, **_: cleared.update(kinds))
+    monkeypatch.setattr(networks, "get_cache_manager", lambda: manager)
+    networks._invalidate_network_lists()
+    assert cleared == {"networks", "ipam", "network_acls"}
+
+    cleared.clear()
+    monkeypatch.setattr(profiles, "get_cache_manager", lambda: manager)
+    profiles._invalidate_profile_lists()
+    assert cleared == {"profiles", "networks", "network_acls", "storage_pools", "storage_volumes"}
+
+
+def test_an_outside_change_clears_a_clusters_own_metrics() -> None:
+    from app.core.cache import CacheManager
+
+    manager = CacheManager(redis_url=None)
+    manager.set("api_responses", "monitoring:node:a:scope=x", {"old": True})
+    manager.supersede_after_instance_change()
+    assert manager.get("api_responses", "monitoring:node:a:scope=x") is None

@@ -166,7 +166,7 @@ def test_update_keeps_the_loop_responsive_and_all_daemon_work_in_bounded_workers
     assert result["success"] is True
     assert state.events == ["lock", "cluster-fence", "client", "owner", "project-fence",
                             "project-fence", "get", "acl", "put", "wait", "get", "invalidate",
-                            "invalidate", "unlock"]
+                            "invalidate", "invalidate", "unlock"]
     assert len(admitted) == 2
     for admission in admitted:
         assert admission["timeout"] == 90
@@ -179,7 +179,7 @@ def test_update_keeps_the_loop_responsive_and_all_daemon_work_in_bounded_workers
     assert all(call["params"] == {"project": "default"} for call in state.calls if call["name"] in {"get", "put"})
     assert state.puts[0]["timeout"] == (5, 60)
     assert state.waits == [{"timeout": 5, "project": "default"}]
-    assert set(state.invalidations) == {"networks", "ipam"}
+    assert set(state.invalidations) == {"networks", "ipam", "network_acls"}
 
 
 @pytest.mark.parametrize("fence", ["cluster", "project"])
@@ -278,7 +278,7 @@ def test_a_write_past_its_wall_clock_keeps_the_lock_and_answers_with_its_real_ou
     # answer, not a 504 that sends the operator to re-check a change the dashboard saw finish.
     result = asyncio.run(scenario())
     assert result["success"] is True
-    assert state.waits and set(state.invalidations) == {"networks", "ipam"}
+    assert state.waits and set(state.invalidations) == {"networks", "ipam", "network_acls"}
     assert state.events[-1] == "unlock"
     assert not state.lock
 
@@ -322,6 +322,6 @@ def test_cancellation_drains_the_worker_before_releasing_migration_admission(mon
                 await task
 
     asyncio.run(scenario())
-    assert state.waits and set(state.invalidations) == {"networks", "ipam"}
+    assert state.waits and set(state.invalidations) == {"networks", "ipam", "network_acls"}
     assert state.events[-1] == "unlock"
     assert not state.lock
