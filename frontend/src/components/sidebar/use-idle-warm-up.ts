@@ -4,7 +4,7 @@ import * as React from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { APIError } from "@/types";
-import type { RouteWarmer } from "./warm-routes";
+import { LIVE_ROUTES, type RouteWarmer } from "./warm-routes";
 
 // The page on screen comes first: nothing is warmed before it has had this long, and then only
 // while no read of its own is running.
@@ -60,7 +60,11 @@ export function useIdleWarmUp(
     let timer: number | undefined;
     let cancelIdle: (() => void) | undefined;
 
+    let reading = false;
+
     const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      cancelIdle?.();
       if (cancelled || run.stopped) return;
       timer = window.setTimeout(() => {
         cancelIdle = whenIdle(() => void step());
@@ -68,16 +72,22 @@ export function useIdleWarmUp(
     };
 
     const step = async () => {
-      if (cancelled || document.visibilityState !== "visible") return;
+      // A tab hidden and shown during a read must not start a second chain beside the first.
+      if (cancelled || reading || document.visibilityState !== "visible") return;
       if (queryClient.isFetching() > 0) return schedule(RETRY_MS);
-      const href = latest.current.hrefs.find((candidate) => latest.current.warmers[candidate] && !run.done.has(candidate));
+      const href = latest.current.hrefs.find(
+        (candidate) => latest.current.warmers[candidate] && !LIVE_ROUTES.has(candidate) && !run.done.has(candidate),
+      );
       if (!href) return;
       run.done.add(href);
+      reading = true;
       try {
         await latest.current.warmers[href]();
       } catch (error) {
         // Whatever else failed is read again, with its own error state, when its page opens.
         if (error instanceof APIError && error.status === 429) run.stopped = true;
+      } finally {
+        reading = false;
       }
       schedule(0);
     };

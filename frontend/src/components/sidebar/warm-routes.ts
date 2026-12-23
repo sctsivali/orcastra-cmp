@@ -16,12 +16,19 @@ export type RouteWarmer = () => Promise<unknown>;
 const LIST_STALE_MS = 120_000;
 const STATUS_STALE_MS = 30_000;
 
+/** Menus whose endpoint has no response cache: read on hover, never for a page nobody asked for. */
+export const LIVE_ROUTES: ReadonlySet<string> = new Set([
+  "/inventory/server",
+  "/inventory/identities",
+  "/inventory/groups",
+]);
+
 /**
  * The reads each route's page starts with, for the sidebar's hover and idle warm-up.
  *
  * important: every key comes from the same factory and every read from the same call the page's
  * hook uses (hooks/use-lxd.ts). A literal key warms an entry no page reads. No read here asks for
- * fresh data, so a warm-up is answered from the server's cache and never drives the clusters.
+ * fresh data.
  */
 export function buildPrefetchMap(
   queryClient: QueryClient,
@@ -29,7 +36,15 @@ export function buildPrefetchMap(
   canViewNodeInventory: boolean,
 ): Record<string, RouteWarmer> {
   const warm = (queryKey: QueryKey, queryFn: (read: Read) => Promise<unknown>, staleTime: number) =>
-    queryClient.fetchQuery({ queryKey, queryFn, staleTime, gcTime: KEEP_LIST_MS, retry: false });
+    queryClient.fetchQuery({
+      queryKey,
+      queryFn,
+      staleTime,
+      // Rows of configuration may wait half an hour for their page. A status is dropped after the
+      // client's default, so an old one is not what a page opens on.
+      ...(staleTime === LIST_STALE_MS ? { gcTime: KEEP_LIST_MS } : {}),
+      retry: false,
+    });
   const all = (...reads: Promise<unknown>[]) => Promise.all(reads);
 
   // The same read useInstances makes, pending deletes included, so a hover cannot warm the
@@ -123,7 +138,6 @@ export function buildPrefetchMap(
       canViewNodeInventory
         ? nodes()
         : warm(queryKeys.instanceSpecificationsFor(actorScope), (read) => api.instances.specifications(read), STATUS_STALE_MS),
-    "/my-keys": () => warm(queryKeys.myKeys, (read) => api.myKeys.list(undefined, undefined, read), STATUS_STALE_MS),
   };
 
   // The volumes page and the ISO page read the same list.

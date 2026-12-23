@@ -23,6 +23,14 @@ for (const href of hrefs) {
   if (!warmed && !EXEMPT[href]) failures.push(`${href} has no warm-up in warm-routes.ts and no stated exemption`);
   if (warmed && EXEMPT[href]) failures.push(`${href} is both warmed and exempt`);
 }
+// An endpoint without a response cache reads every cluster, so it is warmed on hover only.
+const live = [...(warm.match(/LIVE_ROUTES[^[]*\[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+for (const [href, group] of [["/inventory/server", "server"], ["/inventory/identities", "identities"], ["/inventory/groups", "groups"]]) {
+  if (warm.includes(`api.${group}.list`) && !live.includes(href)) failures.push(`${href} is not cached on the server and must stay in LIVE_ROUTES`);
+}
+if (!/!LIVE_ROUTES\.has\(candidate\)/.test(read("components/sidebar/use-idle-warm-up.ts"))) {
+  failures.push("the idle warm-up no longer skips LIVE_ROUTES");
+}
 if (/fresh: true/.test(warm)) failures.push("a warm-up asks for fresh data, which reads every cluster");
 if (/queryKey: \[|warm\(\s*\[/.test(warm)) failures.push("a warm-up uses a literal query key instead of the page's own factory");
 

@@ -58,6 +58,9 @@ function QueryInvalidationBridge() {
   return null;
 }
 
+// Longer than the last follow-up delay, shorter than the slowest list's own poll.
+const FOLLOW_UP_ROUND_MS = 60_000;
+
 /**
  * Ask again once the backend has replaced a stale answer (wasServedStale in lib/api.ts).
  *
@@ -66,7 +69,7 @@ function QueryInvalidationBridge() {
  * catches up when it is shown again, since not every list polls.
  */
 function convergeOnFreshData(getClient: () => QueryClient | undefined) {
-  const followUps = new Map<string, number>();
+  const followUps = new Map<string, { attempt: number; at: number }>();
   const waitingForVisible = new Set<string>();
   const refetchWhenVisible = (client: QueryClient, queryHash: string) => {
     waitingForVisible.add(queryHash);
@@ -88,10 +91,12 @@ function convergeOnFreshData(getClient: () => QueryClient | undefined) {
       followUps.delete(query.queryHash);
       return;
     }
-    const attempt = followUps.get(query.queryHash) ?? 0;
+    const last = followUps.get(query.queryHash);
+    // A later visit gets its own looks; the ones used up belong to the visit before it.
+    const attempt = last && Date.now() - last.at < FOLLOW_UP_ROUND_MS ? last.attempt : 0;
     const delay = STALE_FOLLOW_UP_DELAYS_MS[attempt];
     if (delay === undefined) return;
-    followUps.set(query.queryHash, attempt + 1);
+    followUps.set(query.queryHash, { attempt: attempt + 1, at: Date.now() });
     setTimeout(() => {
       const client = getClient();
       if (!client || client.getQueryCache().get(query.queryHash) !== query) return;

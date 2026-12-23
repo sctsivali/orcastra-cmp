@@ -7,7 +7,7 @@ const { installInventoryHardeningFixtures } = require("./support/inventory-harde
 
 const volumes = { total: 0, volumes: [], nodes: ["blizzard"], unreachable_nodes: [], collected_at: new Date().toISOString() };
 
-async function record(page, { status = 200, headers = {} } = {}) {
+async function record(page, { status = 200, headers = {}, delay = 60 } = {}) {
   const calls = [];
   let open = 0;
   let most = 0;
@@ -18,7 +18,7 @@ async function record(page, { status = 200, headers = {} } = {}) {
     calls.push({ path: url.pathname.replace("/api/v1", ""), query: url.search, cache: request.headers()["cache-control"] ?? null });
     open += 1;
     most = Math.max(most, open);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await new Promise((resolve) => setTimeout(resolve, delay));
     open -= 1;
     await route.fulfill({ status, headers, json: url.pathname.endsWith("/images") ? [] : { total: 0, items: [], networks: [], nodes: [], tasks: [], unreachable_nodes: [] } });
   });
@@ -40,7 +40,32 @@ test("an idle page reads the other menus once, in turn, and never asks for fresh
   expect(networks).toHaveLength(1);
   expect(networks[0].cache, "a whole-fleet configuration list may be an hour old").toBe("max-stale=3600");
   expect(seen.calls.every((call) => !call.query.includes("fresh=true"))).toBe(true);
+  // Everything left is read by now: the endpoints without a response cache wait for a hover.
+  await expect.poll(() => seen.calls.some((call) => call.path.startsWith("/regions")), { timeout: 25_000 }).toBe(true);
+  expect(seen.calls.filter((call) => /^\/(server|identities|groups)/.test(call.path))).toHaveLength(0);
   expect(seen.most(), "one menu at a time; a menu may need two reads").toBeLessThanOrEqual(2);
+});
+
+test("hiding and showing the tab during a read keeps one read at a time", async ({ page, context }) => {
+  await authenticate(context, "partner", { idleWarmUp: true });
+  await installInventoryHardeningFixtures(page, "partner");
+  const seen = await record(page, { delay: 6_000 });
+  await page.addInitScript(() => {
+    let state = "visible";
+    Object.defineProperty(document, "visibilityState", { get: () => state });
+    window.showTab = (shown) => {
+      state = shown ? "visible" : "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+  });
+  await page.goto("/inventory/storage-volumes");
+  const warmed = () => seen.calls.filter((call) => !/^\/(storage\/volumes|tasks)/.test(call.path));
+  await expect.poll(() => warmed().length, { timeout: 25_000 }).toBeGreaterThan(0);
+  for (let i = 0; i < 3; i += 1) {
+    await page.evaluate(() => { window.showTab(false); window.showTab(true); });
+  }
+  await expect.poll(() => new Set(warmed().map((call) => call.path)).size, { timeout: 25_000 }).toBeGreaterThan(1);
+  expect(seen.most()).toBeLessThanOrEqual(2);
 });
 
 test("a rate limit ends the idle reads", async ({ page, context }) => {

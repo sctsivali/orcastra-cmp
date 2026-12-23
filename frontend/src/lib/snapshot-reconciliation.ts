@@ -10,7 +10,7 @@
  */
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { api, isAuthActorSynchronized } from "@/lib/api";
+import { api, carryStaleMark, isAuthActorSynchronized } from "@/lib/api";
 import { readClock } from "@/lib/instance-reconciliation";
 import type { FleetSnapshotListResponse, SnapshotInfo } from "@/types/api";
 
@@ -82,7 +82,7 @@ export function withoutDeletedSnapshots<T extends SnapshotList>(
     name: row.name,
   }, readStartedAt));
   if (items.length === data.items.length) return data;
-  return { ...data, items, total: Math.max(0, data.total - (data.items.length - items.length)) };
+  return carryStaleMark(data, { ...data, items, total: Math.max(0, data.total - (data.items.length - items.length)) });
 }
 
 /** Run one snapshot list read and filter it through the deletes it may predate. */

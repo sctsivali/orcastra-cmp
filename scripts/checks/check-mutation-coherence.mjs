@@ -1170,6 +1170,36 @@ for (const absolutePath of sourceFiles(join(root, "frontend/src"))) {
   }
 }
 
+// A read nobody is watching (a sidebar warm-up) that began before a write must not land after it
+// as fresh. Run against the installed React Query, because the outcome depends on its cancel order.
+{
+  const frontendRequire = createRequire(join(root, "frontend/package.json"));
+  const typescript = frontendRequire("typescript");
+  const { QueryClient } = frontendRequire("@tanstack/react-query");
+  const source = readFileSync(join(root, "frontend/src/lib/mutation-coherence.ts"), "utf8");
+  const module = { exports: {} };
+  new Function("require", "module", "exports", typescript.transpileModule(source, {
+    compilerOptions: { target: typescript.ScriptTarget.ES2022, module: typescript.ModuleKind.CommonJS },
+  }).outputText)(frontendRequire, module, module.exports);
+  for (const held of [undefined, "older rows"]) {
+    const client = new QueryClient();
+    const queryKey = ["networks", "actor"];
+    if (held) client.setQueryData(queryKey, held, { updatedAt: 1 });
+    let answer;
+    const warm = client.fetchQuery({ queryKey, queryFn: () => new Promise((resolve) => { answer = resolve; }), staleTime: 1000 });
+    warm.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await module.exports.reconcileMutationImpact(client, "network.write");
+    answer("rows from before the write");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = client.getQueryState(queryKey);
+    if (state?.data !== held || (held && !state.isInvalidated)) {
+      failures.push("a warm-up read that began before a write was kept as fresh after it");
+    }
+    client.clear();
+  }
+}
+
 if (failures.length > 0) {
   console.error("Mutation coherence contract failed:");
   failures.forEach((failure) => console.error(`  ${failure}`));

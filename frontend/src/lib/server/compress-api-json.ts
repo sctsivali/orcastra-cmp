@@ -7,8 +7,10 @@ import { ServerResponse } from "node:http";
 //
 // important: opt-in per answer. Only a GET of JSON under /api/v1 qualifies: an event stream or a
 // download would sit in the compressor's buffer, and an answer that carries a secret must not have
-// a length that depends on its content (BREACH). A path is left alone when any word below is in it.
-const SECRET_PATH = /auth|credential|key|secret|token|ticket|cert|vault|share|break-glass|console/i;
+// a length that depends on its content (BREACH). A path is left alone when any word below is in it:
+// endpoints about secrets, and those whose free-form LXD config can hold one. The session cookie is
+// SameSite=Lax, so another site cannot make the repeated reads that attack needs either way.
+const SECRET_PATH = /auth|credential|key|secret|token|ticket|cert|vault|share|break-glass|console|profile|network/i;
 const JSON_TYPE = /^application\/json\b/i;
 const INSTALLED = Symbol.for("orcastra.compress-api-json");
 
