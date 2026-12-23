@@ -38,8 +38,6 @@ import {
   ResourceCell,
   StartedCell,
   StatusCell,
-  TaskCancelDialog,
-  TaskDetailDialog,
   TaskIdCell,
   TaskRowActions,
   STATUS_ORDER,
@@ -49,7 +47,9 @@ import {
   kindLabel,
   taskStatusLabel,
 } from "@/components/task-panel";
-import { useTaskWindow } from "@/components/task-panel/hooks/use-tasks";
+import { TaskCancelDialog, TaskDetailDialog, preloadTaskDialogs } from "@/components/lazy-dialogs";
+import { useOpenedOnce, usePreloadWhenIdle } from "@/hooks/use-deferred-dialog";
+import { DEFAULT_TASK_WINDOW_MS, useTaskWindow } from "@/components/task-panel/hooks/use-tasks";
 import { useTaskFeedState } from "@/components/task-panel/use-task-feed";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
@@ -76,7 +76,7 @@ const DEFAULT_RANGE: TimeRange = "24h";
 const HOUR_MS = 60 * 60 * 1000;
 const TIME_RANGES: readonly { value: TimeRange; label: string; ms: number }[] = [
   { value: "1h", label: "Last Hour", ms: HOUR_MS },
-  { value: "24h", label: "Last 24 Hours", ms: 24 * HOUR_MS },
+  { value: "24h", label: "Last 24 Hours", ms: DEFAULT_TASK_WINDOW_MS },
   { value: "7d", label: "Last 7 Days", ms: 7 * 24 * HOUR_MS },
   { value: "30d", label: "Last 30 Days", ms: 30 * 24 * HOUR_MS },
 ];
@@ -88,15 +88,8 @@ function parseRange(raw: string | null): TimeRange {
   return TIME_RANGES.some((option) => option.value === raw) ? (raw as TimeRange) : DEFAULT_RANGE;
 }
 
-/**
- * The window's lower bound as an ISO timestamp, floored to the minute. The server takes a
- * datetime; flooring keeps the React Query key stable across re-renders and a re-mount within
- * the same minute, so the window only grows while an operator reads the list.
- */
-function sinceIso(range: TimeRange): string {
-  const ms = TIME_RANGES.find((option) => option.value === range)?.ms ?? 24 * HOUR_MS;
-  const floored = Math.floor((Date.now() - ms) / 60_000) * 60_000;
-  return new Date(floored).toISOString();
+function windowMsFor(range: TimeRange): number {
+  return TIME_RANGES.find((option) => option.value === range)?.ms ?? DEFAULT_TASK_WINDOW_MS;
 }
 
 // Same columns as the dock's Tasks tab plus Finished, and no `id`: this is the only table on the
@@ -229,7 +222,6 @@ function OperationsContent() {
     },
     [pathname],
   );
-  const since = useMemo(() => sinceIso(range), [range]);
 
   // Holds the id rather than the row. The window is patched by feed frames and re-read on a
   // poll, so an open dialog tracks status through its own detail query and stays open when the
@@ -259,6 +251,9 @@ function OperationsContent() {
   const taskJournalUiIsCurrent = taskJournalUiActorScope === scopeKey;
   const currentDetailTaskId = taskJournalUiIsCurrent ? detailTaskId : null;
   const currentCancelTask = taskJournalUiIsCurrent ? cancelTask : null;
+  const detailMounted = useOpenedOnce(currentDetailTaskId !== null);
+  const cancelMounted = useOpenedOnce(currentCancelTask !== null);
+  usePreloadWhenIdle(preloadTaskDialogs);
 
   // This route can remain mounted through sign-out/sign-in. Hide actor-owned task ids during
   // the render before effects run, then discard both detail and destructive confirmation state.
@@ -270,7 +265,7 @@ function OperationsContent() {
     setCancelTask(null);
   }, [scopeKey]);
 
-  const query = useTaskWindow(since, feed.state === "connected");
+  const query = useTaskWindow(windowMsFor(range), feed.state === "connected");
   const rows = useMemo(() => query.data?.tasks ?? [], [query.data]);
   // Clusters the journal follower is not hearing from. What the journal already holds for them
   // is listed; what happened since the stream dropped is not, which is what the noun says.
@@ -446,21 +441,25 @@ function OperationsContent() {
         </CardContent>
       </Card>
 
-      <TaskDetailDialog
-        taskId={currentDetailTaskId}
-        open={taskJournalUiIsCurrent && currentDetailTaskId !== null}
-        onOpenChange={(next) => {
-          if (!next) closeTask();
-        }}
-        onCancel={setCancelTask}
-      />
-      <TaskCancelDialog
-        task={currentCancelTask}
-        open={taskJournalUiIsCurrent && currentCancelTask !== null}
-        onOpenChange={(next) => {
-          if (!next) setCancelTask(null);
-        }}
-      />
+      {detailMounted && (
+        <TaskDetailDialog
+          taskId={currentDetailTaskId}
+          open={taskJournalUiIsCurrent && currentDetailTaskId !== null}
+          onOpenChange={(next) => {
+            if (!next) closeTask();
+          }}
+          onCancel={setCancelTask}
+        />
+      )}
+      {cancelMounted && (
+        <TaskCancelDialog
+          task={currentCancelTask}
+          open={taskJournalUiIsCurrent && currentCancelTask !== null}
+          onOpenChange={(next) => {
+            if (!next) setCancelTask(null);
+          }}
+        />
+      )}
     </div>
   );
 }

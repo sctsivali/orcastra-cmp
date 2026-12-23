@@ -143,6 +143,8 @@ jobs:
         run: node scripts/checks/check-mutation-coherence.mjs .
       - name: Instance inventory freshness
         run: node scripts/checks/check-instance-freshness.mjs .
+      - name: Menu warm-up
+        run: node scripts/checks/check-page-warm-up.mjs .
       - name: Instance create orchestration
         run: node scripts/checks/check-instance-create-orchestration.mjs .
       - name: Image and ISO upload terminal durability

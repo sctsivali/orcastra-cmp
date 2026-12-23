@@ -4,7 +4,8 @@ import { useState, type ReactNode } from "react";
 import { Loader2, Unlock, RefreshCw, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TableLink } from "@/components/ui/table-link";
-import { UnsealVaultDialog } from "@/components/host-health/unseal-vault-dialog";
+import { UnsealVaultDialog, preloadUnsealVaultDialog } from "@/components/lazy-dialogs";
+import { useOpenedOnce } from "@/hooks/use-deferred-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useVaultStatus } from "@/hooks/use-vault-status";
 
@@ -66,6 +67,7 @@ export function VaultNotice() {
   const { state, status, checking, checkNow } = useVaultStatus();
   const { isAdmin } = usePermissions();
   const [unsealOpen, setUnsealOpen] = useState(false);
+  const unsealMounted = useOpenedOnce(unsealOpen);
   if (!state) return null;
 
   const { title, body } = isAdmin ? (ADMIN_COPY[state] ?? UNKNOWN_ADMIN_COPY) : OPERATOR_COPY;
@@ -98,7 +100,12 @@ export function VaultNotice() {
         </div>
         <div className="flex shrink-0 flex-wrap gap-2 self-start">
           {isAdmin && state === "sealed" && (
-            <Button size="sm" onClick={() => setUnsealOpen(true)}>
+            <Button
+              size="sm"
+              onPointerEnter={() => void preloadUnsealVaultDialog().catch(() => undefined)}
+              onFocus={() => void preloadUnsealVaultDialog().catch(() => undefined)}
+              onClick={() => setUnsealOpen(true)}
+            >
               <Unlock className="mr-2 h-4 w-4" aria-hidden="true" />
               Unseal Vault
             </Button>
@@ -109,7 +116,7 @@ export function VaultNotice() {
           </Button>
         </div>
       </div>
-      {isAdmin && <UnsealVaultDialog open={unsealOpen} onOpenChange={setUnsealOpen} />}
+      {isAdmin && unsealMounted && <UnsealVaultDialog open={unsealOpen} onOpenChange={setUnsealOpen} />}
     </div>
   );
 }

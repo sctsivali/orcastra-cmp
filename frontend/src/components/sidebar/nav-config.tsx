@@ -26,10 +26,6 @@ import {
   ArrowLeftRight,
   HeartPulse,
 } from "lucide-react";
-import type { QueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { readInstanceList } from "@/lib/instance-reconciliation";
-import { queryKeys, readStoragePools } from "@/hooks/use-lxd";
 import type { NavGroup, NavItem, PermissionFlags, RoleGate } from "./types";
 import { EDITION_NAV_GROUPS } from "./edition-nav";
 
@@ -159,78 +155,4 @@ export function filterGroups(groups: NavGroup[], perms: PermissionFlags): NavGro
     .filter((g) => roleAllowed(g.role, perms))
     .map((g) => ({ ...g, items: g.items.filter((i) => itemVisible(i, perms)) }))
     .filter((g) => g.items.length > 0);
-}
-
-// Route to prefetch: warms the React Query cache on sidebar hover. Co-located with the
-// config so prefetchKey values stay in sync with the routes they warm.
-export function buildPrefetchMap(
-  queryClient: QueryClient,
-  actorScope: string,
-  canViewNodeInventory: boolean,
-): Record<string, () => void> {
-  // The same read useInstances makes, pending deletes included, so a hover cannot warm the
-  // cache with a row that is being deleted.
-  const readFleet = ({ signal }: { signal: AbortSignal }) =>
-    readInstanceList(queryClient, actorScope, () =>
-      api.instances.list(undefined, undefined, undefined, undefined, undefined, { signal }),
-    );
-  return {
-    "/inventory": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.instancesFor(actorScope, undefined), queryFn: readFleet, staleTime: 30_000 });
-      queryClient.prefetchQuery({ queryKey: queryKeys.allProjectsFor(actorScope), queryFn: () => api.projects.listAll(), staleTime: 180_000 });
-      queryClient.prefetchQuery({ queryKey: queryKeys.clustersFor(actorScope, false), queryFn: () => api.clusters.list(false), staleTime: 120_000 });
-    },
-    "/inventory/instances": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.instancesFor(actorScope, undefined), queryFn: readFleet, staleTime: 30_000 });
-    },
-    "/inventory/monitoring": () => {
-      queryClient.prefetchQuery({
-        queryKey: ["monitoring", "dashboard", actorScope],
-        queryFn: () => api.monitoring.getDashboard(),
-        staleTime: 0,
-      });
-    },
-    // Every key below comes from queryKeys and every read from the same call the page's hook
-    // makes (hooks/use-lxd.ts); a literal key would warm an entry no page reads.
-    "/inventory/networks": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.networksFor(actorScope), queryFn: ({ signal }) => api.networks.list(undefined, undefined, { signal }), staleTime: 120_000 });
-    },
-    "/inventory/storage-pools": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.storagePoolsFor(actorScope), queryFn: ({ signal }) => readStoragePools(undefined, { signal }, canViewNodeInventory), staleTime: 120_000 });
-    },
-    "/inventory/storage-volumes": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.storageVolumesFor(actorScope), queryFn: ({ signal }) => api.storageVolumes.list(undefined, undefined, { signal }), staleTime: 120_000 });
-    },
-    "/inventory/images": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.imagesFor(actorScope), queryFn: ({ signal }) => api.images.listAll({ signal }), staleTime: 120_000 });
-    },
-    "/inventory/profiles": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.profilesFor(actorScope), queryFn: ({ signal }) => api.profiles.list(undefined, undefined, { signal }), staleTime: 120_000 });
-    },
-    "/inventory/ipam": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.ipamFor(actorScope), queryFn: ({ signal }) => api.ipam.list(undefined, { signal }), staleTime: 120_000 });
-    },
-    "/inventory/network-acls": () => {
-      queryClient.prefetchQuery({ queryKey: queryKeys.networkAclsFor(), queryFn: ({ signal }) => api.networkACLs.list(undefined, undefined, { signal }), staleTime: 120_000 });
-    },
-    "/regions": () => {
-      queryClient.prefetchQuery({ queryKey: ["regions", "overview"], queryFn: () => api.regions.getOverview(), staleTime: 60_000 });
-    },
-    "/": () => {
-      if (canViewNodeInventory) {
-        queryClient.prefetchQuery({
-          queryKey: queryKeys.nodesFor(actorScope),
-          queryFn: () => api.nodes.status(),
-          staleTime: 30_000,
-        });
-      } else {
-        queryClient.prefetchQuery({
-          queryKey: queryKeys.nodeAvailabilityFor(actorScope),
-          queryFn: () => api.nodes.availability(),
-          staleTime: 30_000,
-        });
-      }
-      queryClient.prefetchQuery({ queryKey: queryKeys.instancesFor(actorScope, undefined), queryFn: readFleet, staleTime: 30_000 });
-    },
-  };
 }

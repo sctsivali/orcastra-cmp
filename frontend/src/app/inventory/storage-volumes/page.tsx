@@ -2,6 +2,7 @@
 
 import type { StorageVolumeInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -219,7 +220,7 @@ function StorageVolumesContent() {
         </div>
         <RefreshButton
           label="Refresh storage volumes"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/storage/volumes", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>

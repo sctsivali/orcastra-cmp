@@ -24,7 +24,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { KeyVaultIllustration } from "@/components/illustrations/scenes/catalog";
 import { useToast } from "@/hooks/use-toast";
 import { useRefreshableQuery } from "@/hooks/use-refreshable-query";
-import { useAllProjects } from "@/hooks/use-lxd";
+import { queryKeys, useAllProjects } from "@/hooks/use-lxd";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { api } from "@/lib/api";
 import { myKeysActivityAPI } from "@/lib/my-keys-activity-api";
@@ -114,7 +114,7 @@ function MyKeysContent() {
     dataUpdatedAt } = useRefreshableQuery({
     // One unfiltered fetch, filtered client-side. A server-side search would cost a Vault round
     // trip and a cache entry per keystroke, and the tab and facet counts need the whole list.
-    queryKey: ["my-keys"],
+    queryKey: queryKeys.myKeys,
     queryFn: ({ fresh, signal }) => api.myKeys.list(undefined, undefined, { fresh, signal }) });
 
   // When each key last changed something; a separate read, so a slow journal never holds the list.
@@ -209,7 +209,7 @@ function MyKeysContent() {
         title: "Key generated" });
       setCreateDialogOpen(false);
       requestRowFocus("my-keys", created.id, created.name);
-      queryClient.invalidateQueries({ queryKey: ["my-keys"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.myKeys });
       refetch();
     },
     onError: (error: any) => {
@@ -228,7 +228,7 @@ function MyKeysContent() {
     onSuccess: () => {
       toast({
         title: "Key deleted" });
-      queryClient.invalidateQueries({ queryKey: ["my-keys"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.myKeys });
       refetch();
     },
     onError: (error: any) => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import dynamic from "next/dynamic";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { IllustrationPanel } from "@/components/illustrations/illustration-frame";
@@ -8,20 +9,40 @@ import { ExtensionsIllustration, KeyVaultIllustration } from "@/components/illus
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChevronRight, Activity, Settings2, Palette, Shield, UserRound, Users } from "lucide-react";
-import { DesktopControlSettings } from "@/components/desktop-control-settings";
-import { SystemResourceUsagePanel } from "@/components/system-resource-usage";
-import { OrgPersonalizationSettings } from "@/components/org-personalization-settings";
-import { ReleaseStatusCard } from "@/components/release/release-status-card";
-import { IntegrationsSections } from "@/components/integrations/integrations-sections";
-import { UserGroupsSettings } from "@/components/user-groups-settings";
 import { usePermissions } from "@/hooks/use-permissions";
 import { LoadingLottie } from "@/components/loading-lottie";
 import { ByteUnitsSettings } from "./components/byte-units-settings";
 import { CacheSettings } from "./components/cache-settings";
 import { useSettingsNotice } from "./components/settings-notice";
 import { isEveryRoleTab, settingsTabPath, type SettingsTab } from "./settings-tabs";
-import { AccountSettings } from "./components/account/account-settings";
 import { editionShows } from "@/lib/edition";
+
+// Each tab's code loads with the tab. Hovering or focusing a tab fetches it ahead of the click.
+const loadingTab = () => (
+  <div className="flex min-h-[30vh] items-center justify-center" role="status" aria-label="Loading settings">
+    <LoadingLottie />
+  </div>
+);
+const DesktopControlSettings = dynamic(() => import("@/components/desktop-control-settings").then((mod) => mod.DesktopControlSettings));
+const SystemResourceUsagePanel = dynamic(() => import("@/components/system-resource-usage").then((mod) => mod.SystemResourceUsagePanel), { loading: loadingTab });
+const OrgPersonalizationSettings = dynamic(() => import("@/components/org-personalization-settings").then((mod) => mod.OrgPersonalizationSettings), { loading: loadingTab });
+const ReleaseStatusCard = dynamic(() => import("@/components/release/release-status-card").then((mod) => mod.ReleaseStatusCard));
+const IntegrationsSections = dynamic(() => import("@/components/integrations/integrations-sections").then((mod) => mod.IntegrationsSections), { loading: loadingTab });
+const UserGroupsSettings = dynamic(() => import("@/components/user-groups-settings").then((mod) => mod.UserGroupsSettings), { loading: loadingTab });
+const AccountSettings = dynamic(() => import("./components/account/account-settings").then((mod) => mod.AccountSettings), { loading: loadingTab });
+
+const TAB_CODE: Partial<Record<SettingsTab, () => Promise<unknown>>> = {
+  account: () => import("./components/account/account-settings"),
+  integrations: () => import("@/components/integrations/integrations-sections"),
+  "user-groups": () => import("@/components/user-groups-settings"),
+  personalization: () => import("@/components/org-personalization-settings"),
+  "dashboard-host": () => import("@/components/system-resource-usage"),
+};
+
+function preloadOnIntent(tab: SettingsTab) {
+  const load = () => void TAB_CODE[tab]?.().catch(() => undefined);
+  return { onPointerEnter: load, onFocus: load };
+}
 
 export function SettingsView({ tab }: { tab: SettingsTab }) {
   const { navigate } = useNavigationProgress();
@@ -61,32 +82,32 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
             <Settings2 className="h-4 w-4 shrink-0" />
             <span>General</span>
           </TabsTrigger>
-          <TabsTrigger value="account" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+          <TabsTrigger value="account" {...preloadOnIntent("account")} className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <UserRound className="h-4 w-4 shrink-0" />
             <span>Account</span>
           </TabsTrigger>
           {/* isPartner is true for Administrators as well. */}
           {isPartner && (
-          <TabsTrigger value="integrations" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+          <TabsTrigger value="integrations" {...preloadOnIntent("integrations")} className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <Shield className="h-4 w-4 shrink-0" />
             <span>Integrations</span>
           </TabsTrigger>
           )}
           {isPartner && editionShows("settings.user-groups") && (
-          <TabsTrigger value="user-groups" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+          <TabsTrigger value="user-groups" {...preloadOnIntent("user-groups")} className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <Users className="h-4 w-4 shrink-0" />
             <span>User Groups</span>
           </TabsTrigger>
           )}
 
           {isPartner && (
-          <TabsTrigger value="personalization" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+          <TabsTrigger value="personalization" {...preloadOnIntent("personalization")} className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <Palette className="h-4 w-4 shrink-0" />
             <span>Personalization</span>
           </TabsTrigger>
           )}
           {isPartner && (
-          <TabsTrigger value="dashboard-host" className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+          <TabsTrigger value="dashboard-host" {...preloadOnIntent("dashboard-host")} className="gap-2 text-xs sm:text-sm px-3 sm:px-4 py-1.5">
             <Activity className="h-4 w-4 shrink-0" />
             <span>Dashboard Host</span>
           </TabsTrigger>

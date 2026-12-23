@@ -3,8 +3,10 @@
 import * as React from "react";
 import { useSession } from "next-auth/react";
 import { useLayout } from "@/components/layout-provider";
+import { TaskCancelDialog, TaskDetailDialog } from "@/components/lazy-dialogs";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { ToastAction } from "@/components/ui/toast";
+import { useOpenedOnce } from "@/hooks/use-deferred-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { useReadOnlyMode, useTaskJournalEnabled } from "@/hooks/use-read-only-mode";
@@ -17,8 +19,6 @@ import { DockResizeHandle, useDesktopViewport, useMaxDockHeight } from "./dock-r
 import { DockStrip } from "./dock-strip";
 import { useTaskSummary } from "./hooks/use-tasks";
 import { PanelSkeleton, skeletonRowsFor } from "./panel-skeleton";
-import { TaskCancelDialog } from "./task-cancel-dialog";
-import { TaskDetailDialog } from "./task-detail-dialog";
 import { isTerminal } from "./task-format";
 import { subscribeTaskFrames, useTaskFeed, type FeedState } from "./use-task-feed";
 
@@ -89,6 +89,8 @@ function TaskPanelInner() {
   const taskPanelUiIsCurrent = taskPanelUiActorScope === scopeKey;
   const currentDetailTaskId = taskPanelUiIsCurrent ? detailTaskId : null;
   const currentCancelTask = taskPanelUiIsCurrent ? cancelTask : null;
+  const detailMounted = useOpenedOnce(currentDetailTaskId !== null);
+  const cancelMounted = useOpenedOnce(currentCancelTask !== null);
   const currentAnnouncement = taskPanelUiIsCurrent ? announcement : "";
 
   // The shell survives sign-out/sign-in. Hide actor-owned task ids immediately, then discard
@@ -304,21 +306,25 @@ function TaskPanelInner() {
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {currentAnnouncement}
       </div>
-      <TaskDetailDialog
-        taskId={currentDetailTaskId}
-        open={taskPanelUiIsCurrent && currentDetailTaskId !== null}
-        onOpenChange={(next) => {
-          if (!next) setDetailTaskId(null);
-        }}
-        onCancel={setCancelTask}
-      />
-      <TaskCancelDialog
-        task={currentCancelTask}
-        open={taskPanelUiIsCurrent && currentCancelTask !== null}
-        onOpenChange={(next) => {
-          if (!next) setCancelTask(null);
-        }}
-      />
+      {detailMounted && (
+        <TaskDetailDialog
+          taskId={currentDetailTaskId}
+          open={taskPanelUiIsCurrent && currentDetailTaskId !== null}
+          onOpenChange={(next) => {
+            if (!next) setDetailTaskId(null);
+          }}
+          onCancel={setCancelTask}
+        />
+      )}
+      {cancelMounted && (
+        <TaskCancelDialog
+          task={currentCancelTask}
+          open={taskPanelUiIsCurrent && currentCancelTask !== null}
+          onOpenChange={(next) => {
+            if (!next) setCancelTask(null);
+          }}
+        />
+      )}
     </section>
   );
 }

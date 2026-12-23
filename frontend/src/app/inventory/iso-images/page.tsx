@@ -2,6 +2,7 @@
 
 import type { StorageVolumeInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useMemo, useRef, useState } from "react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -321,7 +322,7 @@ function IsoImagesContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh ISO images"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/storage/volumes", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Partner+ only; the upload endpoint requires Partner. */}

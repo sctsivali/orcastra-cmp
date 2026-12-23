@@ -182,6 +182,17 @@ export const queryKeys = {
   clustersFor: (actorScope: string, fresh: boolean) =>
     ["clusters", actorScope, { fresh }] as const,
   health: ["health"] as const,
+  warningsFor: (actorScope: string, host?: string) => ["warnings", actorScope, host] as const,
+  systemWarningsFor: (actorScope: string) => ["systemWarnings", actorScope] as const,
+  serverInfoFor: (actorScope: string, host?: string) => ["serverInfo", actorScope, host] as const,
+  identitiesFor: (actorScope: string, host?: string) => ["identities", actorScope, host] as const,
+  groupsFor: (actorScope: string, host?: string) => ["groups", actorScope, host] as const,
+  fleetSnapshotsFor: (host?: string, project?: string) =>
+    ["fleetSnapshots", host ?? null, project ?? null] as const,
+  monitoringDashboardFor: (actorScope: string) => ["monitoring", "dashboard", actorScope] as const,
+  instanceSpecificationsFor: (actorScope: string) => ["instanceSpecifications", actorScope] as const,
+  myKeys: ["my-keys"] as const,
+  regionsOverview: ["regions", "overview"] as const,
 };
 
 function useMonitoringScopeKey() {
@@ -1009,7 +1020,7 @@ export function useWarnings(host?: string, options: { enabled?: boolean } = {}) 
   const { isPartner } = usePermissions();
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   return useRefreshableQuery({
-    queryKey: ["warnings", scopeKey, host],
+    queryKey: queryKeys.warningsFor(scopeKey, host),
     queryFn: (read) => api.warnings.list(host, read),
     ...DYNAMIC_DATA_CONFIG,
     enabled: isAuthenticated && isPartner && (options.enabled ?? true),
@@ -1900,7 +1911,7 @@ export function useDeleteInstance() {
 export function useServerInfo(host?: string, enabled = true) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   return useRefreshableQuery({
-    queryKey: ["serverInfo", scopeKey, host],
+    queryKey: queryKeys.serverInfoFor(scopeKey, host),
     queryFn: (read) => api.server.list(host, read),
     ...STATIC_DATA_CONFIG,
     enabled: isAuthenticated && enabled,
@@ -1921,7 +1932,7 @@ export function useServerResources(host: string) {
 export function useIdentities(host?: string) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   return useRefreshableQuery({
-    queryKey: ["identities", scopeKey, host],
+    queryKey: queryKeys.identitiesFor(scopeKey, host),
     queryFn: (read) => api.identities.list(host, read),
     enabled: isAuthenticated,
     ...SEMI_STATIC_DATA_CONFIG,
@@ -1956,7 +1967,7 @@ export function useDeleteIdentity() {
 export function useGroups(host?: string) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   return useRefreshableQuery({
-    queryKey: ["groups", scopeKey, host],
+    queryKey: queryKeys.groupsFor(scopeKey, host),
     queryFn: (read) => api.groups.list(host, read),
     enabled: isAuthenticated,
     ...SEMI_STATIC_DATA_CONFIG,
@@ -2194,12 +2205,11 @@ export function useFacilitySuggestions() {
 export function useMonitoringDashboard(enabled: boolean = true, polling: boolean = true) {
   const scopeKey = useMonitoringScopeKey();
   return useRefreshableQuery({
-    queryKey: ["monitoring", "dashboard", scopeKey],
+    queryKey: queryKeys.monitoringDashboardFor(scopeKey),
     queryFn: (read) => api.monitoring.getDashboard(read),
     enabled,
     refetchInterval: polling ? POLL_MS.active : false,
     staleTime: 5000,
-    gcTime: 60 * 1000,
     refetchOnWindowFocus: polling,
     refetchIntervalInBackground: false,
     retry: 3,
@@ -2348,7 +2358,7 @@ export function useSystemWarnings(options: { enabled?: boolean } = {}) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   return useRefreshableQuery({
     enabled: isAuthenticated && isPartner && (options.enabled ?? true),
-    queryKey: ["systemWarnings", scopeKey],
+    queryKey: queryKeys.systemWarningsFor(scopeKey),
     // `read` carries `fresh`, so the second half of "Refresh all" on the warnings page makes a
     // new read instead of reusing the one in flight.
     queryFn: (read) => api.certificates.getSystemWarnings(read),
@@ -2360,7 +2370,7 @@ export function useSystemWarnings(options: { enabled?: boolean } = {}) {
 // Regions Hooks
 export function useRegionsOverview() {
   return useRefreshableQuery({
-    queryKey: ["regions", "overview"],
+    queryKey: queryKeys.regionsOverview,
     queryFn: (read) => api.regions.getOverview(read),
     refetchInterval: 120000,
     staleTime: 60000,
@@ -2443,7 +2453,7 @@ export function useFleetSnapshots(host?: string, project?: string) {
   const queryClient = useQueryClient();
   const { scopeKey } = useActorQueryScope();
   return useRefreshableQuery({
-    queryKey: ["fleetSnapshots", host ?? null, project ?? null],
+    queryKey: queryKeys.fleetSnapshotsFor(host, project),
     // The read options are forwarded so Refresh bypasses the /snapshots response cache. A row a
     // delete already took away stays away even if this read started before it.
     queryFn: (opts) => readSnapshotList(queryClient, scopeKey, () => api.snapshots.listFleet(host, project, opts)),

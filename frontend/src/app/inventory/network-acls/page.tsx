@@ -2,6 +2,7 @@
 
 import type { NetworkACLInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -212,7 +213,7 @@ function NetworkACLsContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh network ACLs"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/network-acls", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Only Partner+ can write a policy; the API enforces this too. */}

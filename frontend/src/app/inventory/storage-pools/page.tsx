@@ -2,6 +2,7 @@
 
 import type { StoragePoolInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -229,7 +230,7 @@ function StoragePoolsContent() {
         </div>
         <RefreshButton
           label="Refresh storage pools"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/storage/pools", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>

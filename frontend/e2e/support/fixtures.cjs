@@ -62,7 +62,14 @@ const ROLE_GROUPS = {
 };
 
 
-async function authenticate(context, role, { sessionRole = role, accessExpiresIn = 60 * 60, groups: groupsClaim, tokenFields = {} } = {}) {
+async function authenticate(context, role, { sessionRole = role, accessExpiresIn = 60 * 60, groups: groupsClaim, tokenFields = {}, idleWarmUp = false } = {}) {
+  // A page asks to be spared idle reads, so a spec sees only the reads of the page it opens. The
+  // warm-up has its own spec (page-warm-up.spec.cjs).
+  if (!idleWarmUp) {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: true } });
+    });
+  }
   // A refreshed synthetic session can lose privileges without changing its principal or bearer.
   // accessExpiresIn below 60 s keeps the server from hydrating the session, as for a deep link
   // opened in a new tab long after the last refresh: the page then reads /api/auth/session itself.

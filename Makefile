@@ -256,6 +256,8 @@ test-frontend: ## Run the frontend checks that exist (typecheck + structural gua
 	@node scripts/checks/check-mutation-coherence.mjs
 	@echo "$(COLOR_GREEN)Checking instance inventory freshness...$(COLOR_RESET)"
 	@node scripts/checks/check-instance-freshness.mjs
+	@echo "$(COLOR_GREEN)Checking the menus' warm-up...$(COLOR_RESET)"
+	@node scripts/checks/check-page-warm-up.mjs
 	@echo "$(COLOR_GREEN)Checking instance specification and create workflows...$(COLOR_RESET)"
 	@node scripts/checks/check-instance-specification-workflow.mjs
 	@echo "$(COLOR_GREEN)Checking create request staging and cancellation...$(COLOR_RESET)"

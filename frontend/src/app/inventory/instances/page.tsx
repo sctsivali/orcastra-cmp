@@ -34,7 +34,13 @@ import { InstanceActionDialogs } from "./components/instance-action-dialogs";
 
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 
-import { InstanceDetailDialog } from "@/components/instance-detail/instance-detail-dialog";
+import {
+  InstanceDetailDialog,
+  InstanceSpecificationDialog,
+  RebuildDialog,
+  preloadInstanceDialogs,
+} from "@/components/lazy-dialogs";
+import { useOpenedOnce, usePreloadWhenIdle } from "@/hooks/use-deferred-dialog";
 import { useLiveRecord } from "@/hooks/use-live-record";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -55,7 +61,6 @@ import { useTableFilters } from "@/hooks/use-table-filters";
 
 import { Plus } from "lucide-react";
 
-import { RebuildDialog } from "@/components/rebuild-dialog";
 import { rebuildOffered } from "@/lib/rebuild-access";
 
 
@@ -70,7 +75,6 @@ import { INSTANCES, InstancesTable } from "./components/instances-table";
 
 import { useInstanceActions } from "./components/use-instance-actions";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
-import { InstanceSpecificationDialog } from "@/components/instance-specification/instance-specification-dialog";
 import { inventoryLinks } from "@/lib/inventory-links";
 import { useMigrationCapabilities, useTenantRebuildEnabled } from "@/hooks/use-read-only-mode";
 import { collectedAtMs } from "@/lib/utils";
@@ -175,6 +179,9 @@ function InstancesContent() {
   const [isMonitoringModalOpen, setIsMonitoringModalOpen] = useState(false);
   const [selectionActorScope, setSelectionActorScope] = useState(scopeKey);
   const selectionIsCurrent = selectionActorScope === scopeKey;
+  const detailOpen = selectionIsCurrent && isMonitoringModalOpen;
+  const detailMounted = useOpenedOnce(detailOpen);
+  usePreloadWhenIdle(preloadInstanceDialogs);
   const router = useRouter();
   const { navigate } = useNavigationProgress();
   // Until the access rules arrive, hasPermission answers false for everyone. The actions stay
@@ -418,9 +425,9 @@ function InstancesContent() {
         </CardContent>
       </Card>
 
-      <InstanceDetailDialog
+      {detailMounted && <InstanceDetailDialog
         instance={dialogInstance}
-        isOpen={selectionIsCurrent && isMonitoringModalOpen}
+        isOpen={detailOpen}
         onClose={() => {
           setIsMonitoringModalOpen(false);
           setSelectedInstance(null);
@@ -443,7 +450,7 @@ function InstancesContent() {
           if (!currentSelectedInstance) return;
           setSpecificationTarget(currentSelectedInstance);
         }}
-      />
+      />}
 
       {specificationTarget && (
         <InstanceSpecificationDialog

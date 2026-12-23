@@ -14,7 +14,8 @@ import {
   Loader2,
   Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { InstanceDetailDialog } from "@/components/instance-detail/instance-detail-dialog";
+import { InstanceDetailDialog } from "@/components/lazy-dialogs";
+import { useOpenedOnce } from "@/hooks/use-deferred-dialog";
 import { TagManager } from "@/components/tag-manager";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -62,6 +63,7 @@ export function InstanceRow({ vm, onTagsUpdate, isReadOnly = false }: InstanceRo
   const updateInstanceTags = useUpdateInstanceTags();
   const [isDeleting, setIsDeleting] = React.useState(false);
   const [showMonitoring, setShowMonitoring] = React.useState(false);
+  const detailMounted = useOpenedOnce(showMonitoring);
   const { isPartner } = usePermissions();
   const { hasPermission, termReadOnlyReason } = useTenantAccess();
   const { scopeKey } = useActorQueryScope();
@@ -458,12 +460,14 @@ export function InstanceRow({ vm, onTagsUpdate, isReadOnly = false }: InstanceRo
         </TooltipProvider>
       </div>
       
-      <InstanceDetailDialog
-        instance={vm}
-        isOpen={showMonitoring}
-        onClose={() => setShowMonitoring(false)}
-        project={vm.project || "default"}
-      />
+      {detailMounted && (
+        <InstanceDetailDialog
+          instance={vm}
+          isOpen={showMonitoring}
+          onClose={() => setShowMonitoring(false)}
+          project={vm.project || "default"}
+        />
+      )}
     </div>
   );
 }

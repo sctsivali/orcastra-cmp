@@ -19,7 +19,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { NodeFilterSelect } from "@/components/monitoring/node-filter-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip as UITooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { InstanceDetailDialog } from "@/components/instance-detail/instance-detail-dialog";
+import { InstanceDetailDialog, preloadInstanceDetailDialog } from "@/components/lazy-dialogs";
+import { useOpenedOnce, usePreloadWhenIdle } from "@/hooks/use-deferred-dialog";
 import {
   InstanceDistributionDialog,
   filterDistribution,
@@ -483,6 +484,9 @@ export default function MonitoringContent() {
   // state is gated during render, then cleared after the change so prior organization rows or
   // node names cannot flash before the new actor's queries settle.
   const monitoringUiIsCurrent = monitoringUiActorScope === actorScope;
+  const detailOpen = monitoringUiIsCurrent && (!!selectedListInstance || !!selectedTopConsumer);
+  const detailMounted = useOpenedOnce(detailOpen);
+  usePreloadWhenIdle(preloadInstanceDetailDialog);
 
   const [selectedNodeState, setSelectedNode] = useState<string>("all");
   const selectedNode = monitoringUiIsCurrent ? selectedNodeState : "all";
@@ -2114,9 +2118,9 @@ export default function MonitoringContent() {
         }}
       />
 
-      <InstanceDetailDialog
+      {detailMounted && <InstanceDetailDialog
         instance={monitoringUiIsCurrent ? selectedListInstance ?? selectedTopConsumerVm : null}
-        isOpen={monitoringUiIsCurrent && (!!selectedListInstance || !!selectedTopConsumer)}
+        isOpen={detailOpen}
         hydrateDetail={monitoringUiIsCurrent && !selectedListInstance && !!selectedTopConsumer}
         onClose={() => {
           setSelectedListInstance(null);
@@ -2127,7 +2131,7 @@ export default function MonitoringContent() {
             ? selectedListInstance?.project || selectedTopConsumer?.project || "default"
             : "default"
         }
-      />
+      />}
     </div>
   );
 }

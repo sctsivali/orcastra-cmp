@@ -136,13 +136,22 @@ export function migrationViewCounts(
   return pages?.[pages.length - 1]?.counts ?? null;
 }
 
+/** The page a Migration Queue tab opens on, as the hook below and the sidebar's warm-up read it. */
+export function firstMigrationJobsPage(view: MigrationView, signal?: AbortSignal) {
+  return readMigrationJobsPage(view, 0, signal);
+}
+
+function readMigrationJobsPage(view: MigrationView, offset: number, signal?: AbortSignal) {
+  return migrationsAPI.listJobs({ limit: 100, offset, view }, signal);
+}
+
 /** One Migration Queue tab, filtered on the server so an older job is never paged out of it. */
 export function useMigrationJobs(view: MigrationView, enabled = true) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   const query = useInfiniteQuery({
     queryKey: migrationQueryKeys.jobList(scopeKey, view),
     queryFn: ({ pageParam, signal }) =>
-      migrationsAPI.listJobs({ limit: 100, offset: pageParam, view }, signal),
+      readMigrationJobsPage(view, pageParam, signal),
     // A tab switch keeps the previous view up, with its still exact counts, until the new view
     // lands; the center shows a loading row instead of those rows (isPlaceholderData).
     placeholderData: (previous, previousQuery) =>

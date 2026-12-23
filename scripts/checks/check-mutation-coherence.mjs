@@ -477,11 +477,11 @@ const CUSTOM_RECONCILIATION_SITES = {
   },
   "frontend/src/app/my-keys/page.tsx:api.myKeys.create": {
     impact: "key.write",
-    markers: ['queryKey: ["my-keys"]'],
+    markers: ['queryKey: queryKeys.myKeys'],
   },
   "frontend/src/app/my-keys/page.tsx:api.myKeys.delete": {
     impact: "key.write",
-    markers: ['queryKey: ["my-keys"]'],
+    markers: ['queryKey: queryKeys.myKeys'],
   },
   "frontend/src/components/extensions/webhook-panel.tsx:extensionsAPI.redeliver": {
     impact: "extension.write",

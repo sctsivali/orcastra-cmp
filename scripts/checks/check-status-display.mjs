@@ -492,11 +492,11 @@ const checks = [
     file: "frontend/src/hooks/use-lxd.ts",
     required: [
       [
-        /queryKey: \["warnings", scopeKey, host\]/,
+        /queryKey: queryKeys\.warningsFor\(scopeKey, host\)/,
         "warning rows must use an actor-scoped browser-cache key",
       ],
       [
-        /queryKey: \["systemWarnings", scopeKey\]/,
+        /queryKey: queryKeys\.systemWarningsFor\(scopeKey\)/,
         "system warnings must use an actor-scoped browser-cache key",
       ],
       [

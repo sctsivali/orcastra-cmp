@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -233,7 +234,7 @@ function NetworksContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh networks"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/networks", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Only Partner+ can create; the dialog is mounted for them alone and guards

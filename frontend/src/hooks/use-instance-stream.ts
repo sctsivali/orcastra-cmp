@@ -5,6 +5,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useActorQueryScope } from "@/hooks/use-query-scope";
+import { queryKeys } from "@/hooks/use-lxd";
 import { toast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import {
@@ -31,7 +32,8 @@ import {
   subscribePending,
   updatePendingCreate,
 } from "@/lib/pending-creates";
-import { APIError } from "@/types/api";
+import { collectedAtMs } from "@/lib/utils";
+import { APIError, type VMListResponse } from "@/types/api";
 
 const STATUS_SUCCESS = 200;
 const RECONNECT_MS = 2_000;
@@ -43,6 +45,8 @@ interface Conn {
   healthy: boolean;
   /** Connects in a row that never opened or mint attempts that failed; reset on open. */
   failures: number;
+  /** Whether this host's stream has been open before, so the next open is a reconnect. */
+  everOpened: boolean;
 }
 
 const reconnectDelay = (failures: number): number =>
@@ -83,6 +87,10 @@ export function useInstanceStream(authorizedHosts: string[]): PendingCreate[] {
       actorScope: scopeKey,
       isVisible: visible,
       areAllStreamsHealthy: allStreamsHealthy,
+      snapshotReadAt: () =>
+        collectedAtMs(
+          queryClient.getQueryData<VMListResponse>(queryKeys.instancesFor(scopeKey))?.collected_at,
+        ) || null,
       reconcile: async ({ actorScope, fresh }) => {
         await reconcileInstanceFleet(queryClient, actorScope, {
           fresh,
@@ -321,8 +329,9 @@ export function useInstanceStream(authorizedHosts: string[]): PendingCreate[] {
       ws.onopen = () => {
         conn.healthy = true;
         conn.failures = 0;
-        // Every initial-open/reconnect burst gets one actor-wide authoritative snapshot.
-        freshness.streamOpened();
+        // Every initial-open/reconnect burst gets one actor-wide snapshot.
+        freshness.streamOpened(conn.everOpened);
+        conn.everOpened = true;
       };
       ws.onmessage = (event) => handleMessage(host, event.data as string);
       ws.onclose = (event) => {
@@ -374,7 +383,7 @@ export function useInstanceStream(authorizedHosts: string[]): PendingCreate[] {
 
     freshness.start();
     for (const host of hosts) {
-      conns.set(host, { ws: null, stop: false, healthy: false, failures: 0 });
+      conns.set(host, { ws: null, stop: false, healthy: false, failures: 0, everOpened: false });
       void connect(host);
     }
 

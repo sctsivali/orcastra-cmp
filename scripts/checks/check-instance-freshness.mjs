@@ -40,7 +40,7 @@ requireText(streamPath, stream, [
   "classifyRateLimit:",
   "retainRateLimit: retainInstanceReconcileRateLimit",
   "freshness.start()",
-  "freshness.streamOpened()",
+  "freshness.streamOpened(conn.everOpened)",
   "freshness.visibilityChanged",
   "freshness.stop()",
   "event.code === 1008",
@@ -237,6 +237,7 @@ new Function("require", "module", "exports", freshnessOutput)(
 );
 const {
   INSTANCE_OPEN_RESYNC_COALESCE_MS,
+  INSTANCE_RECENT_SNAPSHOT_MS,
   INSTANCE_SAFETY_READ_MS,
   createInstanceFreshnessCoordinator,
   getInstanceStreamHosts,
@@ -773,6 +774,7 @@ function createFreshnessHarness({
   initiallyHealthy = true,
   reconcile,
   safetyReadMs = INSTANCE_SAFETY_READ_MS,
+  snapshotReadAt,
 } = {}) {
   const fakeClock = createFakeClock();
   const requests = [];
@@ -782,6 +784,7 @@ function createFreshnessHarness({
     actorScope,
     isVisible: () => visible,
     areAllStreamsHealthy: () => healthy,
+    snapshotReadAt: snapshotReadAt && (() => snapshotReadAt(fakeClock.clock.now())),
     reconcile: async (request) => {
       requests.push({ ...request, at: fakeClock.clock.now() });
       await reconcile?.(request, requests.length);
@@ -898,9 +901,9 @@ const openBurst = createFreshnessHarness({
   safetyReadMs: 1_000_000,
 });
 openBurst.coordinator.start();
-openBurst.coordinator.streamOpened();
-openBurst.coordinator.streamOpened();
-openBurst.coordinator.streamOpened();
+openBurst.coordinator.streamOpened(false);
+openBurst.coordinator.streamOpened(true);
+openBurst.coordinator.streamOpened(false);
 await openBurst.advanceBy(INSTANCE_OPEN_RESYNC_COALESCE_MS - 1);
 assert.deepEqual(openBurst.requests, [], "a stream-open burst waits for its coalescing window");
 await openBurst.advanceBy(1);
@@ -910,6 +913,24 @@ assert.deepEqual(
   "simultaneous stream opens and reconnects collapse into one actor-scoped fleet resync",
 );
 openBurst.coordinator.stop();
+
+// A first open over a list read moments ago takes the cached read; everything else is live.
+for (const [name, readAgoMs, reconnected, fresh] of [
+  ["a first open over a list just read", 5_000, false, false],
+  ["a first open over an older list", INSTANCE_RECENT_SNAPSHOT_MS, false, true],
+  ["a first open over a list of unknown age", null, false, true],
+  ["a reconnect over a list just read", 5_000, true, true],
+]) {
+  const opened = createFreshnessHarness({
+    safetyReadMs: 1_000_000,
+    snapshotReadAt: (now) => (readAgoMs === null ? null : now - readAgoMs),
+  });
+  opened.coordinator.start();
+  opened.coordinator.streamOpened(reconnected);
+  await opened.advanceBy(INSTANCE_OPEN_RESYNC_COALESCE_MS);
+  assert.deepEqual(opened.requests.map((request) => request.fresh), [fresh], name);
+  opened.coordinator.stop();
+}
 
 const rateLimitError = Object.assign(new Error("rate limited"), {
   status: 429,

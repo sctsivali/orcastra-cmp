@@ -636,6 +636,26 @@ function noteServedStale(body: unknown, cacheHeader: string | null): void {
   }
 }
 
+const listReadTimes = new Map<string, number>();
+
+/** Remember when the clusters were read for a whole-fleet list, from the age the backend states. */
+function noteListAge(endpoint: string, ageHeader: string | null): void {
+  const [path, query = ""] = endpoint.split("?", 2);
+  if (ageHeader === null || (query !== "" && query !== "fresh=true")) return;
+  const age = Number(ageHeader);
+  if (Number.isFinite(age) && age >= 0) listReadTimes.set(path, Date.now() - age * 1_000);
+}
+
+/**
+ * When the clusters were read for the whole-fleet list at `path`, for its "last updated" label. A
+ * list may be shown up to an hour old while it is read again, so the time this browser received it
+ * (`receivedAt`, React Query's dataUpdatedAt) would pass old rows off as current.
+ */
+export function listReadAt(path: string, receivedAt: number): number {
+  const readAt = listReadTimes.get(path);
+  return readAt === undefined || !receivedAt ? receivedAt : Math.min(readAt, receivedAt);
+}
+
 export function wasServedStale(data: unknown): boolean {
   return data !== null && typeof data === "object" && staleBodies.has(data);
 }
@@ -647,10 +667,10 @@ export function carryStaleMark<T>(from: unknown, to: T): T {
 }
 
 // The background read usually lands within a fan-out's duration (about 4 to 7 s for the
-// instance list), so the first look waits 5 s and the second 9 s more: a stale list is replaced
-// within about 14 s at worst. Two looks per stale answer, never more: a cluster that stays down
-// must not turn this into a poll.
-export const STALE_FOLLOW_UP_DELAYS_MS = [5_000, 9_000] as const;
+// instance list), so the first look waits 5 s and the second 9 s more. The third, 20 s later, is
+// for a fleet with a cluster that answers past the per-cluster wall. Three looks per stale answer,
+// never more: a cluster that stays down must not turn this into a poll.
+export const STALE_FOLLOW_UP_DELAYS_MS = [5_000, 9_000, 20_000] as const;
 
 /** Options accepted by the read methods that back a refresh control. */
 export interface ReadOptions {
@@ -659,6 +679,16 @@ export interface ReadOptions {
   /** Cancel the transport when the owning query is retired. */
   signal?: AbortSignal;
 }
+
+// How old a list may be when a page shows it first (backend core/swr.py). The page then shows its
+// age and asks again until the background read lands. Configuration may be an hour old; status,
+// capacity and warnings keep the backend's own three minutes, but are still shown while a change
+// made outside the console is being read.
+//
+// important: only for a read of every cluster. A read narrowed to one cluster feeds a form or a
+// picker, where someone is about to act on it, so it never asks for old data.
+const CONFIG_MAX_STALE_S = 3600;
+const STATUS_MAX_STALE_S = 180;
 
 export interface InstanceListOptions extends ReadOptions {
   /** One LXD project; omitted, every project the caller may see. */
@@ -696,11 +726,17 @@ export function fetchRead<T>(
   endpoint: string,
   opts: ReadOptions = {},
   timeoutMs?: number,
+  maxStaleSeconds?: number,
 ): Promise<T> {
   const target = freshParam(endpoint, opts.fresh);
   return fetchAPI<T>(
     target,
-    { signal: opts.signal },
+    {
+      signal: opts.signal,
+      ...(maxStaleSeconds && !opts.fresh
+        ? { headers: { "Cache-Control": `max-stale=${maxStaleSeconds}` } }
+        : {}),
+    },
     timeoutMs,
     false,
     { force: opts.fresh === true },
@@ -708,8 +744,17 @@ export function fetchRead<T>(
 }
 
 /** As fetchRead, but with the extended budget the fan-out endpoints need. */
-function fetchHeavyRead<T>(endpoint: string, opts: ReadOptions = {}): Promise<T> {
-  return fetchRead<T>(endpoint, opts, opts.fresh ? HEAVY_FRESH_TIMEOUT_MS : undefined);
+function fetchHeavyRead<T>(
+  endpoint: string,
+  opts: ReadOptions = {},
+  maxStaleSeconds?: number,
+): Promise<T> {
+  return fetchRead<T>(endpoint, opts, opts.fresh ? HEAVY_FRESH_TIMEOUT_MS : undefined, maxStaleSeconds);
+}
+
+/** The accepted age of a configuration list: an hour for the whole fleet, the default for a part. */
+function configStaleness(...narrowedBy: (string | undefined)[]): number | undefined {
+  return narrowedBy.some(Boolean) ? undefined : CONFIG_MAX_STALE_S;
 }
 
 /**
@@ -718,7 +763,7 @@ function fetchHeavyRead<T>(endpoint: string, opts: ReadOptions = {}): Promise<T>
  * `fresh` bypasses the in-flight dedupe, so a click landing during a poll still reaches the
  * server, but the query parameter is not sent. These handlers do not read the response cache,
  * yet the middleware would still charge the request against the scarce per-operator bypass
- * budget. Applies to /operations, /server, /identities, /groups, /network-acls and
+ * budget. Applies to /operations, /server, /identities, /groups and
  * /certificates.
  */
 function fetchUncachedRead<T>(endpoint: string, opts: ReadOptions = {}): Promise<T> {
@@ -857,6 +902,9 @@ async function _fetchAPIInternal<T>(
 
     if (bodyError) throw bodyError;
     noteServedStale(body, response.headers.get("X-Orcastra-Cache"));
+    if (_authActorGeneration === requestActorGeneration) {
+      noteListAge(endpoint, response.headers.get("X-Orcastra-Cache-Age"));
+    }
     return body as T;
   } catch (error) {
     if (error instanceof APIError) {
@@ -986,7 +1034,7 @@ const IMAGE_USAGE_TIMEOUT_MS = 8000;
 
 export const imageAPI = {
   listAll: async (opts: ReadOptions = {}): Promise<ImageListResponse[]> => {
-    return fetchRead<ImageListResponse[]>("/images", opts);
+    return fetchRead<ImageListResponse[]>("/images", opts, undefined, CONFIG_MAX_STALE_S);
   },
 
   // `project` names the store to read: a project that keeps its own images answers with
@@ -1049,7 +1097,7 @@ export const imageAPI = {
 // Node Operations
 export const nodeAPI = {
   status: async (opts: ReadOptions = {}): Promise<NodesStatusResponse> => {
-    return fetchHeavyRead<NodesStatusResponse>("/nodes", opts);
+    return fetchHeavyRead<NodesStatusResponse>("/nodes", opts, STATUS_MAX_STALE_S);
   },
 
   names: async (opts: ReadOptions = {}): Promise<string[]> => {
@@ -1689,7 +1737,7 @@ function withQuery(path: string, params: Record<string, string | undefined>): st
 export const profileAPI = {
   /** Omit `project` to read every project, each row naming the one that holds it. */
   list: async (host?: string, project?: string, opts: ReadOptions = {}) => {
-    return fetchRead(withQuery("/profiles", { host, project }), opts);
+    return fetchRead(withQuery("/profiles", { host, project }), opts, undefined, configStaleness(host, project));
   },
 
   get: async (
@@ -1751,7 +1799,7 @@ export const instanceDeviceAPI = {
 export const networkAPI = {
   /** Omit `project` to read every project, each row naming the one that holds it. */
   list: async (host?: string, project?: string, opts: ReadOptions = {}) => {
-    return fetchRead(withQuery("/networks", { host, project }), opts);
+    return fetchRead(withQuery("/networks", { host, project }), opts, undefined, configStaleness(host, project));
   },
 
   get: async (name: string, host: string, project?: string) => {
@@ -1787,7 +1835,7 @@ export const networkAPI = {
 export const networkACLAPI = {
   /** Omit `project` to read every project, each row naming the one that holds it. */
   list: async (host?: string, project?: string, opts: ReadOptions = {}) => {
-    return fetchUncachedRead(withQuery("/network-acls", { host, project }), opts);
+    return fetchRead(withQuery("/network-acls", { host, project }), opts, undefined, configStaleness(host, project));
   },
 
   get: async (name: string, host: string, project?: string) => {
@@ -1821,7 +1869,7 @@ export const networkACLAPI = {
 export const storagePoolAPI = {
   list: async (host?: string, opts: ReadOptions = {}) => {
     const endpoint = host ? `/storage/pools?host=${encodeURIComponent(host)}` : "/storage/pools";
-    return fetchRead(endpoint, opts);
+    return fetchRead(endpoint, opts, undefined, configStaleness(host));
   },
 
   get: async (name: string, host: string) => {
@@ -1833,7 +1881,7 @@ export const storagePoolAPI = {
   },
 
   getResourcesAll: async (opts: ReadOptions = {}) => {
-    return fetchHeavyRead("/storage/pools/resources-all", opts);
+    return fetchHeavyRead("/storage/pools/resources-all", opts, STATUS_MAX_STALE_S);
   },
 
   create: async (data: any, host: string) => {
@@ -1882,7 +1930,7 @@ export const storageVolumeAPI = {
     const queryString = params.toString();
     const endpoint = queryString ? `/storage/volumes?${queryString}` : "/storage/volumes";
 
-    return fetchRead(endpoint, opts);
+    return fetchRead(endpoint, opts, undefined, configStaleness(host, pool));
   },
 
   get: async (volumeType: string, name: string, host: string, pool: string, address?: StorageVolumeAddress) => {
@@ -2395,7 +2443,7 @@ export const ipamAPI = {
   list: async (host?: string, opts: ReadOptions = {}) => {
     const url = host ? `/ipam?host=${encodeURIComponent(host)}` : "/ipam";
     // Three all-projects reads plus one per project per node, so a fresh read gets the heavy budget.
-    return fetchHeavyRead<IPAMListResponse>(url, opts);
+    return fetchHeavyRead<IPAMListResponse>(url, opts, configStaleness(host));
   },
 };
 
@@ -2460,7 +2508,7 @@ import type {
 
 export const monitoringAPI = {
   getDashboard: async (opts: ReadOptions = {}): Promise<MonitoringDashboardResponse> => {
-    return fetchRead<MonitoringDashboardResponse>("/monitoring/dashboard", opts);
+    return fetchRead<MonitoringDashboardResponse>("/monitoring/dashboard", opts, undefined, STATUS_MAX_STALE_S);
   },
 
   getNodeMetrics: async (nodeName: string): Promise<ClusterMonitoringMetrics> => {
@@ -2706,7 +2754,7 @@ import type { MyBranding, MyBrandingVersion, OrgBranding } from "@/types/brandin
 
 const regionsAPI = {
   getOverview: async (opts: ReadOptions = {}) => {
-    return fetchHeavyRead<RegionsOverviewResponse>("/regions", opts);
+    return fetchHeavyRead<RegionsOverviewResponse>("/regions", opts, STATUS_MAX_STALE_S);
   },
   getRegion: async (regionId: string) => {
     return fetchAPI<RegionSummary>(`/regions/${encodeURIComponent(regionId)}`);
@@ -2854,6 +2902,7 @@ const snapshotAPI = {
     return fetchHeavyRead<FleetSnapshotListResponse>(
       query ? `/snapshots?${query}` : "/snapshots",
       opts,
+      configStaleness(host, project),
     );
   },
   create: async (

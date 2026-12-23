@@ -555,7 +555,7 @@ const structuralChecks = [
     "TokenSync does not install and verify the complete actor auth context",
   ],
   [
-    /if \(!authContextReady\)\s*\{\s*return null;\s*\}/.test(authProvider) &&
+    /if \(!authContextReady\)\s*\{\s*return hydrated \|\| onAuthPage \|\| consoleLink \? null : \(\s*<div role="status" aria-label="Loading">\s*<LoadingLottie size=\{96\} centered \/>\s*<\/div>\s*\);\s*\}/.test(authProvider) &&
       /setSynchronizedAuth/.test(authProvider) &&
       /synchronizedAuth\?\.actorScope === actorScope/.test(authProvider) &&
       !/synchronizedAuth\?\.token === sessionToken/.test(authProvider),

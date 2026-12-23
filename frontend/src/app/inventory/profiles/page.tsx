@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useRef, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -264,7 +265,7 @@ function ProfilesContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh profiles"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/profiles", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {canManage && (

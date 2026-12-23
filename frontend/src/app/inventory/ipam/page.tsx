@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -169,7 +170,7 @@ function IPAMContent() {
         </div>
         <RefreshButton
           label="Refresh IP allocations"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/ipam", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>

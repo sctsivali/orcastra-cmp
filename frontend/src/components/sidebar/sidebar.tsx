@@ -15,7 +15,9 @@ import { usePersonalization, useCurrentLogo } from "../personalization-provider"
 import { usePermissions } from "@/hooks/use-permissions";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { useRouteIntent, linkIntentProps } from "@/components/navigation/route-intent";
-import { NAV_GROUPS, filterGroups, buildPrefetchMap, withEditionGroups } from "./nav-config";
+import { NAV_GROUPS, filterGroups, withEditionGroups } from "./nav-config";
+import { buildPrefetchMap } from "./warm-routes";
+import { useIdleWarmUp } from "./use-idle-warm-up";
 import { resolveActiveHref } from "./use-active-path";
 import { NavSection } from "./nav-group";
 import { CollapsedRail } from "./collapsed-flyout";
@@ -39,7 +41,7 @@ export function Sidebar({ className }: SidebarProps) {
   const { isAdmin, isPartner, isTenant } = usePermissions();
   const pathname = usePathname();
   const queryClient = useQueryClient();
-  const { scopeKey } = useActorQueryScope();
+  const { scopeKey, isAuthenticated } = useActorQueryScope();
 
   const prefetchMap = React.useMemo(
     () => buildPrefetchMap(queryClient, scopeKey, isPartner),
@@ -53,6 +55,11 @@ export function Sidebar({ className }: SidebarProps) {
     () => groups.flatMap((g) => g.items.map((i) => i.href)),
     [groups]
   );
+  const warmOrder = React.useMemo(
+    () => allHrefs.filter((href): href is string => typeof href === "string"),
+    [allHrefs],
+  );
+  useIdleWarmUp(queryClient, scopeKey, isAuthenticated, warmOrder, prefetchMap, pathname);
   const activeHref = resolveActiveHref([...allHrefs, "/settings"], pathname);
 
   // important: close the mobile drawer when the route commits, not when the link is clicked.
@@ -64,7 +71,8 @@ export function Sidebar({ className }: SidebarProps) {
 
   const intent = useRouteIntent();
   const warmFor = React.useCallback(
-    (key: string) => () => prefetchMap[key]?.(),
+    // A failed warm-up is silent: the page reads again, with its own error state, when it opens.
+    (key: string) => () => void prefetchMap[key]?.().catch(() => undefined),
     [prefetchMap]
   );
 
