@@ -9,7 +9,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.services.lxd.exceptions import LXDConnectionError
 from app.core.lxd_names import LXD_NAME_PATTERN
-from app.services.lxd.fanout import LATE_FRESH_SECONDS, gather_clusters, NodeRead, collect, complete_reasons, unattempted
+from app.services.lxd.fanout import (
+    DEGRADED_CACHE_TTL,
+    LATE_FRESH_SECONDS,
+    NodeRead,
+    collect,
+    complete_reasons,
+    gather_clusters,
+    unattempted,
+)
 from app.services.lxd.ipam_join import classify, network_facts
 from app.services.lxd.project_scope import (
     ALL_PROJECTS_READ_TIMEOUT,
@@ -33,9 +41,9 @@ from app.core.org_scope import (
     project_is_visible,
 )
 from app.core.tenant_visibility import tenant_acl_active
-from app.core.cache import get_cache_manager
+from app.core.cache import get_cache_manager, get_resource_list_generation
 from app.core import swr
-from app.core.swr import Built
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +61,6 @@ AllocationKind = Literal["static", "dhcp", "gateway", "forward", "load_balancer"
 # Bump when the cached body changes shape, so a body cached by the previous build is not served
 # for the rest of its TTL after a deploy.
 _CACHE_VERSION = "v3"
-# A known-down cluster is a correct answer, cached briefly so recovery shows within the healer's
-# cadence (same rule as storage_pools.py).
-DEGRADED_CACHE_TTL = 60
 
 
 class IPAMAllocation(BaseModel):
@@ -150,10 +155,10 @@ def _project_in_reference(tail: str) -> str:
     return "default"
 
 
-def _generation(cache: Any) -> Optional[str]:
-    """The instance-list generation token, or None from a cache that keeps none (a stub)."""
+def _generation(cache: Any) -> Tuple[Any, Any]:
+    """What an address table is fenced by: instance changes, and network writes that clear it."""
     read = getattr(cache, "instance_list_generation", None)
-    return read() if callable(read) else None
+    return (read() if callable(read) else None, get_resource_list_generation(cache, "ipam"))
 
 
 # The three reads _read_join_sources makes per cluster run side by side on their own pool, never
@@ -383,7 +388,12 @@ async def list_ipam_allocations(
         # storage_pools.py.
         if not cacheable:
             logger.warning("Not caching IPAM list: %s", fan.node_errors or "no node answered")
-        return Built(value=response, body=response.model_dump(), fresh_for=ttl if cacheable else None)
+        return Built(
+            value=response,
+            body=response.model_dump(),
+            fresh_for=ttl if cacheable else None,
+            max_stale=None if fan.late_nodes else CONFIG_MAX_STALE_SECONDS,
+        )
 
     try:
         served = await swr.serve(

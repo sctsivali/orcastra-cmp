@@ -14,6 +14,7 @@ from pylxd.exceptions import LXDAPIException
 
 from app.services.lxd.exceptions import LXDConnectionError
 from app.services.lxd.fanout import (
+    DEGRADED_CACHE_TTL,
     LATE_FRESH_SECONDS,
     NodeRead,
     collect,
@@ -64,7 +65,7 @@ from app.services.lxd.lazy_client import connect_or_get_client
 from app.services.lxd.utils import normalize_cluster_member, wait_for_lxd_operation, write_timeout
 from app.core.database import get_db
 from app.core import swr
-from app.core.swr import Built
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.services.shared_cluster_audit import (
     CONFIGURATION_LOCK_WAIT_SECONDS,
     serialize_cluster_configuration,
@@ -80,10 +81,6 @@ logger = logging.getLogger(__name__)
 # LXD may answer a volume write with an operation, and a large pool can take a while to finish one.
 VOLUME_WRITE_WAIT_SECONDS = 60
 VOLUME_WRITE_WALL_SECONDS = 180.0
-
-# A body naming a known-down cluster is right today and may be wrong once the healer
-# reconnects it, so it is remembered for one healer cadence rather than three minutes.
-DEGRADED_CACHE_TTL = 60
 
 router = APIRouter(
     prefix="/storage/volumes",
@@ -403,7 +400,12 @@ async def list_storage_volumes(
         # listing would be cached as "no volumes".
         if not cacheable:
             logger.warning("Not caching storage volumes list: %s", fan.node_errors or "no node answered")
-        return Built(value=response, body=response.model_dump(), fresh_for=ttl if cacheable else None)
+        return Built(
+            value=response,
+            body=response.model_dump(),
+            fresh_for=ttl if cacheable else None,
+            max_stale=None if fan.late_nodes else CONFIG_MAX_STALE_SECONDS,
+        )
 
     try:
         served = await swr.serve(

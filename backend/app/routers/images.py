@@ -24,7 +24,8 @@ from app.services.lxd_service import (
 )
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.lxd_errors import lxd_http_error
-from app.core.single_flight import single_flight
+from app.core import swr
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from app.core.dependencies import (
     AuthenticatedUser,
@@ -35,7 +36,6 @@ from app.core.dependencies import (
 from app.core.tenant_errors import cluster_refusal_text
 from app.core.org_scope import (
     check_tenant_permission,
-    get_scope_cache_key,
     org_scope_dependency,
     project_is_visible,
     refuse_default_operation,
@@ -43,7 +43,7 @@ from app.core.org_scope import (
 )
 from app.core.tenant_visibility import tenant_acl_active, tenant_may_see_project
 from app.services.activity_logger import get_activity_logger
-from app.services.lxd.fanout import failure_text
+from app.services.lxd.fanout import DEGRADED_CACHE_TTL, failure_text
 from app.services.remote_image_catalog import (
     REMOTE_CATALOG_CACHE_KEY,
     _REMOTE_FETCH_TIMEOUT,
@@ -199,65 +199,49 @@ def _filter_images_for_tenant(
         500: {"model": ErrorResponse, "description": "Server error"},
     }
 )
-@single_flight("images:list")
 async def list_all_images(
     lxd_service: LXDService = Depends(get_lxd_service),
     fresh: bool = False,
     project: Optional[str] = PROJECT_QUERY_OPTIONAL,
 ):
     """List images from every LXD node: every store, or the store `project` reads."""
-    # Cached per caller scope for 180 s; `fresh` skips the read.
     cache = get_cache_manager()
-    cache_key = get_scope_cache_key(f"images:list:all:project={project or '*'}")
-    cached_data = None if fresh else cache.get("api_responses", cache_key)
-    if cached_data is not None:
-        logger.debug("Returning cached images list")
-        return [ImageListResponse(**item) for item in cached_data]
 
-    list_generation = get_resource_list_generation(cache, "images")
+    async def build() -> Built:
+        node_names = lxd_service.get_node_names()
+        allowed_images, *results = await asyncio.gather(
+            _allowed_image_fingerprints_by_host(lxd_service),
+            *(_fetch_images_for_node(lxd_service, node_name, project) for node_name in node_names),
+        )
+        response = [_filter_images_for_tenant(result, allowed_images) for result in results]
 
-    node_names = lxd_service.get_node_names()
-    allowed_images = await _allowed_image_fingerprints_by_host(lxd_service)
-    tasks = [_fetch_images_for_node(lxd_service, node_name, project) for node_name in node_names]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+        # important: count hosts that answered rather than calls that returned.
+        # _fetch_images_for_node catches its own failures, so every call returns. A result where
+        # nothing answered is never cached: a forced refresh during an outage would replace a good
+        # catalog with it. A partial failure is, for a shorter time: that host's row says so.
+        answered = any(result.reachable for result in results)
+        whole = all(result.reachable and not result.error for result in results)
+        ttl = 180 if whole else DEGRADED_CACHE_TTL
+        if not answered:
+            logger.warning("Not caching images list: no node answered")
+        return Built(
+            value=response,
+            body=[item.model_dump() for item in response],
+            fresh_for=ttl if answered else None,
+            # A tenant's rows follow which image its instances use, and an instance change does not
+            # clear this list, so that body keeps the short window.
+            max_stale=None if tenant_acl_active() else CONFIG_MAX_STALE_SECONDS,
+        )
 
-    # An exception becomes an unreachable row for its host.
-    response = []
-    answered = 0
-    for i, result in enumerate(results):
-        if isinstance(result, Exception):
-            logger.error(f"Error fetching images from node: {result}")
-            host = node_names[i] if i < len(node_names) else "unknown"
-            response.append(ImageListResponse(
-                host=host,
-                images=[],
-                total=0,
-                reachable=False,
-                error=failure_text(host, result),
-            ))
-        else:
-            # important: count hosts that answered rather than calls that returned.
-            # _fetch_images_for_node catches its own failures, so every call returns, and
-            # counting calls would leave the do-not-cache-an-outage guard below inert.
-            if result.reachable:
-                answered += 1
-            response.append(_filter_images_for_tenant(result, allowed_images))
-
-    # important: never cache a result where nothing answered. It would pin an outage for
-    # 180 s, and a forced refresh during one would replace a good catalog with it.
-    # A partial failure is cached, so one dead cluster does not make every request pay the
-    # full fan-out; that host's row carries reachable=False for the life of the TTL.
-    cache_data = [item.model_dump() for item in response]
-    if answered:
-        if get_resource_list_generation(cache, "images") == list_generation:
-            cache.set("api_responses", cache_key, cache_data, ttl=180)
-            logger.debug("Cached images list for 180 seconds")
-        else:
-            logger.info("Not caching images list: an image mutation completed during the read")
-    else:
-        logger.warning("Not caching images list: no node answered")
-    
-    return response
+    served = await swr.serve(
+        cache=cache,
+        base_key=f"images:list:all:e1:project={project or '*'}",
+        fresh=fresh,
+        build=build,
+        generation=lambda: get_resource_list_generation(cache, "images"),
+        label="images list",
+    )
+    return served.value if served.built else [ImageListResponse(**item) for item in served.body]
 
 
 @router.get(

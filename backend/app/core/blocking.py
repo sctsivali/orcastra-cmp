@@ -21,7 +21,7 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import Any, AsyncIterator, Callable, Dict, Optional, TypeVar
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, TypeVar
 
 import anyio
 
@@ -362,6 +362,21 @@ async def settle_late_write(exc: BlockingTimeout, executor: ThreadPoolExecutor, 
         raise failure from exc
     logger.warning("%s finished after its %.0fs wall clock", exc.label, exc.timeout)
     return late.result()
+
+
+def map_in_threads(fn: Callable[[Any], T], items: Iterable[Any], *, width: int = 8) -> List[T]:
+    """`[fn(item) for item in items]` with up to `width` calls at a time. Order is kept.
+
+    For a worker thread that makes several independent round trips to one peer. Call it off the
+    event loop. Each call runs in a copy of the caller's context; the first exception propagates once
+    the calls already running have ended, so `fn` handles what it can survive.
+    """
+    work = list(items)
+    if len(work) < 2:
+        return [fn(item) for item in work]
+    with ThreadPoolExecutor(max_workers=min(width, len(work)), thread_name_prefix="map") as pool:
+        futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in work]
+        return [future.result() for future in futures]
 
 
 async def run_to_completion(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:

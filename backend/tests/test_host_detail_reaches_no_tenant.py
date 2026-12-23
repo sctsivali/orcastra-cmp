@@ -341,7 +341,7 @@ def test_a_cached_profile_list_reaches_a_tenant_without_the_host_side(monkeypatc
     }
 
     def read():
-        manager.set("api_responses", get_scope_cache_key("profiles:list:host=None:project=*"), body, ttl=60)
+        manager.set("api_responses", get_scope_cache_key("profiles:list:e1:host=None:project=*"), body, ttl=60)
         return client.get("/profiles")
 
     response = _as(tier, read)

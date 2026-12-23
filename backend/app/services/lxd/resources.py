@@ -24,9 +24,13 @@ from .exceptions import LXDOperationError
 from .freshness import LiveRead, read_resources, resources_failure
 from app.services.lxd.project_scope import list_instance_records
 from app.services.lxd.cpu_allocation import allocated_cpu, allocation_ratio, clamp_available
+from app.core.blocking import map_in_threads
 from app.core.lxd_path import safe_segment
 
 logger = logging.getLogger(__name__)
+
+# Pool usage reads sent to one cluster at a time.
+POOL_READS_AT_ONCE = 4
 
 # Keys of the LXD environment block that may reach a client.
 #
@@ -200,10 +204,11 @@ class ResourceManager:
             try:
                 pools = client.storage_pools.all()
                 logger.debug(f"Found {len(pools)} storage pools on {node_name}")
-                for pool in pools:
+
+                def read_pool(pool: Any) -> Any:
+                    # Through pool_resource_failures, so a pool that just failed is not
+                    # asked again on every read.
                     try:
-                        # Through pool_resource_failures, so a pool that just failed is not
-                        # asked again on every read.
                         pool_resources_response = pool_resource_failures.read(
                             node_name,
                             pool.name,
@@ -211,19 +216,24 @@ class ResourceManager:
                         )
                         pool_resources = pool_resources_response.json().get("metadata", {})
                         space_info = pool_resources.get("space", {})
-                        space_total = space_info.get("total", 0)
-                        space_used = space_info.get("used", 0)
-                        logger.debug(f"Pool {pool.name}: {space_total} bytes total, {space_used} bytes used")
-                        pool_readings.append(PoolReading(
+                        return PoolReading(
                             member=node_name,
                             name=pool.name,
                             driver=pool.driver,
-                            space_total=space_total,
-                            space_used=space_used,
-                        ))
-                    except Exception as pool_err:
+                            space_total=space_info.get("total", 0),
+                            space_used=space_info.get("used", 0),
+                        )
+                    except Exception as pool_err:  # noqa: BLE001 - one pool is named, not fatal
                         logger.warning(f"Could not get resources for pool {pool.name}: {pool_err}")
-                        degraded_parts.append(f"storage:{pool.name}")
+                        return f"storage:{pool.name}"
+
+                # Side by side: a large pool takes seconds to report its usage, and the overview
+                # would otherwise wait for the sum of them.
+                for reading in map_in_threads(read_pool, pools, width=POOL_READS_AT_ONCE):
+                    if isinstance(reading, PoolReading):
+                        pool_readings.append(reading)
+                    else:
+                        degraded_parts.append(reading)
             except Exception as e:
                 logger.warning(f"Could not get storage pools for {node_name}: {e}")
                 degraded_parts.append("storage")

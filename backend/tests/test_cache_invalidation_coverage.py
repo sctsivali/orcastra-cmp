@@ -6,8 +6,7 @@ stale list until the TTL expires. The failure is silent: the endpoint returns 20
 operator does not see their own change.
 
 The rule enforced here: if a router's list endpoint caches, every mutating handler in that
-router must call an invalidation helper. network_acls.py caches nothing, so it has nothing
-to invalidate.
+router must call an invalidation helper.
 """
 
 # The check is per module, not per resource kind, so a router that caches one thing and
@@ -191,3 +190,22 @@ def test_instance_lifecycle_clears_the_storage_volume_list() -> None:
     )
     for expected in ("instances:*", "vms:*", "monitoring:*"):
         assert expected in cleared, f"{expected} must still be cleared; cleared={cleared}"
+
+
+def test_every_sweep_reaches_every_configuration_list() -> None:
+    """These lists may be shown up to an hour old, so a sweep that skips one hides a change that long."""
+    from app.core.cache import CacheManager
+
+    lists = {"networks", "network_acls", "profiles", "storage_pools", "storage_volumes", "ipam", "snapshots_fleet"}
+    for sweep, extra in (
+        (lambda m: m.invalidate_instance_cache(), set()),
+        (lambda m: m.invalidate_after_external_write(), {"images"}),
+        (lambda m: m.invalidate_after_access_change(), set()),
+        (lambda m: m.invalidate_cluster_reachability("a"), {"images"}),
+    ):
+        manager = CacheManager(redis_url=None)
+        for kind in lists | extra:
+            manager.set("api_responses", f"{kind}:list:e1:x", {"old": True})
+        sweep(manager)
+        left = {k for k in lists | extra if manager.get("api_responses", f"{k}:list:e1:x") is not None}
+        assert left == set(), left

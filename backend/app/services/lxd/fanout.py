@@ -50,6 +50,9 @@ KIND_LATE = "late"
 # short, so the next read asks that cluster again soon, but nonzero, so every poll does not pay
 # the whole wall again.
 LATE_FRESH_SECONDS = 10
+# A body naming a known-down cluster is right today and may be wrong once the healer reconnects it,
+# so it is remembered for one healer cadence rather than three minutes.
+DEGRADED_CACHE_TTL = 60
 
 # LXD's error field, truncated. Long enough for "More than one cluster member has a volume
 # named backups (specify a target member)", short enough that a stack trace cannot ride in.

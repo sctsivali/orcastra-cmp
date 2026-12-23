@@ -186,7 +186,7 @@ from app.core.storage_bucket_keys import assert_bucket_keys_unreached
 from app.core.lxd_segment import lxd_segment
 from app.core.lxd_body_names import assert_body_names_addressable
 from app.core.api_key_errors import MISSING_API_KEY_DETAIL
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, map_in_threads, run_blocking
 from app.core.url_safety import assert_url_is_fetchable
 from app.core.error_sanitizer import sanitize_error
 from app.core.json_body import body_spec, read_json_body
@@ -1296,14 +1296,12 @@ def list_api_keys_from_vault(vault_client) -> List[Dict[str, Any]]:
         response.raise_for_status()
         keys = response.json().get("data", {}).get("keys", [])
 
-        all_metadata = []
-        for key_id in keys:
+        def read_one(key_id: str) -> Any:
             key_id = key_id.rstrip("/")
             try:
-                metadata = vault_client.vault_read(
+                return vault_client.vault_read(
                     f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata"
                 )
-                all_metadata.append(metadata)
             except Exception as e:
                 # A key whose document went away is skipped, and so is one document Vault cannot
                 # serve while it answered the LIST. Vault going away part way (sealed, or no
@@ -1318,9 +1316,10 @@ def list_api_keys_from_vault(vault_client) -> List[Dict[str, Any]]:
                     logger.warning(f"API key {key_id} went away during the listing and is left out")
                 else:
                     logger.error(f"API key {key_id} could not be read and is left out of the list: {e}")
-                continue
-        
-        return all_metadata
+                return left_out
+
+        left_out = object()
+        return [metadata for metadata in map_in_threads(read_one, keys) if metadata is not left_out]
     except Exception as e:
         logger.warning(f"Failed to list API keys from Vault: {e}")
         # important: an unanswered LIST is not an empty key store. Answered as one, a sealed
@@ -3032,13 +3031,12 @@ async def list_api_keys(
             # The user mapping counts are resolved here, inside the cache miss, and cached with
             # the metadata they belong to. Read below the cache, every request would pay a Vault
             # LIST plus one read per mapping for every visible key, even on a hit.
-            user_counts = await asyncio.to_thread(
-                lambda: {
-                    meta["id"]: len(get_user_mappings_from_vault(vault_client, meta["id"]))
-                    for meta in all_metadata
-                    if isinstance(meta, dict) and meta.get("id")
-                }
-            )
+            key_ids = [meta["id"] for meta in all_metadata if isinstance(meta, dict) and meta.get("id")]
+            user_counts = dict(await asyncio.to_thread(
+                map_in_threads,
+                lambda key_id: (key_id, len(get_user_mappings_from_vault(vault_client, key_id))),
+                key_ids,
+            ))
 
             cache.set(
                 "api_responses",
@@ -4037,6 +4035,7 @@ async def _integration_hardware_totals(
             get_resource_list_generation(cache, "regions"),
         ),
         label="integration hardware totals",
+        kind=CAPACITY_GENERATION_KIND,
     )
     body = served.value if served.built else served.body
     return {key: int((body or {}).get(key, 0)) for key in _TOTALS_KEYS}

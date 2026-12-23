@@ -8,7 +8,16 @@ import requests
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
-from app.services.lxd.fanout import complete_reasons
+from app.services.lxd.fanout import (
+    DEGRADED_CACHE_TTL,
+    LATE_FRESH_SECONDS,
+    NodeRead,
+    collect,
+    complete_reasons,
+    gather_clusters,
+    unattempted,
+)
+from app.models.schemas import FanoutReachability
 from app.services.lxd_service import (
     LXDService,
     LXDConnectionError,
@@ -68,7 +77,7 @@ from app.services.write_audit import audited_write, current_write, read_back
 from app.core.lxd_path import safe_segment
 from app.core.database import get_db
 from app.core import swr
-from app.core.swr import Built
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.services.shared_cluster_audit import (
     CONFIGURATION_LOCK_WAIT_SECONDS,
     serialize_cluster_configuration,
@@ -89,8 +98,10 @@ router = APIRouter(
     dependencies=[Depends(require_tenant()), Depends(org_scope_dependency)],
 )
 
-# Pool for the list fan-out and the bounded network writes.
+# Pool for the bounded network writes.
 _executor = ThreadPoolExecutor(max_workers=5)
+# The list fan-out, on a pool of its own so a slow cluster never holds a write back.
+_list_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="network_list")
 
 # Wall-clock cap for a create. On a cluster the call is N+4 sequential round trips, each
 # already bounded to the pooled (3, 8) by TimeoutHTTPAdapter, so this only has to cover a
@@ -333,79 +344,47 @@ def _write_transport_error(exc: Exception, host: str, action: str, submitted: bo
     return error
 
 
-class NetworkListResponse(BaseModel):
+class NetworkListResponse(FanoutReachability):
     """Networks across the requested clusters."""
     total: int = Field(..., description="Total number of networks")
     networks: List[NetworkInfo] = Field(..., description="List of networks")
     nodes: List[str] = Field(..., description="Clusters included in this response")
-    unreachable_nodes: List[str] = Field(
-        default_factory=list,
-        description=(
-            "Clusters that could not be reached. Their networks are missing from this "
-            "list, so an unreachable cluster is distinguishable from one with none."
-        ),
-    )
-    partial_nodes: List[str] = Field(
-        default_factory=list,
-        description=(
-            "Clusters that answered but could not be read for every project, so their networks "
-            "may be incomplete. A short list is never presented as the whole truth."
-        ),
-    )
-    node_errors: Dict[str, str] = Field(
-        default_factory=dict,
-        description="Reason per cluster in unreachable_nodes or partial_nodes. Empty for Tenant callers.",
-    )
-    collected_at: Optional[datetime] = Field(
-        None, description="When this list was read. A cached answer keeps the time of its read."
-    )
 
 
 def _fetch_networks_for_node(
     lxd_service: LXDService, node_name: str, project: Optional[str] = None
-) -> tuple[str, Optional[List[NetworkInfo]], bool]:
+) -> NodeRead[NetworkInfo]:
     """Networks on one cluster. Runs in the thread pool.
-
-    Returns (node_name, networks, complete). `networks` is None when the node is
-    unreachable, so the caller can tell "node is down" apart from "node has no
-    networks".
 
     With no project asked for this reads every project on the node. Naming one reads the
     project that holds its networks, which is the project itself only when it sets
-    features.networks; otherwise it sees the default project's.
+    features.networks; otherwise it sees the default project's. A read that could not cover every
+    project is a partial read; a listing that failed propagates and the caller names the cluster.
     """
-    networks_list: List[NetworkInfo] = []
-    complete = True
-    try:
-        client = lxd_service.get_client_with_reconnect(node_name)
-        if client is None:
-            logger.warning(f"Could not connect to {node_name}, skipping for networks list")
-            return node_name, None, True
-        if project:
-            owner = resolve_owner(client, "networks", project)
-            rows = list_in_project(client, "networks", owner)
-        else:
-            rows, complete = list_across_projects(client, "networks")
-        for row in rows:
-            networks_list.append(NetworkInfo(
-                name=row.get("name") or "",
-                description=row.get("description") or "",
-                type=row.get("type") or "",
-                managed=bool(row.get("managed")),
-                config=row.get("config") or {},
-                used_by=row.get("used_by") or [],
-                status=row.get("status") or "",
-                node=node_name,
-                project=row.get("project") or DEFAULT_PROJECT,
-            ))
-    except Exception as e:
-        # important: an error while listing is not an unreachable node. A network
-        # disappearing mid-iteration raises "Network not found", and treating that as
-        # unreachability would hide every network on a healthy node and report it down.
-        # Report what was collected instead.
-        logger.warning(f"Partial network listing on {node_name}: {e}")
-        return node_name, networks_list, False
-    return node_name, networks_list, complete
+    client = lxd_service.get_client_with_reconnect(node_name)
+    if client is None:
+        # important: unreachable is not empty. Raise so the caller names the node.
+        raise LXDConnectionError(f"Could not connect to {node_name}")
+    read: NodeRead[NetworkInfo] = NodeRead()
+    if project:
+        rows = list_in_project(client, "networks", resolve_owner(client, "networks", project))
+    else:
+        rows, complete = list_across_projects(client, "networks")
+        if not complete:
+            read.lost("not every project could be read")
+    for row in rows:
+        read.rows.append(NetworkInfo(
+            name=row.get("name") or "",
+            description=row.get("description") or "",
+            type=row.get("type") or "",
+            managed=bool(row.get("managed")),
+            config=row.get("config") or {},
+            used_by=row.get("used_by") or [],
+            status=row.get("status") or "",
+            node=node_name,
+            project=row.get("project") or DEFAULT_PROJECT,
+        ))
+    return read
 
 
 @router.get(
@@ -433,40 +412,36 @@ async def list_networks(
 
     async def build() -> Built:
         nodes_to_query = [host] if host else lxd_service.connection_manager.get_node_names()
-        
-        # All clusters in parallel.
-        loop = asyncio.get_event_loop()
-        tasks = [
-            loop.run_in_executor(
-                _executor, _fetch_networks_for_node, lxd_service, node_name, project
-            )
-            for node_name in nodes_to_query
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        # Unreachable clusters are tracked, so one is never reported as having no networks.
-        all_networks = []
+
+        # All clusters in parallel, CLUSTER_WALL_SECONDS each (see fanout.gather_clusters).
+        results = await gather_clusters(
+            nodes_to_query,
+            lambda node_name: _fetch_networks_for_node(lxd_service, node_name, project),
+            executor=_list_executor,
+            label="networks.list",
+            memo_key=f"networks:host={host}:project={project or '*'}",
+            generation=lambda: get_resource_list_generation(cache, "networks"),
+        )
+
         # important: two things make a node absent, and both must be named. A node can fail
         # during the fan-out, or never be asked at all: connection_manager.get_node_names()
         # returns only nodes with a live client, while the fleet is whatever Vault has
         # registered. Naming only the first kind leaves a dead cluster silently missing.
-        unreachable_nodes: List[str] = (
+        seeded: List[str] = (
             [] if host else sorted(set(lxd_service.get_node_names()) - set(nodes_to_query))
         )
-        answered = 0
-        partial_nodes: List[str] = []
-        for result in results:
-            if isinstance(result, tuple):
-                node_name, networks, complete = result
-                if networks is None:
-                    unreachable_nodes.append(node_name)
-                else:
-                    answered += 1
-                    all_networks.extend(networks)
-                    if not complete:
-                        partial_nodes.append(node_name)
-            elif isinstance(result, Exception):
-                logger.warning(f"Error fetching networks: {result}")
+        fan = collect(
+            nodes_to_query, results, noun="networks", reasons_visible=not tenant_acl_active()
+        )
+        unreachable_nodes: List[str] = list(seeded)
+        unreachable_nodes.extend(fan.unreachable_nodes)
+        # important: neither a partial answer nor a cluster this worker never tried is cached
+        # (fanout.unattempted); a cluster known to be down is, for a shorter time.
+        cacheable = fan.cacheable_despite_outages and not unattempted(
+            seeded, lxd_service.connection_manager
+        )
+        ttl = LATE_FRESH_SECONDS if fan.late_nodes else (DEGRADED_CACHE_TTL if unreachable_nodes else 180)
+        all_networks = fan.rows
 
         # important: a Partner is scoped by cluster, not by project, and the used_by filter
         # below never runs for them. On a cluster shared with another organization this is the
@@ -491,16 +466,23 @@ async def list_networks(
             total=len(all_networks),
             networks=all_networks,
             nodes=lxd_service.connection_manager.get_node_names(),
-            unreachable_nodes=sorted(unreachable_nodes),
-            partial_nodes=sorted(partial_nodes),
-            node_errors=complete_reasons(unreachable_nodes, {}, partial=partial_nodes),
+            unreachable_nodes=unreachable_nodes,
+            partial_nodes=sorted(fan.partial_nodes),
+            late_nodes=fan.late_nodes,
+            node_errors=complete_reasons(
+                unreachable_nodes, fan.node_errors, partial=fan.partial_nodes, late=fan.late_nodes
+            ),
             collected_at=datetime.now(timezone.utc),
         )
-        
-        # important: an outage must not be remembered as the answer. See instances.py.
-        if not answered:
-            logger.warning("Not caching networks list: no node answered")
-        return Built(value=response, body=response.model_dump(), fresh_for=180 if answered else None)
+
+        if not cacheable:
+            logger.warning("Not caching networks list: %s", fan.node_errors or "no node answered")
+        return Built(
+            value=response,
+            body=response.model_dump(),
+            fresh_for=ttl if cacheable else None,
+            max_stale=None if fan.late_nodes else CONFIG_MAX_STALE_SECONDS,
+        )
 
     try:
         # important: the project belongs in the key. get_scope_cache_key mixes in the cluster

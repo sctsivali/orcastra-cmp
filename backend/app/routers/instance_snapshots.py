@@ -11,6 +11,7 @@ OrcaHub meters it per GB and drives it through `/integrations/raw-proxy`. Three 
 * A source with an external schedule is badged and the caller warned, but not blocked. A refusal
   would only move the snapshot to an SSH session that neither product can see.
 """
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
@@ -488,19 +489,21 @@ async def list_snapshots(
 
     client = await _client(lxd_service, host)
     try:
-        items = await _blocking(
-            snapshots_service.list_instance_snapshots,
-            client,
-            instance_name,
-            project,
-            label="snapshots.list",
-        )
-        policy = await _blocking(
-            snapshots_service.read_instance_policy,
-            client,
-            instance_name,
-            project,
-            label="snapshots.policy",
+        items, policy = await asyncio.gather(
+            _blocking(
+                snapshots_service.list_instance_snapshots,
+                client,
+                instance_name,
+                project,
+                label="snapshots.list",
+            ),
+            _blocking(
+                snapshots_service.read_instance_policy,
+                client,
+                instance_name,
+                project,
+                label="snapshots.policy",
+            ),
         )
     except HTTPException:
         raise

@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 NAMESPACE = "api_responses"
 # How long past its soft TTL an entry may still be served while a background read replaces it.
 SWR_MAX_STALE_SECONDS = 180
+# The same limit for lists that describe configuration (networks, pools, images), for a caller that
+# asked for it with `Cache-Control: max-stale`. The console's pages do: they show the age and ask
+# again until the background read lands. An API client that reads once never gets the longer window.
+CONFIG_MAX_STALE_SECONDS = 3600
 # One background read per key across every worker. Released after a write; left to lapse after a
 # failed read, which spaces out retries against a fleet that is not answering.
 REFRESH_LEASE_SECONDS = 60
@@ -56,11 +60,14 @@ class Built:
     `value` is returned to the caller that built it (usually the response model); `body` is the
     JSON-ready form that is cached. `fresh_for` is the soft TTL, or None when the handler's own
     rule says this answer must not be cached (ex; no cluster answered, or the read was partial).
+    `max_stale` is how long past `fresh_for` a caller that opted in may still be served this body;
+    leave it out of an answer that is still waiting on a cluster (late_nodes).
     """
 
     value: Any
     body: Any
     fresh_for: Optional[int]
+    max_stale: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -89,12 +96,17 @@ async def serve(
     build: Callable[[], Awaitable[Built]],
     generation: Optional[Callable[[], Any]] = None,
     label: str,
+    kind: Optional[str] = None,
 ) -> Served:
     """Answer from the cache when it can, read the clusters when it must.
 
     `generation` returns the token(s) a mutation advances; a read during which it changed is not
     written back. Call this after the handler's own access checks: it is not an authorization
     boundary, only a cache.
+
+    `kind` is the family CacheManager.supersede() names; the key's first segment by default. An
+    entry read before its family was superseded is only good for a caller that sent
+    `Cache-Control: max-stale`; anyone else waits for a fresh read.
     """
     if cache is None:
         # No cache configured, which some handlers tolerate: read, never remember.
@@ -105,13 +117,16 @@ async def serve(
     if ":scope=" not in key:
         raise RuntimeError(f"refusing to cache {label} under an unscoped key")
 
+    family = kind or base_key.partition(":")[0]
+
     if not fresh:
         entry, authoritative = _read(cache, key)
         if entry is not None:
             now = time.time()
-            if entry.is_fresh(now):
+            superseded = _superseded(cache, family, entry)
+            if entry.is_fresh(now) and not superseded:
                 return _record(Served(HIT, body=entry.value, age=entry.age(now)))
-            if authoritative and _within_stale_window(entry, now):
+            if authoritative and _within_stale_window(entry, now, _accepted_staleness(), superseded):
                 _schedule_refresh(cache, key, base_key, build, generation, label)
                 return _record(Served(STALE, body=entry.value, age=entry.age(now)))
 
@@ -129,7 +144,7 @@ async def serve(
     def reread() -> Optional[Served]:
         entry, _ = _read(cache, key)
         now = time.time()
-        if entry is None or not entry.is_fresh(now):
+        if entry is None or not entry.is_fresh(now) or _superseded(cache, family, entry):
             return None
         return Served(HIT, body=entry.value, age=entry.age(now))
 
@@ -153,10 +168,30 @@ def _read(cache: Any, key: str) -> tuple[Optional[Entry], bool]:
     return unwrap(raw), authoritative
 
 
-def _within_stale_window(entry: Entry, now: float) -> bool:
+def _accepted_staleness() -> int:
+    """Seconds of staleness this request accepts (`Cache-Control: max-stale=N`), 0 when it said none."""
+    context = get_request_context()
+    return int(context.extra.get("max_stale_s") or 0) if context is not None else 0
+
+
+def _superseded(cache: Any, family: str, entry: Entry) -> bool:
+    """Whether a change outside the console was reported after this entry's read began."""
+    marked_at = getattr(cache, "superseded_at", None)
+    if not callable(marked_at) or entry.build_started_at is None:
+        return False
+    at = marked_at(family)
+    return isinstance(at, float) and entry.build_started_at <= at
+
+
+def _within_stale_window(entry: Entry, now: float, accepted: int = 0, superseded: bool = False) -> bool:
     if entry.stored_at is None or entry.fresh_for is None:
         return False
-    return now - entry.stored_at <= entry.fresh_for + SWR_MAX_STALE_SECONDS
+    if superseded and accepted <= 0:
+        return False
+    window = SWR_MAX_STALE_SECONDS
+    if entry.max_stale is not None:
+        window = max(window, min(entry.max_stale, accepted))
+    return now - entry.stored_at <= entry.fresh_for + window
 
 
 async def _build_and_store(
@@ -190,8 +225,11 @@ async def _build_and_store(
     cache.set(
         NAMESPACE,
         key,
-        wrap(built.body, stored_at=time.time(), build_started_at=started, fresh_for=built.fresh_for),
-        ttl=built.fresh_for + SWR_MAX_STALE_SECONDS,
+        wrap(
+            built.body, stored_at=time.time(), build_started_at=started,
+            fresh_for=built.fresh_for, max_stale=built.max_stale,
+        ),
+        ttl=built.fresh_for + max(SWR_MAX_STALE_SECONDS, built.max_stale or 0),
     )
     # important: the check above and this write are separate Redis calls. An invalidation that
     # advanced the generation and swept the key between them would leave this pre-mutation body in

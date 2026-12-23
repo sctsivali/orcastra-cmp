@@ -9,6 +9,7 @@ import logging
 import asyncio
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import requests
 from pylxd.exceptions import LXDAPIException
@@ -41,7 +42,6 @@ from app.core.host_detail import profile_for_tier, profile_list_for_tier
 from app.core.lxd_errors import OperationStillRunning, log_lxd_failure, lxd_http_error, lxd_offload_error, lxd_transport_error
 from app.core.task_scope import caller_tier
 from app.core.org_scope import (
-    get_scope_cache_key,
     org_scope_dependency,
     project_is_visible,
     refuse_default_operation,
@@ -71,7 +71,8 @@ from app.core.tenant_visibility import (
     tenant_acl_active,
     tenant_may_see_project,
 )
-from app.core.single_flight import single_flight
+from app.core import swr
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,7 +82,16 @@ from app.services.migration_fence import (
     MigrationFenceConflict,
     assert_project_not_migration_fenced,
 )
-from app.services.lxd.fanout import complete_reasons
+from app.services.lxd.fanout import (
+    DEGRADED_CACHE_TTL,
+    LATE_FRESH_SECONDS,
+    NodeRead,
+    collect,
+    complete_reasons,
+    gather_clusters,
+    unattempted,
+)
+from app.models.schemas import FanoutReachability
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +102,8 @@ router = APIRouter(
 )
 
 _executor = ThreadPoolExecutor(max_workers=5)
+# The list fan-out, on a pool of its own so a slow cluster never holds a write back.
+_list_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="profile_list")
 _PROFILE_MAX_IN_FLIGHT = 5
 _PROFILE_MAX_IN_FLIGHT_PER_CLUSTER = 1
 _PROFILE_CONTEXT_WALL_SECONDS = 40.0
@@ -344,72 +356,45 @@ def _refusal(exc: Exception, profile_name: str) -> HTTPException:
     return HTTPException(status_code=400, detail=f"The cluster refused the change: {text}")
 
 
-class ProfileListResponse(BaseModel):
+class ProfileListResponse(FanoutReachability):
     """Response for listing profiles."""
     total: int = Field(..., description="Total number of profiles")
     profiles: List[ProfileInfo] = Field(..., description="List of profiles")
     nodes: List[str] = Field(..., description="Clusters included in this response")
-    unreachable_nodes: List[str] = Field(
-        default_factory=list,
-        description=(
-            "Clusters that could not be reached. Their entries are missing from this list, "
-            "so an unreachable cluster is distinguishable from one that has none."
-        ),
-    )
-    partial_nodes: List[str] = Field(
-        default_factory=list,
-        description=(
-            "Clusters that answered but could not be read for every project, so their entries "
-            "may be incomplete. A short list is never presented as the whole truth."
-        ),
-    )
-    node_errors: Dict[str, str] = Field(
-        default_factory=dict,
-        description="Reason per cluster in unreachable_nodes or partial_nodes. Empty for Tenant callers.",
-    )
 
 
 def _fetch_profiles_for_node(
     lxd_service: LXDService, node_name: str, project: Optional[str] = None
-) -> tuple[List[ProfileInfo], bool]:
+) -> NodeRead[ProfileInfo]:
     """One cluster's profiles. Runs in the thread pool.
 
-    Returns (profiles, complete). With no project asked for, this reads every project on the
-    node; naming one reads the project that holds its profiles, which is the project
-    itself only when it sets features.profiles.
+    With no project asked for, this reads every project on the node; naming one reads the project
+    that holds its profiles, which is the project itself only when it sets features.profiles. A
+    read that could not cover every project is a partial read; a listing that failed propagates.
     """
-    profiles_list: List[ProfileInfo] = []
-    complete = True
-    try:
-        client = lxd_service.get_client_with_reconnect(node_name)
-        if client is None:
-            # important: unreachable is not empty. Raise so the caller names the node; a bare
-            # list would read as a node with no profiles.
-            raise LXDConnectionError(f"Could not connect to {node_name}")
-        if project:
-            owner = effective_project("profiles", project, list_project_configs(client))
-            rows = list_in_project(client, "profiles", owner)
-        else:
-            rows, complete = list_across_projects(client, "profiles")
-        for row in rows:
-            profiles_list.append(ProfileInfo(
-                name=row.get("name") or "",
-                description=row.get("description") or "",
-                config=row.get("config") or {},
-                devices=row.get("devices") or {},
-                used_by=row.get("used_by") or [],
-                node=node_name,
-                project=row.get("project") or DEFAULT_PROJECT,
-            ))
-    except LXDConnectionError:
-        # A missing client is unreachability: let it through.
-        raise
-    except Exception as e:
-        # important: anything else is not unreachability. An item vanishing mid-listing
-        # must not mark the whole node unreachable (see networks.py).
-        logger.warning(f"Error listing profiles on {node_name}: {e}")
-        complete = False
-    return profiles_list, complete
+    client = lxd_service.get_client_with_reconnect(node_name)
+    if client is None:
+        # important: unreachable is not empty. Raise so the caller names the node.
+        raise LXDConnectionError(f"Could not connect to {node_name}")
+    read: NodeRead[ProfileInfo] = NodeRead()
+    if project:
+        owner = effective_project("profiles", project, list_project_configs(client))
+        rows = list_in_project(client, "profiles", owner)
+    else:
+        rows, complete = list_across_projects(client, "profiles")
+        if not complete:
+            read.lost("not every project could be read")
+    for row in rows:
+        read.rows.append(ProfileInfo(
+            name=row.get("name") or "",
+            description=row.get("description") or "",
+            config=row.get("config") or {},
+            devices=row.get("devices") or {},
+            used_by=row.get("used_by") or [],
+            node=node_name,
+            project=row.get("project") or DEFAULT_PROJECT,
+        ))
+    return read
 
 
 @router.get(
@@ -418,7 +403,6 @@ def _fetch_profiles_for_node(
     summary="List all profiles",
     description="Get a list of all profiles from connected clusters.",
 )
-@single_flight("profiles:list")
 async def list_profiles(
     host: Optional[str] = Query(None, description="Filter by a specific cluster"),
     project: Optional[str] = Query(
@@ -434,53 +418,40 @@ async def list_profiles(
     """List all profiles."""
     if host:
         verify_cluster_access(host)
-    # Try the cache first.
     cache = get_cache_manager()
-    # important: the project belongs in the key. get_scope_cache_key mixes in the cluster
-    # scope and the ACL digest but not the query, so without it a project-scoped read and a
-    # fleet-wide one collide on one entry for the whole TTL.
-    cache_key = get_scope_cache_key(f"profiles:list:host={host}:project={project or '*'}")
-    cached_data = None if fresh else cache.get("api_responses", cache_key)
-    if cached_data is not None:
-        logger.debug(f"Returning cached profiles for host={host}")
-        # Reconstruct Pydantic model from cached dict
-        return profile_list_for_tier(ProfileListResponse(**cached_data), caller_tier())
-    list_generation = get_resource_list_generation(cache, "profiles")
-    
-    try:
+
+    async def build() -> Built:
         nodes_to_query = [host] if host else lxd_service.connection_manager.get_node_names()
-        
-        # Fetch profiles from all nodes in parallel
-        loop = asyncio.get_event_loop()
-        tasks = [
-            loop.run_in_executor(
-                _executor, _fetch_profiles_for_node, lxd_service, node_name, project
-            )
-            for node_name in nodes_to_query
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        # Flatten results
-        all_profiles = []
+
+        # All clusters in parallel, CLUSTER_WALL_SECONDS each (see fanout.gather_clusters).
+        results = await gather_clusters(
+            nodes_to_query,
+            lambda node_name: _fetch_profiles_for_node(lxd_service, node_name, project),
+            executor=_list_executor,
+            label="profiles.list",
+            memo_key=f"profiles:host={host}:project={project or '*'}",
+            generation=lambda: get_resource_list_generation(cache, "profiles"),
+        )
+
         # important: two things make a node absent, and both must be named. A node can fail
-        # during the fan-out, or never be asked at all, because
-        # connection_manager.get_node_names() returns only nodes with a live client while the
-        # fleet is whatever Vault has registered. Naming only the first hides a dead cluster.
-        unreachable_nodes: List[str] = (
+        # during the fan-out, or never be asked at all: connection_manager.get_node_names()
+        # returns only nodes with a live client, while the fleet is whatever Vault has
+        # registered. Naming only the first kind leaves a dead cluster silently missing.
+        seeded: List[str] = (
             [] if host else sorted(set(lxd_service.get_node_names()) - set(nodes_to_query))
         )
-        answered = 0
-        partial_nodes: List[str] = []
-        for node_name, result in zip(nodes_to_query, results):
-            if isinstance(result, tuple):
-                rows, complete = result
-                answered += 1
-                all_profiles.extend(rows)
-                if not complete:
-                    partial_nodes.append(node_name)
-            elif isinstance(result, Exception):
-                logger.warning(f"Error fetching profiles: {result}")
-                unreachable_nodes.append(node_name)
+        fan = collect(
+            nodes_to_query, results, noun="profiles", reasons_visible=not tenant_acl_active()
+        )
+        unreachable_nodes: List[str] = list(seeded)
+        unreachable_nodes.extend(fan.unreachable_nodes)
+        # important: neither a partial answer nor a cluster this worker never tried is cached
+        # (fanout.unattempted); a cluster known to be down is, for a shorter time.
+        cacheable = fan.cacheable_despite_outages and not unattempted(
+            seeded, lxd_service.connection_manager
+        )
+        ttl = LATE_FRESH_SECONDS if fan.late_nodes else (DEGRADED_CACHE_TTL if unreachable_nodes else 180)
+        all_profiles = fan.rows
 
         # important: a Partner is scoped by cluster rather than project, and the tenant filter
         # below does not run for it. On a cluster shared with another organization this is the
@@ -509,22 +480,38 @@ async def list_profiles(
             profiles=all_profiles,
             nodes=lxd_service.connection_manager.get_node_names(),
             unreachable_nodes=unreachable_nodes,
-            partial_nodes=sorted(partial_nodes),
-            node_errors=complete_reasons(unreachable_nodes, {}, partial=partial_nodes),
+            partial_nodes=sorted(fan.partial_nodes),
+            late_nodes=fan.late_nodes,
+            node_errors=complete_reasons(
+                unreachable_nodes, fan.node_errors, partial=fan.partial_nodes, late=fan.late_nodes
+            ),
+            collected_at=datetime.now(timezone.utc),
         )
-        
-        # important: cache only when a node answered, so an outage is never remembered as the
-        # answer.
-        if answered:
-            if get_resource_list_generation(cache, "profiles") == list_generation:
-                cache.set("api_responses", cache_key, response.model_dump(), ttl=180)
-                logger.debug("Cached profiles list for 180 seconds")
-            else:
-                logger.info("Not caching profiles list: a dependent mutation completed during the read")
-        else:
-            logger.warning("Not caching profiles list: no node answered")
 
-        return profile_list_for_tier(response, caller_tier())
+        if not cacheable:
+            logger.warning("Not caching profiles list: %s", fan.node_errors or "no node answered")
+        return Built(
+            value=response,
+            body=response.model_dump(),
+            fresh_for=ttl if cacheable else None,
+            max_stale=None if fan.late_nodes else CONFIG_MAX_STALE_SECONDS,
+        )
+
+    try:
+        # important: the project belongs in the key. get_scope_cache_key mixes in the cluster scope
+        # and the ACL digest but not the query.
+        # e1 is the cache body version; bump it when the body changes shape.
+        served = await swr.serve(
+            cache=cache,
+            base_key=f"profiles:list:e1:host={host}:project={project or '*'}",
+            fresh=fresh,
+            build=build,
+            generation=lambda: get_resource_list_generation(cache, "profiles"),
+            label="profiles list",
+        )
+        return profile_list_for_tier(served.as_model(ProfileListResponse), caller_tier())
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing profiles: {e}")
         raise HTTPException(status_code=500, detail=str(e))

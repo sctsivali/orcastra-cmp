@@ -7,6 +7,10 @@ journal follower starts one `CacheClearance`: a firehose subscription per regist
 the TTL), each lifecycle action mapped to the cache families it changes, and at most one clear per
 family per interval (`Coalescer`).
 
+The instance and project lists are deleted. The configuration lists are only superseded
+(CacheManager.supersede): the next visitor sees the last known rows, marked as being updated, while
+one background read replaces them, instead of waiting for every cluster.
+
 important: nothing here may read or write the database, so a database stall cannot delay a clear,
 and every clear runs on this module's single thread, because `delete_pattern` walks Redis with a
 sync SCAN that would stall the loop. Identities come from the dashboard's certificate alone, so a
@@ -105,14 +109,14 @@ ACTION_FAMILIES: Dict[str, Tuple[str, ...]] = {
 
 _CLEARERS: Dict[str, Callable[[Any], None]] = {
     INSTANCE_LISTS: lambda cache: cache.invalidate_instance_lists(),
-    INSTANCES: lambda cache: cache.invalidate_instance_cache(),
-    SNAPSHOTS: lambda cache: cache.invalidate_resource_cache("snapshots_fleet"),
-    IMAGES: lambda cache: cache.invalidate_resource_cache("images"),
-    NETWORKS: lambda cache: cache.invalidate_resource_cache("networks", "ipam"),
-    STORAGE_VOLUMES: lambda cache: cache.invalidate_resource_cache("storage_volumes"),
-    STORAGE_POOLS: lambda cache: cache.invalidate_resource_cache("storage_pools", "storage_pool_resources"),
-    PROFILES: lambda cache: cache.invalidate_resource_cache("profiles"),
-    PROJECTS: lambda cache: cache.invalidate_project_caches(),
+    INSTANCES: lambda cache: cache.supersede_after_instance_change(),
+    SNAPSHOTS: lambda cache: cache.supersede("snapshots_fleet"),
+    IMAGES: lambda cache: cache.supersede_storage("images"),
+    NETWORKS: lambda cache: cache.supersede("networks", "network_acls", "ipam"),
+    STORAGE_VOLUMES: lambda cache: cache.supersede_storage("storage_volumes"),
+    STORAGE_POOLS: lambda cache: cache.supersede_storage("storage_pools", "storage_pool_resources"),
+    PROFILES: lambda cache: cache.supersede("profiles"),
+    PROJECTS: lambda cache: cache.supersede_after_project_change(),
 }
 FAMILIES: Tuple[str, ...] = tuple(_CLEARERS)
 INTERVALS: Dict[str, float] = {

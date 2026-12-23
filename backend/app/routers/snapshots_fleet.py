@@ -29,7 +29,7 @@ from app.core.org_scope import (
     verify_cluster_access,
 )
 from app.core import swr
-from app.core.swr import Built
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.dependencies import require_tenant
 from app.services.lxd import snapshot_fleet as fleet_service
 from app.services.snapshots import fleet_sizes
@@ -330,6 +330,7 @@ async def list_fleet_snapshots(
             value=response,
             body=response.model_dump(),
             fresh_for=_CACHE_TTL if answered else None,
+            max_stale=CONFIG_MAX_STALE_SECONDS,
         )
 
     # Stale-while-revalidate: nothing polls this list, so with a plain TTL nearly every visit would

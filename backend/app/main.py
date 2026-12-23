@@ -1097,7 +1097,9 @@ Ensure your client certificates are properly configured.
     # A binary download is already compressed or not worth the CPU (an image export is a whole
     # disk), and compressing it drops the Content-Length a caller checks a cut stream against.
     app.add_middleware(
-        GZipMiddleware, minimum_size=1000,
+        # Level 5: about the size of level 9 on these bodies for a fraction of the CPU, which here
+        # is time the event loop spends answering nobody else.
+        GZipMiddleware, minimum_size=1000, compresslevel=5,
         exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
     )
     

@@ -101,7 +101,7 @@ def test_the_list_rows_are_held_to_the_same_bound(monkeypatch) -> None:
     rows = [profiles_module.ProfileInfo(name="web", description="", config={}, devices={},
                                         used_by=used_by, node="nuc1", project="default")]
     from app.core import tenant_visibility
-    monkeypatch.setattr(profiles_module, "_fetch_profiles_for_node", lambda svc, node, project: (rows, True))
+    monkeypatch.setattr(profiles_module, "_fetch_profiles_for_node", lambda svc, node, project: profiles_module.NodeRead(rows=rows))
     monkeypatch.setattr(profiles_module, "project_is_visible", lambda host, project: project in ("default",))
     monkeypatch.setattr(tenant_visibility, "project_is_visible", lambda host, project: project in ("default",))
     monkeypatch.setattr(profiles_module, "tenant_acl_active", lambda: False)

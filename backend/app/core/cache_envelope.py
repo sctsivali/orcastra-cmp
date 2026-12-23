@@ -6,7 +6,8 @@ degraded body is kept for less time than a complete one). So the write time trav
 value, in the same key, which keeps it atomic with the body and lets every existing delete and
 pattern sweep remove both at once.
 
-Shape: {"__swr__": 1, "t": stored_at, "b": build_started_at, "s": fresh_for, "v": body}
+Shape: {"__swr__": 1, "t": stored_at, "b": build_started_at, "s": fresh_for, "m": max_stale, "v": body}
+`m` is present only when the list may be served longer past its soft TTL than the default window.
 
 A value without the marker is a plain body. It is treated as fresh with an unknown age, so a
 reader of a plain entry sees no change in behaviour.
@@ -26,6 +27,7 @@ class Entry:
     stored_at: Optional[float] = None
     build_started_at: Optional[float] = None
     fresh_for: Optional[int] = None
+    max_stale: Optional[int] = None
 
     def age(self, now: float) -> Optional[float]:
         return None if self.stored_at is None else max(0.0, now - self.stored_at)
@@ -37,8 +39,13 @@ class Entry:
         return now - self.stored_at <= self.fresh_for
 
 
-def wrap(body: Any, *, stored_at: float, build_started_at: float, fresh_for: int) -> dict:
-    return {MARK: 1, "t": stored_at, "b": build_started_at, "s": fresh_for, "v": body}
+def wrap(
+    body: Any, *, stored_at: float, build_started_at: float, fresh_for: int, max_stale: Optional[int] = None
+) -> dict:
+    raw = {MARK: 1, "t": stored_at, "b": build_started_at, "s": fresh_for, "v": body}
+    if max_stale is not None:
+        raw["m"] = max_stale
+    return raw
 
 
 def is_envelope(raw: Any) -> bool:
@@ -54,6 +61,7 @@ def unwrap(raw: Any) -> Entry:
         stored_at=_number(raw.get("t")),
         build_started_at=_number(raw.get("b")),
         fresh_for=_int(raw.get("s")),
+        max_stale=_int(raw.get("m")),
     )
 
 

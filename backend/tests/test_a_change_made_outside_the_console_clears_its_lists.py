@@ -18,7 +18,7 @@ import pytest
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 
-from app.core.cache import CacheManager  # noqa: E402
+from app.core.cache import INSTANCE_DEPENDENT_KINDS, CacheManager  # noqa: E402
 from app.services.lxd import registry  # noqa: E402
 from app.services.task_journal import cache_clearance  # noqa: E402
 from app.services.task_journal import follower as follower_module  # noqa: E402
@@ -170,16 +170,10 @@ def test_the_dashboards_own_request_is_skipped_and_everyone_elses_clears():
 
 @pytest.mark.parametrize("family,cleared,kept", [
     ("instance_lists", ("instances:list:a", "vms:list:a"), ("profiles:list:a", "ipam:list:a")),
-    ("snapshots", ("snapshots_fleet:list:a",), ("instances:list:a",)),
-    ("images", ("images:list:a",), ("instances:list:a",)),
-    ("networks", ("networks:list:a", "ipam:list:a"), ("profiles:list:a",)),
-    ("storage_volumes", ("storage_volumes:list:a",), ("storage_pools:list:a",)),
-    ("storage_pools", ("storage_pools:list:a", "storage_pool_resources:all:e1"), ("storage_volumes:list:a",)),
-    ("profiles", ("profiles:list:a",), ("networks:list:a",)),
-    ("projects", ("projects:list:a", "project_usage:a", "profiles:list:a", "networks:list:a",
-                  "images:list:a", "storage_volumes:list:a"), ("instances:list:a",)),
+    ("instances", ("instances:list:a", "vms:list:a", "project_usage:a"), ("networks:list:a", "projects:list:a")),
+    ("projects", ("projects:list:a", "project_usage:a"), ("instances:list:a", "networks:list:a")),
 ])
-def test_each_family_clears_the_lists_it_names(monkeypatch, family, cleared, kept):
+def test_a_status_or_project_list_is_deleted(monkeypatch, family, cleared, kept):
     manager = CacheManager(redis_url=None)
     for key in (*cleared, *kept):
         manager.set("api_responses", key, {"stale": True})
@@ -191,6 +185,32 @@ def test_each_family_clears_the_lists_it_names(monkeypatch, family, cleared, kep
         assert manager.get("api_responses", key) is None, key
     for key in kept:
         assert manager.get("api_responses", key) == {"stale": True}, key
+
+
+@pytest.mark.parametrize("family,superseded,untouched", [
+    ("instances", (*INSTANCE_DEPENDENT_KINDS, "monitoring", "ipam", "capacity"), ("images", "projects")),
+    ("snapshots", ("snapshots_fleet",), ("storage_volumes", "capacity")),
+    ("images", ("images", "capacity"), ("networks",)),
+    ("networks", ("networks", "network_acls", "ipam"), ("profiles", "capacity")),
+    ("storage_volumes", ("storage_volumes", "capacity"), ("storage_pools",)),
+    ("storage_pools", ("storage_pools", "storage_pool_resources", "capacity"), ("storage_volumes",)),
+    ("profiles", ("profiles",), ("networks",)),
+    ("projects", ("profiles", "networks", "network_acls", "images", "storage_volumes", "capacity"), ("storage_pools",)),
+])
+def test_a_configuration_list_is_superseded_and_kept(monkeypatch, family, superseded, untouched):
+    manager = CacheManager(redis_url=None)
+    for kind in (*superseded, *untouched):
+        manager.set("api_responses", f"{kind}:list:a", {"stale": True})
+    monkeypatch.setattr(cache_clearance, "get_cache_manager", lambda: manager)
+
+    cache_clearance._clear_family(family)
+
+    for kind in superseded:
+        assert manager.superseded_at(kind) is not None, kind
+        assert manager.resource_list_generation(kind) is not None, f"{kind}: a read in flight must notice"
+        assert manager.get("api_responses", f"{kind}:list:a") == {"stale": True}, kind
+    for kind in untouched:
+        assert manager.superseded_at(kind) is None, kind
 
 
 # ── the coalescer ─────────────────────────────────────────────────────────────────────────────

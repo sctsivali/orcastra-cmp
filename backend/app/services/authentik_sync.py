@@ -8,6 +8,7 @@ Config env vars:
   AUTHENTIK_API_TOKEN - Bearer token with Group/User admin scope
 """
 
+import asyncio
 import logging
 from typing import Iterable, Optional
 
@@ -282,12 +283,15 @@ class AuthentikSyncService:
         groups: dict[str, str] = {}
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                for group_name in ROLE_GROUPS:
-                    resp = await client.get(
+                answers = await asyncio.gather(*(
+                    client.get(
                         f"{self.api_url}/core/groups/",
                         params={"search": group_name},
                         headers=self._headers(),
                     )
+                    for group_name in ROLE_GROUPS
+                ))
+                for group_name, resp in zip(ROLE_GROUPS, answers):
                     if resp.status_code in (401, 403):
                         return {"enabled": True, "connected": False, "error": "token refused"}
                     if resp.status_code != 200:

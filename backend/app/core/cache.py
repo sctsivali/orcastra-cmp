@@ -46,7 +46,14 @@ MEMBER_RESOURCES_CACHE_PREFIX = f"member_resources:{RESOURCE_SCHEMA_VERSION}"
 INSTANCE_LIST_GENERATION_KEY = "instance_list_generation"
 # More than the project lists: a project created with its own features gets a default profile (and
 # may get its own images and volumes), and deleting one takes those with it.
-PROJECT_CACHE_KINDS = ("projects", "project_usage", "profiles", "networks", "images", "storage_volumes")
+# The configuration lists whose rows carry `used_by`, which every instance change moves.
+INSTANCE_DEPENDENT_KINDS = (
+    "profiles", "networks", "network_acls", "storage_pools", "storage_pool_resources",
+    "storage_volumes", "snapshots_fleet",
+)
+PROJECT_CACHE_KINDS = (
+    "projects", "project_usage", "profiles", "networks", "network_acls", "images", "storage_volumes",
+)
 # Outside the `snapshots_fleet:` pattern so an invalidation can clear list entries and keep the
 # token that tells fleet reads already running that their answer is stale.
 SNAPSHOT_FLEET_GENERATION_KEY = "snapshot_fleet_generation"
@@ -56,6 +63,10 @@ SNAPSHOT_SIZES_KEY_PREFIX = "snapshot_sizes:host="
 RESOURCE_LIST_GENERATION_KEY_PREFIX = "resource_list_generation"
 CACHE_CLEAR_GENERATION_KEY = "cache_clear_generation"
 CAPACITY_GENERATION_KIND = "capacity"
+# When a cache family was last superseded (CacheManager.supersede). Outside every `<kind>:` sweep.
+SUPERSEDED_KEY_PREFIX = "superseded"
+# Longer than any response entry lives (core/swr.py: soft TTL plus CONFIG_MAX_STALE_SECONDS).
+SUPERSEDED_TTL_SECONDS = 2 * 3600
 MICROCLOUD_RESOURCES_CACHE_PREFIX = f"microcloud_resources:{RESOURCE_SCHEMA_VERSION}"
 
 
@@ -553,7 +564,7 @@ class CacheManager:
         self.invalidate_resource_cache(
             "clusters", "projects", "regions", "warnings", "images",
             "storage_pools", "storage_pool_resources", "storage_volumes",
-            "networks", "profiles", "ipam", "snapshots_fleet",
+            "networks", "network_acls", "profiles", "ipam", "snapshots_fleet",
         )
         self.delete("vault_list", get_settings().vault_clusters_path.replace("/data/", "/metadata/"))
         self.invalidate_instance_cache()
@@ -605,16 +616,7 @@ class CacheManager:
         # Instance lifecycle also changes every LXD `used_by` projection. Clear those list
         # families through the generation-aware helper so a read that started before this
         # mutation cannot put the old references back after the clearance.
-        self.invalidate_resource_cache(
-            "monitoring",
-            "project_usage",
-            "profiles",
-            "networks",
-            "storage_pools",
-            "storage_pool_resources",
-            "storage_volumes",
-            "snapshots_fleet",
-        )
+        self.invalidate_resource_cache("monitoring", "project_usage", *INSTANCE_DEPENDENT_KINDS)
         # A create, a delete or a NIC address pin changes the allocation table the IPAM page
         # reads (120 s TTL).
         self.delete_pattern("api_responses", "ipam:*")
@@ -624,6 +626,56 @@ class CacheManager:
         logger.info(
             "Cleared instance, VM, monitoring, storage volume, IPAM, project usage, fleet snapshot and capacity caches"
         )
+
+    def supersede(self, *kinds: str) -> None:
+        """Mark families as read before a change, without deleting what is cached.
+
+        For a change reported from outside the console, where no reader is waiting to see a write of
+        their own. Deleting would make the next visitor wait for every cluster; a superseded entry is
+        still served, marked stale, to a caller that accepts it while one background read replaces it,
+        and everyone else reads fresh (core/swr.py). The generations advance as they do for a delete,
+        so a read already running, or a slow cluster's kept result, is not taken for a newer one.
+        """
+        now = time.time()
+        for kind in kinds:
+            self._advance_resource_generation(kind)
+            if kind == "snapshots_fleet":
+                self.set("api_responses", SNAPSHOT_FLEET_GENERATION_KEY, str(time.time_ns()), ttl=3600)
+            self.set("api_responses", f"{SUPERSEDED_KEY_PREFIX}:{kind}", now, ttl=SUPERSEDED_TTL_SECONDS)
+        logger.info("Superseded cached list responses for: %s", ", ".join(kinds))
+
+    def superseded_at(self, kind: str) -> Optional[float]:
+        """When `supersede(kind)` last ran, as a wall-clock time."""
+        at = self.get("api_responses", f"{SUPERSEDED_KEY_PREFIX}:{kind}")
+        return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+
+    def supersede_capacity(self) -> None:
+        """The soft form of invalidate_capacity_cache.
+
+        The per-cluster resource bodies are not served through core/swr.py, so they are cleared.
+        """
+        self.supersede(CAPACITY_GENERATION_KIND)
+        self.delete_pattern("lxd_resources", f"{MICROCLOUD_RESOURCES_CACHE_PREFIX}:*")
+        self.delete_pattern("lxd_resources", f"{MEMBER_RESOURCES_CACHE_PREFIX}:*")
+
+    def supersede_storage(self, *kinds: str) -> None:
+        """supersede() for the families whose changes also move the capacity projections."""
+        self.supersede(*kinds)
+        self.supersede_capacity()
+
+    def supersede_after_instance_change(self) -> None:
+        """The soft form of invalidate_instance_cache, for an instance changed outside the console.
+
+        The instance lists are cleared: a status must not be served from before a known change.
+        """
+        self.invalidate_instance_lists()
+        self.invalidate_resource_cache("project_usage")
+        self.supersede_storage("monitoring", "ipam", *INSTANCE_DEPENDENT_KINDS)
+
+    def supersede_after_project_change(self) -> None:
+        """The soft form of invalidate_project_caches."""
+        self.invalidate_resource_cache("projects", "project_usage")
+        self.supersede_storage(*(k for k in PROJECT_CACHE_KINDS if k not in ("projects", "project_usage")))
 
     def invalidate_after_external_write(self) -> None:
         """Clear every list an external system's write through the proxy can have changed.

@@ -544,6 +544,7 @@ async def build_regions_overview(
         build=build,
         generation=generation,
         label="regions overview",
+        kind=CAPACITY_GENERATION_KIND,
     )
     return served.as_model(RegionsOverviewResponse)
 

@@ -134,13 +134,13 @@ def test_profile_read_racing_an_instance_change_is_not_cached(monkeypatch) -> No
 
     def read_profiles(_service, _node, _project):
         manager.invalidate_instance_cache()
-        return [], True
+        return profiles.NodeRead()
 
     monkeypatch.setattr(profiles, "get_cache_manager", lambda: manager)
     monkeypatch.setattr(profiles, "_fetch_profiles_for_node", read_profiles)
 
     response = asyncio.run(
-        profiles.list_profiles.__wrapped__(
+        profiles.list_profiles(
             host=None,
             project=None,
             lxd_service=service,

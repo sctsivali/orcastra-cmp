@@ -29,7 +29,7 @@ from app.services.lxd_service import (
 from app.services.lxd.lazy_client import client_for
 from app.core.dependencies import check_read_only_mode, require_admin, require_partner, AuthenticatedUser
 from app.core.api_key_expiry import is_expired as key_expired, now_utc
-from app.core.blocking import run_peer_read, run_peer_write
+from app.core.blocking import map_in_threads, run_peer_read, run_peer_write
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
 from app.core.lxd_errors import cluster_call_error, log_lxd_failure
@@ -192,22 +192,17 @@ def read_key_roster(vault_client, *, raise_on_store_failure: bool = False) -> Tu
 
         keys_list = response.json().get("data", {}).get("keys", [])
 
-        # Fetch metadata for each key
-        all_keys = []
-        complete = True
-        for key_id in keys_list:
-            # Remove trailing slash if present
+        def read_one(key_id: str) -> Optional[Dict[str, Any]]:
             clean_key_id = key_id.rstrip('/')
             try:
-                metadata = vault_client.vault_read(f"secret/data/{VAULT_KEYS_PATH}/{clean_key_id}/metadata")
-            except Exception as e:
+                return vault_client.vault_read(f"secret/data/{VAULT_KEYS_PATH}/{clean_key_id}/metadata") or None
+            except Exception as e:  # noqa: BLE001 - a key that cannot be read makes the roster partial
                 logger.warning(f"Failed to read key {clean_key_id} metadata: {e}")
-                complete = False
-                continue
-            if metadata:
-                all_keys.append(metadata)
-            else:
-                complete = False
+                return None
+
+        read = map_in_threads(read_one, keys_list)
+        all_keys = [metadata for metadata in read if metadata is not None]
+        complete = len(all_keys) == len(read)
 
         return all_keys, complete
     except HTTPException:

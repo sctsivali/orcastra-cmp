@@ -223,6 +223,7 @@ async def get_nodes_status(
         build=build,
         generation=lambda: get_resource_list_generation(cache, CAPACITY_GENERATION_KIND),
         label="cluster status",
+        kind=CAPACITY_GENERATION_KIND,
     )
     response = _nodes_for_project_scope(served.as_model(NodesStatusResponse))
     # Attached after the cache rather than inside build(): the verdict follows the release feed,

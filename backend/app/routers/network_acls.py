@@ -4,13 +4,21 @@ import requests.exceptions as requests_exc
 from fastapi import APIRouter, HTTPException, Depends, Query, Body, Header, Response
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import logging
-import asyncio
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from app.services.lxd.acl_rules import rule_list_problem, validate_rules
 from app.services.lxd.exceptions import LXDConnectionError
-from app.services.lxd.fanout import NodeRead, collect, complete_reasons
+from app.services.lxd.fanout import (
+    DEGRADED_CACHE_TTL,
+    LATE_FRESH_SECONDS,
+    NodeRead,
+    collect,
+    complete_reasons,
+    gather_clusters,
+    unattempted,
+)
 from app.models.schemas import FanoutReachability
 from app.services.lxd_service import (
     LXDService,
@@ -44,6 +52,9 @@ from pylxd.exceptions import LXDAPIException
 
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_peer_read, run_peer_write
+from app.core import swr
+from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.lxd_errors import (
     OperationStillRunning,
     log_lxd_failure,
@@ -76,7 +87,7 @@ router = APIRouter(
 )
 
 # Pool for the per-cluster listing fan-out.
-_executor = ThreadPoolExecutor(max_workers=5)
+_list_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="acl_list")
 # An ACL write on LXD 6.9 is an operation; see NETWORK_WRITE_WAIT_SECONDS in networks.py.
 ACL_WRITE_WAIT_SECONDS = 60
 # A connect, a read and one write that waits up to ACL_WRITE_WAIT_SECONDS for its operation.
@@ -168,6 +179,25 @@ async def _run_acl_write(function: Callable[..., Any], *args: Any, host: str, la
     return await run_peer_write(
         function, *args, peer=host, lane="network_acl", label=f"{label}[{host}]", timeout=ACL_WRITE_WALL_SECONDS
     )
+
+
+def _invalidate_acl_lists() -> None:
+    get_cache_manager().invalidate_resource_cache("network_acls")
+
+
+async def _run_acl_change(function: Callable[..., Any], *args: Any, host: str, label: str) -> Any:
+    """`_run_acl_write` for a call that changes an ACL: the cached lists are cleared however it ends.
+
+    A failure may have been applied (a lost connection, a timeout), and an operation LXD is still
+    running will be, so the lists are cleared again while it lands.
+    """
+    try:
+        return await _run_acl_write(function, *args, host=host, label=label)
+    except (OperationStillRunning, BlockingTimeout, requests_exc.Timeout):
+        clear_lists_while_a_write_lands(_invalidate_acl_lists)
+        raise
+    finally:
+        get_cache_manager().invalidate_resource_cache("network_acls")
 
 
 async def _acl_write_target(
@@ -302,34 +332,44 @@ async def list_network_acls(
         ),
     ),
     lxd_service: LXDService = Depends(get_lxd_service),
+    fresh: bool = False,
 ):
     """List the network ACLs the caller may see."""
-    try:
-        if host:
-            verify_cluster_access(host)
+    if host:
+        verify_cluster_access(host)
+    cache = get_cache_manager()
+
+    async def build() -> Built:
         nodes_to_query = [host] if host else lxd_service.connection_manager.get_node_names()
-        
-        # All clusters in parallel.
-        loop = asyncio.get_event_loop()
-        tasks = [
-            loop.run_in_executor(
-                _executor, _fetch_acls_for_node, lxd_service, node_name, project
-            )
-            for node_name in nodes_to_query
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
+
+        # All clusters in parallel, CLUSTER_WALL_SECONDS each (see fanout.gather_clusters).
+        results = await gather_clusters(
+            nodes_to_query,
+            lambda node_name: _fetch_acls_for_node(lxd_service, node_name, project),
+            executor=_list_executor,
+            label="network_acls.list",
+            memo_key=f"network_acls:host={host}:project={project or '*'}",
+            generation=lambda: get_resource_list_generation(cache, "network_acls"),
+        )
+
         # important: two things make a node absent, and both must be named. A node can fail
         # during the fan-out, or never be asked at all: connection_manager.get_node_names()
         # returns only nodes with a live client, while the fleet is whatever Vault has
         # registered. Naming only the first kind leaves a dead cluster silently missing.
-        unreachable_nodes: List[str] = (
+        seeded: List[str] = (
             [] if host else sorted(set(lxd_service.get_node_names()) - set(nodes_to_query))
         )
         fan = collect(
             nodes_to_query, results, noun="network ACLs", reasons_visible=not tenant_acl_active()
         )
+        unreachable_nodes: List[str] = list(seeded)
         unreachable_nodes.extend(fan.unreachable_nodes)
+        # important: neither a partial answer nor a cluster this worker never tried is cached
+        # (fanout.unattempted); a cluster known to be down is, for a shorter time.
+        cacheable = fan.cacheable_despite_outages and not unattempted(
+            seeded, lxd_service.connection_manager
+        )
+        ttl = LATE_FRESH_SECONDS if fan.late_nodes else (DEGRADED_CACHE_TTL if unreachable_nodes else 180)
         all_acls = fan.rows
 
         # important: a Partner is scoped by cluster, not by project, and the used_by filter
@@ -350,17 +390,46 @@ async def list_network_acls(
                 if acl.used_by:
                     visible_acls.append(acl)
             all_acls = visible_acls
-        tier = caller_tier()
-        all_acls = [acl_for_tier(acl, tier) for acl in all_acls]
-        
-        return NetworkACLListResponse(
+
+        response = NetworkACLListResponse(
             total=len(all_acls),
             acls=all_acls,
             nodes=lxd_service.connection_manager.get_node_names(),
             unreachable_nodes=unreachable_nodes,
             partial_nodes=sorted(fan.partial_nodes),
-            node_errors=complete_reasons(unreachable_nodes, fan.node_errors, partial=fan.partial_nodes),
+            late_nodes=fan.late_nodes,
+            node_errors=complete_reasons(
+                unreachable_nodes, fan.node_errors, partial=fan.partial_nodes, late=fan.late_nodes
+            ),
+            collected_at=datetime.now(timezone.utc),
         )
+
+        if not cacheable:
+            logger.warning("Not caching network ACLs: %s", fan.node_errors or "no node answered")
+        return Built(
+            value=response,
+            body=response.model_dump(),
+            fresh_for=ttl if cacheable else None,
+            max_stale=None if fan.late_nodes else CONFIG_MAX_STALE_SECONDS,
+        )
+
+    try:
+        # e1 is the cache body version; bump it when the body changes shape. The project belongs in
+        # the key: get_scope_cache_key mixes in the caller's scope but not the query.
+        served = await swr.serve(
+            cache=cache,
+            base_key=f"network_acls:list:e1:host={host}:project={project or '*'}",
+            fresh=fresh,
+            build=build,
+            generation=lambda: get_resource_list_generation(cache, "network_acls"),
+            label="network ACLs",
+        )
+        listed = served.as_model(NetworkACLListResponse)
+        tier = caller_tier()
+        if tier == "tenant":
+            # Trimmed on the way out, after the cache, so the body cached per scope stays whole.
+            listed = listed.model_copy(update={"acls": [acl_for_tier(acl, tier) for acl in listed.acls]})
+        return listed
     except HTTPException:
         # An authorization refusal stays a 403. The generic handler below would wrap it into
         # a 500 reading "403: Access denied ...", which misleads clients and pages on-call.
@@ -482,7 +551,7 @@ async def create_network_acl(
     try:
         async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
-            await _run_acl_write(_create, client, owner, host=host, label="network_acl.create")
+            await _run_acl_change(_create, client, owner, host=host, label="network_acl.create")
         return {
             "success": True,
             "message": f"Network ACL {request.name} created successfully"
@@ -565,7 +634,7 @@ async def update_network_acl(
     try:
         async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
-            await _run_acl_write(_update, client, owner, host=host, label="network_acl.update")
+            await _run_acl_change(_update, client, owner, host=host, label="network_acl.update")
         return {
             "success": True,
             "message": f"Network ACL {acl_name} updated successfully"
@@ -614,7 +683,7 @@ async def delete_network_acl(
     try:
         async with serialize_cluster_configuration(db, host, wait_seconds=CONFIGURATION_LOCK_WAIT_SECONDS):
             client, owner = await _acl_write_target(lxd_service, host, project, db, _rbac)
-            await _run_acl_write(_delete, client, owner, host=host, label="network_acl.delete")
+            await _run_acl_change(_delete, client, owner, host=host, label="network_acl.delete")
         return {
             "success": True,
             "message": f"Network ACL {acl_name} deleted successfully"
