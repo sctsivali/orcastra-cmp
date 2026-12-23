@@ -161,7 +161,7 @@ class _Service:
 
 
 def test_the_probe_redials_past_the_trip_and_publishes_what_it_saw(shared, monkeypatch):
-    monkeypatch.setattr(shared, "invalidate_cluster_reachability", lambda *ids: None, raising=False)
+    monkeypatch.setattr(shared, "supersede_after_recovery", lambda *ids: None, raising=False)
     health.record_failure(CLUSTER, "old", kind=health.KIND_OFFLINE)
     health.record_failure("bliss001", "old", kind=health.KIND_UNAUTHORIZED)
     health.record_failure("live", "old", kind=health.KIND_OFFLINE)

@@ -212,7 +212,7 @@ def probe_dead_once(lxd_service: Any) -> List[str]:
         try:
             from app.core.cache import get_cache_manager
 
-            get_cache_manager().invalidate_cluster_reachability(*recovered)
+            get_cache_manager().supersede_after_recovery(*recovered)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Reachability cache invalidation after the dead-cluster probe failed: %s", exc)
     return recovered
@@ -273,7 +273,7 @@ def sync_once(lxd_service: Any) -> List[str]:
             from app.core.cache import get_cache_manager
 
             # One call per pass: the invalidation clears fleet-wide lists, whatever the cluster ids.
-            get_cache_manager().invalidate_cluster_reachability(*recovered)
+            get_cache_manager().supersede_after_recovery(*recovered)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Reachability cache invalidation after breaker sync failed: %s", exc)
     return recovered

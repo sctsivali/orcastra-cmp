@@ -46,6 +46,7 @@ class _Cache:
         self.sets = []
         self.gets = 0
         self.reachability = []
+        self.recovered = []
 
     def set(self, namespace, key, value, ttl=None):
         if self.fail_set:
@@ -60,6 +61,9 @@ class _Cache:
 
     def invalidate_cluster_reachability(self, *cluster_ids):
         self.reachability.append(cluster_ids)
+
+    def supersede_after_recovery(self, *cluster_ids):
+        self.recovered.append(cluster_ids)
 
 
 @pytest.fixture
@@ -219,7 +223,7 @@ def test_a_newer_proof_releases_and_reconnects_once(cache, clock):
 
     assert breaker_sync.sync_once(service) == [CLUSTER]
     assert service.calls == [(CLUSTER, False)], "the trip is cleared before the healer's door is used"
-    assert cache.reachability == [(CLUSTER,)]
+    assert cache.recovered == [(CLUSTER,)]
 
 
 def test_several_recoveries_invalidate_the_fleet_lists_once(cache, clock):
@@ -230,7 +234,7 @@ def test_several_recoveries_invalidate_the_fleet_lists_once(cache, clock):
     clock[0] += 2
 
     assert sorted(breaker_sync.sync_once(_Service(result=True))) == sorted([CLUSTER, other])
-    assert len(cache.reachability) == 1 and sorted(cache.reachability[0]) == sorted([CLUSTER, other])
+    assert len(cache.recovered) == 1 and sorted(cache.recovered[0]) == sorted([CLUSTER, other])
 
 
 @pytest.mark.parametrize("proven_offset", [None, -50.0, 0.0])
@@ -243,7 +247,7 @@ def test_no_proof_or_an_older_one_changes_nothing(cache, clock, proven_offset):
     assert breaker_sync.sync_once(service) == []
     assert service.calls == []
     assert health.is_tripped(CLUSTER), "a cluster nobody proved stays tripped"
-    assert cache.reachability == []
+    assert cache.recovered == []
 
 
 @pytest.mark.parametrize("proven_at", [1e18, float("inf"), "not-a-time"])
@@ -274,7 +278,7 @@ def test_a_failed_retry_keeps_the_trip_and_waits_for_a_newer_proof(cache, clock,
     assert len(service.calls) == 1, "one attempt per marker, never a retry storm"
     assert health.is_tripped(CLUSTER)
     assert health.get_kind(CLUSTER) == health.KIND_UNAUTHORIZED, "a refused cluster must not read Offline"
-    assert cache.reachability == []
+    assert cache.recovered == []
 
     cache.proven[CLUSTER] = health.failure_times()[CLUSTER] + 1
     clock[0] += 2

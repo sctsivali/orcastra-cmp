@@ -236,3 +236,29 @@ def test_an_outside_change_clears_a_clusters_own_metrics() -> None:
     manager.set("api_responses", "monitoring:node:a:scope=x", {"old": True})
     manager.supersede_after_instance_change()
     assert manager.get("api_responses", "monitoring:node:a:scope=x") is None
+
+
+def test_a_cluster_coming_back_keeps_configuration_lists_and_clears_statuses() -> None:
+    """An unstable cluster recovers many times a day; each time must not empty every list."""
+    from app.core.cache import NODES_AVAILABILITY_CACHE_KEY, CacheManager
+
+    manager = CacheManager(redis_url=None)
+    lists = {
+        "networks", "network_acls", "profiles", "storage_pools", "storage_volumes", "ipam",
+        "snapshots_fleet", "images",
+    }
+    statuses = {
+        "instances:list:x", "vms:list:x", "clusters:list:x", "projects:list:x", "warnings:list:x",
+        "regions:overview:x", "nodes:status:all:x", f"{NODES_AVAILABILITY_CACHE_KEY}:x",
+    }
+    for key in {f"{kind}:list:e1:x" for kind in lists} | statuses:
+        manager.set("api_responses", key, {"old": True})
+    before = {kind: manager.resource_list_generation(kind) for kind in lists}
+
+    manager.supersede_after_recovery("a")
+
+    for kind in lists:
+        assert manager.get("api_responses", f"{kind}:list:e1:x") is not None, kind
+        assert manager.superseded_at(kind) is not None, kind
+        assert manager.resource_list_generation(kind) != before[kind], kind
+    assert [key for key in statuses if manager.get("api_responses", key) is not None] == []

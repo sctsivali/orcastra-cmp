@@ -547,16 +547,15 @@ class CacheManager:
     def invalidate_cluster_reachability(self, *cluster_ids: str) -> None:
         """Drop every cached view that says whether a cluster answers.
 
-        For the moments a cluster is proven reachable again: Check Authentication, a verified
-        certificate adopted, a worker's breaker released by breaker_sync. Clearing only the Vault
-        layer would leave the cluster list showing Pending Trust for its 180s TTL after a repair
-        that worked.
+        For an operator's repair or registration: Check Authentication, a verified certificate
+        adopted. Clearing only the Vault layer would leave the cluster list showing Pending Trust for
+        its 180s TTL after a repair that worked. A cluster that comes back by itself uses
+        supersede_after_recovery.
 
         The lists it clears are fleet-wide, so a caller that recovered several clusters calls it
         once with all of them; the ids only name the event in the log.
         """
-        from app.core.config import get_settings
-
+        self._forget_reachability()
         # Every cached list that names an unreachable cluster: warnings, images (a cluster that
         # answers again brings its image store back), the storage, network and IPAM lists (which
         # remember an outage for their degraded TTL) and fleet snapshots (served stale for up to
@@ -566,14 +565,35 @@ class CacheManager:
             "storage_pools", "storage_pool_resources", "storage_volumes",
             "networks", "network_acls", "profiles", "ipam", "snapshots_fleet",
         )
-        self.delete("vault_list", get_settings().vault_clusters_path.replace("/data/", "/metadata/"))
         self.invalidate_instance_cache()
+        logger.info("Invalidated reachability caches for %s", ", ".join(cluster_ids))
+
+    def supersede_after_recovery(self, *cluster_ids: str) -> None:
+        """The soft form of invalidate_cluster_reachability, for a cluster that came back by itself.
+
+        An unstable cluster recovers many times a day, in every worker. Deleting the configuration
+        lists each time would leave every page waiting for the whole fleet. What says whether a
+        cluster answers, and every instance status, is still cleared.
+        """
+        self._forget_reachability()
+        self.invalidate_resource_cache("clusters", "projects", "regions", "warnings")
+        self.supersede("images")
+        self.supersede_after_instance_change()
+        logger.info("Superseded lists after a recovery of %s", ", ".join(cluster_ids))
+
+    def _forget_reachability(self) -> None:
+        """Clear the registry listing, availability, node status and regions.
+
+        Runs before the lists are cleared, so a list read again right after sees the new registry.
+        """
+        from app.core.config import get_settings
+
+        self.delete("vault_list", get_settings().vault_clusters_path.replace("/data/", "/metadata/"))
         # The availability fence first, so a stale-while-revalidate read already in flight cannot
         # put the "offline" picture back after this clearance.
         self.invalidate_availability_cache()
         self.delete_pattern("api_responses", "nodes:*")
         self.delete_pattern("api_responses", "regions:*")
-        logger.info("Invalidated reachability caches for %s", ", ".join(cluster_ids))
 
     def invalidate_after_access_change(self) -> None:
         """Clear what a tenant's grant shapes, after a grant was added, narrowed, ended or revoked.
