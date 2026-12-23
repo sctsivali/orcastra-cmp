@@ -327,11 +327,15 @@ async def list_fleet_snapshots(
         # A scope naming no cluster is cheap to read again, so it is not cached either, and the
         # warning above stays quiet for a tenant whose ACL grants nothing.
         whole = not unreachable_nodes and not partial
+        # A cluster known to be down is the full answer, and its recovery supersedes this list. One
+        # that only failed this read may have snapshots the next read will show.
+        manager = getattr(lxd_service, "connection_manager", None)
+        settled = not partial and all(known_down(name, manager) for name in unreachable_nodes)
         return Built(
             value=response,
             body=response.model_dump(),
             fresh_for=(_CACHE_TTL if whole else min(_CACHE_TTL, DEGRADED_CACHE_TTL)) if answered else None,
-            max_stale=CONFIG_MAX_STALE_SECONDS if whole else None,
+            max_stale=CONFIG_MAX_STALE_SECONDS if settled else None,
         )
 
     # Stale-while-revalidate: nothing polls this list, so with a plain TTL nearly every visit would

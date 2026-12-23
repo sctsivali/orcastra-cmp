@@ -4,7 +4,7 @@ Provides endpoints for viewing clusters grouped by geographic region with hardwa
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from typing import List, Dict, Optional, Set, Tuple
+from typing import Any, List, Dict, Optional, Set, Tuple
 import logging
 import asyncio
 from dataclasses import replace
@@ -28,7 +28,7 @@ from app.models.schemas import (
 )
 
 from app.core import swr
-from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, map_in_threads
 from app.core.swr import Built
 from app.services.lxd import health, pool_resource_failures
 from app.services.lxd.fanout import LATE_FRESH_SECONDS, known_down, run_in_slot
@@ -56,6 +56,7 @@ from app.core.org_scope import org_scope_dependency, apply_cluster_filter, get_t
 from app.core.tenant_visibility import tenant_acl_has_permission
 from app.core.type_utils import resolve_cluster_type, resolve_clustered
 from app.services.lxd.project_scope import list_instance_records
+from app.services.lxd.resources import POOL_READS_AT_ONCE
 from app.services.lxd_certs.storage import stored_location_fields
 from app.core.lxd_path import safe_segment
 
@@ -143,6 +144,21 @@ def aggregate_hardware_info(nodes_hardware: List[ExtendedHardwareInfo]) -> Exten
         storage_drivers=list(sorted(all_storage_drivers)),
         network_interfaces=list(sorted(all_network_interfaces)),
     )
+
+
+def _pool_reading(client: Any, cluster_id: str, pool: Any) -> Optional[PoolReading]:
+    """One pool's space, or None when the pool cannot report it."""
+    try:
+        response = pool_resource_failures.read(
+            cluster_id, pool.name, client.api.storage_pools[safe_segment(pool.name)].resources.get,
+        )
+        space = response.json().get("metadata", {}).get("space", {})
+        return PoolReading(
+            member=cluster_id, name=pool.name, driver=pool.driver,
+            space_total=space.get("total", 0), space_used=space.get("used", 0),
+        )
+    except Exception:  # noqa: BLE001 - one pool never fails the map
+        return None
 
 
 async def build_regions_overview(
@@ -291,25 +307,14 @@ async def build_regions_overview(
                                     region_pool_readings: List[PoolReading] = []
                                     try:
                                         pools = client.storage_pools.all()
-                                        for pool in pools:
-                                            storage_drivers.add(pool.driver)
-                                            try:
-                                                pool_resources = pool_resource_failures.read(
-                                                    cluster_id,
-                                                    pool.name,
-                                                    client.api.storage_pools[safe_segment(pool.name)].resources.get,
-                                                )
-                                                pool_data = pool_resources.json().get("metadata", {})
-                                                space = pool_data.get("space", {})
-                                                region_pool_readings.append(PoolReading(
-                                                    member=cluster_id,
-                                                    name=pool.name,
-                                                    driver=pool.driver,
-                                                    space_total=space.get("total", 0),
-                                                    space_used=space.get("used", 0),
-                                                ))
-                                            except Exception:
-                                                pass
+                                        storage_drivers.update(pool.driver for pool in pools)
+                                        region_pool_readings = [
+                                            reading for reading in map_in_threads(
+                                                lambda pool: _pool_reading(client, cluster_id, pool),
+                                                pools, width=POOL_READS_AT_ONCE,
+                                            )
+                                            if reading is not None
+                                        ]
                                     except Exception:
                                         pass
                                     region_storage = summarise_cluster_storage(region_pool_readings)

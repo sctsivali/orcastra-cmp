@@ -164,8 +164,10 @@ async def get_monitoring_dashboard(
         # The fleet's instances and every cluster's status, in parallel, each status read
         # bounded on its own (services/monitoring_sweep.py).
         read_started, capacity_before = time.time(), status_share.generation(cache)
-        fleet = await read_fleet(lxd_service, timer)
-        if scope_key == COLLECTED_SCOPE_KEY:
+        # A visitor's own dashboard takes the statuses the collector just read; a forced one never.
+        known, known_at = ({}, None) if fresh else status_share.take(cache, lxd_service.get_node_names())
+        fleet = await read_fleet(lxd_service, timer, known)
+        if scope_key == COLLECTED_SCOPE_KEY and not known:
             status_share.publish(cache, fleet.statuses, started=read_started, before=capacity_before)
         all_vms, connected_nodes = fleet.vms, fleet.connected
         node_statuses_list = fleet.statuses
@@ -391,7 +393,8 @@ async def get_monitoring_dashboard(
         elapsed_time = time.time() - start_time
         
         response = MonitoringDashboardResponse(
-            timestamp=datetime.now(timezone.utc),
+            # The oldest reading in the body, so shared statuses are not shown as current.
+            timestamp=datetime.fromtimestamp(known_at, timezone.utc) if known_at else datetime.now(timezone.utc),
             
             # Cluster Overview
             total_nodes=len(node_statuses_list),

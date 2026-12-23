@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core import swr
 from app.core.cache_envelope import unwrap, wrap
+from app.services.lxd.exceptions import LXDConnectionError
 from tests.test_a_list_read_that_raced_an_invalidation_is_not_cached import (
     _SnapshotService,
     _manager,
@@ -84,3 +86,27 @@ def test_a_reachability_change_clears_the_list(monkeypatch):
         manager.invalidate_cluster_reachability("mc-lab")
         client.get("/snapshots")
     assert service.reads == 2
+
+
+@pytest.mark.parametrize("known,window", [("offline", swr.CONFIG_MAX_STALE_SECONDS), (None, None)])
+def test_only_an_outage_already_known_keeps_the_long_window(monkeypatch, known, window):
+    """A cluster that merely failed this read may have snapshots the next one shows."""
+    from app.routers import snapshots_fleet
+
+    manager = _manager()
+    service = _SnapshotService(manager, invalidate_during_read=False)
+    service.get_node_names = lambda: ["mc-lab", "mc-down"]
+    read = service.read_cluster
+
+    def read_cluster(lxd_service, host, project):
+        if host == "mc-down":
+            raise LXDConnectionError("no answer")
+        return read(lxd_service, host, project)
+
+    service.read_cluster = read_cluster
+    monkeypatch.setattr(snapshots_fleet, "known_down", lambda name, manager=None: known if name == "mc-down" else None)
+    with _snapshot_client(manager, service, monkeypatch) as client:
+        body = client.get("/snapshots").json()
+    assert body["unreachable_nodes"] == ["mc-down"]
+    [entry] = [unwrap(v) for k, (v, _) in manager.memory_cache.cache.items() if "snapshots_fleet:list" in k]
+    assert entry.max_stale == window

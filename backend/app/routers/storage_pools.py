@@ -28,6 +28,7 @@ from app.services.lxd.fanout import (
     unattempted,
 )
 from app.services.lxd.project_scope import ALL_PROJECTS_READ_TIMEOUT
+from app.services.lxd.resources import POOL_READS_AT_ONCE
 from app.models.schemas import FanoutReachability
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core.org_scope import org_scope_dependency, verify_cluster_access, get_tenant_acl
@@ -43,6 +44,7 @@ from app.core.blocking import (
     BlockingPoolFull,
     BlockingTimeout,
     drain_key,
+    map_in_threads,
     run_blocking,
     run_peer_read,
     settle_late_write,
@@ -261,15 +263,24 @@ def _fetch_node_pool_resources(lxd_service: LXDService, tenant_acl, node_name: s
         if client is None:
             logger.warning(f"Could not connect to {node_name}, skipping for resources")
             return None
-        pools = client.storage_pools.all()
-        for pool in pools:
-            if not tenant_acl_can_view_lxd_used_by(tenant_acl, node_name, pool.used_by or []):
-                continue
+        visible = [
+            pool for pool in client.storage_pools.all()
+            if tenant_acl_can_view_lxd_used_by(tenant_acl, node_name, pool.used_by or [])
+        ]
+
+        def read_one(pool):
             try:
-                resources = pool_resource_failures.read(node_name, pool.name, pool.resources.get)
-                result[f"{node_name}-{pool.name}"] = _serialize_pool_resources(resources)
+                return _serialize_pool_resources(
+                    pool_resource_failures.read(node_name, pool.name, pool.resources.get)
+                )
             except Exception as pool_err:
                 logger.warning(f"Could not get resources for pool {pool.name} on {node_name}: {pool_err}")
+                return None
+
+        # Side by side: a large pool takes seconds to report its usage.
+        for pool, resources in zip(visible, map_in_threads(read_one, visible, width=POOL_READS_AT_ONCE)):
+            if resources is not None:
+                result[f"{node_name}-{pool.name}"] = resources
     except Exception as node_err:
         logger.warning(f"Could not access node {node_name}: {node_err}")
     return result

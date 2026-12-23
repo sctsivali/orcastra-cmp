@@ -122,7 +122,7 @@ def _dashboard(service, monkeypatch):
     from app.routers import monitoring
     from app.services.monitoring_sweep import FleetRead
 
-    async def empty_fleet(_service, _timer):
+    async def empty_fleet(_service, _timer, known=None):
         return FleetRead(vms=[], connected=[], statuses=[])
 
     monkeypatch.setattr(monitoring, "read_fleet", empty_fleet)

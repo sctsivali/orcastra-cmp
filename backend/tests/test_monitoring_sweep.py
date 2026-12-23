@@ -207,7 +207,7 @@ def test_the_dashboard_reads_the_fleet_through_the_sweep_module():
     from app.routers import monitoring
 
     source = inspect.getsource(monitoring.get_monitoring_dashboard)
-    assert "read_fleet(lxd_service, timer)" in source
+    assert "read_fleet(lxd_service, timer, known)" in source
     assert "check_nodes_status_async" not in source, "the unbounded status fan-out is gone"
     assert "log_sweep(" in source
 

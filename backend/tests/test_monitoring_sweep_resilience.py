@@ -167,3 +167,52 @@ def test_the_dashboard_answers_with_a_partial_cluster_marked(monkeypatch):
     assert by_name["b"].is_online and by_name["b"].collection_timed_out is True
     assert by_name["b"].status_message == inventory_note("inventory")
     assert _stored_points(cache) == 1, "the chart keeps its point"
+
+
+@pytest.mark.asyncio
+async def test_a_status_the_collector_just_read_is_not_asked_again():
+    service = _Service(FleetInventory([], ["a", "b"], [], {}), [_online("a"), _online("b")])
+    asked = []
+    read = service.check_node_status
+    service.check_node_status = lambda name: asked.append(name) or read(name)
+
+    fleet = await read_fleet(service, SweepTimer(), {"a": _online("a")})
+
+    assert asked == ["b"]
+    assert [status.name for status in fleet.statuses] == ["a", "b"]
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_visitors_dashboard_names_the_time_of_a_shared_status(monkeypatch, fresh):
+    """The collector and Refresh pass fresh: they read every cluster and stamp the read itself."""
+    import time
+
+    from app.routers import monitoring
+    from tests.test_monitoring_member_cache_generation_fences import (
+        _GenerationCache,
+        _MetadataStore,
+        _scoped,
+    )
+
+    service = _Service(FleetInventory([row("web", host="a")], ["a"], [], {}), [_online("a")])
+    asked = []
+    read = service.check_node_status
+    service.check_node_status = lambda name: asked.append(name) or read(name)
+    cache = _GenerationCache()
+    read_at = time.time() - 50
+    monkeypatch.setattr(monitoring, "get_cache_manager", lambda: cache)
+    monkeypatch.setattr(monitoring, "get_scope_cache_key", _scoped)
+    monkeypatch.setattr(monitoring, "get_node_metadata_store", lambda: _MetadataStore())
+    monkeypatch.setattr(monitoring, "tenant_acl_active", lambda: False)
+    monkeypatch.setattr(monitoring, "_last_history_store_times", {})
+    monkeypatch.setattr(monitoring.status_share, "take", lambda cache, names: ({"a": _online("a")}, read_at))
+
+    async def no_memory(lxd_service, usages):
+        return list(usages), {}
+
+    monkeypatch.setattr(monitoring, "apply_member_memory", no_memory)
+
+    result = asyncio.run(monitoring.get_monitoring_dashboard(lxd_service=service, fresh=fresh))
+
+    age = time.time() - result.timestamp.timestamp()
+    assert (asked, round(age, -1)) == ((["a"], 0) if fresh else ([], 50))
