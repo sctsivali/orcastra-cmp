@@ -380,7 +380,7 @@ async def list_storage_pools(
         # important: cache neither an outage nor a partial answer, or a cluster that failed its
         # listing would be cached as "no pools".
         if not cacheable:
-            logger.warning("Not caching storage pools list: %s", fan.node_errors or "no node answered")
+            logger.warning("Not caching storage pools list: %s", fan.node_errors or "nothing answered, or a cluster is untried")
         return Built(
             value=response,
             body=response.model_dump(),

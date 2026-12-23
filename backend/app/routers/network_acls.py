@@ -405,7 +405,7 @@ async def list_network_acls(
         )
 
         if not cacheable:
-            logger.warning("Not caching network ACLs: %s", fan.node_errors or "no node answered")
+            logger.warning("Not caching network ACLs: %s", fan.node_errors or "nothing answered, or a cluster is untried")
         return Built(
             value=response,
             body=response.model_dump(),

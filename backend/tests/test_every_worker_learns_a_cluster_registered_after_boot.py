@@ -6,6 +6,7 @@ cluster once it holds a client. One read timeout on the validation probe keeps t
 and leaves the breaker alone; a burst of them on one slow moment counts once.
 """
 
+import time
 import types
 
 import pytest
@@ -131,6 +132,21 @@ def test_registering_one_cluster_never_starts_filtering_from_a_one_element_set(m
     manager.register_cluster(CLUSTER)
     assert manager._registered_clusters is None
     assert sorted(manager.get_node_names()) == [CLUSTER, "nuc1"]
+
+
+def test_a_cluster_another_worker_found_down_counts_as_tried(manager):
+    """One worker dials a dead cluster and the others adopt its verdict, so they never dial it
+    themselves. Waiting for their own attempt would keep every list out of the cache for good."""
+    from app.services.lxd.fanout import unattempted
+
+    assert unattempted([CLUSTER], manager) == [CLUSTER], "nobody has tried it"
+    assert health.adopt(CLUSTER, time.time(), health.KIND_OFFLINE)
+    assert not manager.has_attempted(CLUSTER)
+    assert unattempted([CLUSTER], manager) == []
+
+    # Another worker reached it since: the verdict goes, and this worker is behind again.
+    health.clear(CLUSTER)
+    assert unattempted([CLUSTER], manager) == [CLUSTER]
 
 
 def test_a_connect_attempt_is_remembered_whatever_came_of_it(manager, monkeypatch):
