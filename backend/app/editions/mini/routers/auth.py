@@ -199,6 +199,13 @@ async def cert_bootstrap(request: Request, body: BootstrapRequest) -> CertLoginR
     """Enroll the presented certificate as the first Administrator while none exists."""
     _limit(request, "bootstrap", BOOTSTRAP_LIMIT)
     _require_json(request)
+    from app.editions.mini.routers.orcastra_flow import bootstrap_refusal
+
+    refusal = bootstrap_refusal(request)
+    if refusal:
+        await security_event("auth.cert_bootstrap", target_type="identity", target_id="-", result="denied",
+                             details={"reason": "not_lan"})
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=refusal)
     ms = mini_settings()
     expected = ms.bootstrap_admin_token
     if not expected or not hmac.compare_digest(body.bootstrap_token.encode(), expected.encode()):

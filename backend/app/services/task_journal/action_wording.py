@@ -198,5 +198,8 @@ AUDIT_ACTION_WORDING.update(
         "identity.restore": "Restoring operator",
         "identity.revoke": "Revoking operator",
         "identity.update": "Updating operator",
+        "orcastra_flow.connect": "Connecting to Orcastra Flow",
+        "orcastra_flow.connect_start": "Starting the Orcastra Flow connection",
+        "orcastra_flow.disconnect": "Disconnecting from Orcastra Flow",
     }
 )

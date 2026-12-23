@@ -117,7 +117,7 @@ def test_no_certificate_secret_or_forged_address_rides_along(header: str) -> Non
 def test_the_client_address_is_what_nginx_saw() -> None:
     headers = _header_values(_export_block())
     for header in ("X-Real-IP", "X-Orcastra-Client-IP", "X-Forwarded-For"):
-        assert headers.get(header.lower()) == "$remote_addr", header
+        assert headers.get(header.lower()) == "$orcastra_client_addr", header
     assert headers.get("x-forwarded-proto") == "https"
 
 

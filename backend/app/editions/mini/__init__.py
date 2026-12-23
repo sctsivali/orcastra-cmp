@@ -64,12 +64,13 @@ def validate_settings(settings) -> None:
 
 
 def configure_app(app, settings) -> None:
-    from app.editions.mini.routers import audit_log, auth, operators
+    from app.editions.mini.routers import audit_log, auth, operators, orcastra_flow
 
     prefix = settings.api_prefix
     app.include_router(auth.router, prefix=prefix)
     app.include_router(operators.router, prefix=prefix)
     app.include_router(operators.me_router, prefix=prefix)
+    app.include_router(orcastra_flow.router, prefix=prefix)
     if mini_settings().audit_db_enabled:
         app.include_router(audit_log.router, prefix=prefix)
 
