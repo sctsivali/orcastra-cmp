@@ -22,6 +22,7 @@ from app.core.auth import AuthenticatedUser
 from app.core.database import get_db
 from app.core.dependencies import require_partner
 from app.core.org_scope import (
+    current_view_only_clusters,
     get_current_allowed_clusters,
     get_current_visible_projects,
     org_scope_dependency,
@@ -86,7 +87,7 @@ def _scope(user: AuthenticatedUser) -> query.Scope:
     return query.Scope(
         caller_email=user.email or "",
         allowed_clusters=get_current_allowed_clusters(),
-        shared_clusters=frozenset(get_current_visible_projects() or {}),
+        shared_clusters=frozenset(get_current_visible_projects() or {}) | current_view_only_clusters(),
     )
 
 

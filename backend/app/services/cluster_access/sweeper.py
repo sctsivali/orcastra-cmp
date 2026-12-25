@@ -14,7 +14,7 @@ import random
 import socket
 from datetime import datetime, timedelta
 from secrets import token_hex
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy import and_, delete, exists, or_, select, update
 
@@ -56,10 +56,11 @@ def kick() -> None:
         _wake.set()
 
 
-async def _claim(session_maker: Callable[[], Any]) -> List[str]:
+async def _claim(session_maker: Callable[[], Any]) -> Optional[str]:
+    """Lease one due row. One at a time, so a slow app never outlasts the lease of a row behind it."""
     moment = now()
     async with session_maker() as db:
-        rows = (await db.execute(
+        row = (await db.execute(
             select(ClusterAccessRequest)
             .where(
                 ClusterAccessRequest.state.in_(("delivering", "waiting")),
@@ -67,12 +68,13 @@ async def _claim(session_maker: Callable[[], Any]) -> List[str]:
                 or_(ClusterAccessRequest.lease_until.is_(None), ClusterAccessRequest.lease_until < moment),
             )
             .order_by(ClusterAccessRequest.next_attempt_at)
-            .limit(BATCH)
+            .limit(1)
             .with_for_update(skip_locked=True)
-        )).scalars().all()
-        for row in rows:
-            row.locked_by, row.lease_until = WORKER_ID, moment + LEASE
-        claimed = [row.id for row in rows]
+        )).scalar_one_or_none()
+        if row is None:
+            return None
+        row.locked_by, row.lease_until = WORKER_ID, moment + LEASE
+        claimed = row.id
         await db.commit()
     return claimed
 
@@ -189,13 +191,16 @@ async def _complete(db: Any, row: ClusterAccessRequest) -> None:
 
 
 async def sweep_once(session_maker: Callable[[], Any]) -> int:
-    claimed = await _claim(session_maker)
-    for request_id in claimed:
+    """Move due rows on, at most BATCH of them so the loop also gets to its housekeeping."""
+    for handled in range(BATCH):
+        request_id = await _claim(session_maker)
+        if request_id is None:
+            return handled
         try:
             await _advance(session_maker, request_id)
         except Exception as exc:  # noqa: BLE001 - one row must never stop the pass; its lease runs out
             logger.warning("Access request %s could not be advanced: %s", request_id, exc, exc_info=True)
-    return len(claimed)
+    return BATCH
 
 
 async def expire_and_prune(session_maker: Callable[[], Any]) -> None:

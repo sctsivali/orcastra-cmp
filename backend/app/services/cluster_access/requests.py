@@ -32,6 +32,7 @@ from app.services.cluster_access.holders import (
 )
 from app.services.cluster_generations import active_registration
 from app.services.cluster_parties import RUNNING_ROLES
+from app.services.integration_key_ownership import _dialect_name
 from app.services.migration_fence import MigrationFenceConflict, guard_organization_mutation
 
 activity_logger = get_activity_logger()
@@ -87,6 +88,12 @@ async def _refuse_someone_already_inside(db: Any, user: AuthenticatedUser, holde
             )
 
 
+async def _one_ask_at_a_time(db: Any, email: str) -> None:
+    """Hold this person's other requests until this transaction ends, so the daily count is exact."""
+    if _dialect_name(db) == "postgresql":
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"cluster-access:{email.lower()}", 0))))
+
+
 async def _refuse_too_soon(db: Any, cluster_id: str, email: str) -> None:
     moment = now()
     declined = aware(await db.scalar(
@@ -135,13 +142,15 @@ async def create(db: Any, user: AuthenticatedUser, cluster_id: str) -> ClusterAc
         )
     await _refuse_someone_already_inside(db, user, holders)
 
+    await _one_ask_at_a_time(db, user.email)
     existing = await _open_request(db, cluster_id, user.email)
     if existing is not None:
         ended = existing.state == "pending" and (aware(existing.expires_at) or now()) <= now()
         if not ended and existing.registration_id == registration.registration_id:
             return existing
         existing.state, existing.next_attempt_at = "expired", None
-        await db.commit()
+        # Flushed, not committed: a commit here would let this person's next request past the lock.
+        await db.flush()
     await _refuse_too_soon(db, cluster_id, user.email)
 
     claims = user.raw_claims or {}

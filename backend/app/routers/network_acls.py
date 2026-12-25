@@ -27,7 +27,7 @@ from app.services.lxd_service import (
 )
 from app.core.dependencies import check_read_only_mode, require_tenant, require_partner, AuthenticatedUser
 from app.core.whole_cluster_access import verify_default_project_write
-from app.core.host_detail import acl_for_tier
+from app.core.host_detail import acl_for_tier, needs_row_cut
 from app.core.task_scope import caller_tier
 from app.core.org_scope import (
     org_scope_dependency,
@@ -426,7 +426,7 @@ async def list_network_acls(
         )
         listed = served.as_model(NetworkACLListResponse)
         tier = caller_tier()
-        if tier == "tenant":
+        if needs_row_cut(tier):
             # Trimmed on the way out, after the cache, so the body cached per scope stays whole.
             listed = listed.model_copy(update={"acls": [acl_for_tier(acl, tier) for acl in listed.acls]})
         return listed

@@ -8,6 +8,7 @@ from typing import Any, NoReturn, Optional
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
+from app.core.config import get_settings
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.db_models import IdentityBinding, OrganizationMember
 
@@ -32,9 +33,11 @@ def refuse(status: int, code: str, message: str, **extra: Any) -> NoReturn:
 
 
 async def identity_changed(db: Any, row: ClusterAccessRequest) -> bool:
-    """Whether the requester's address has been bound to another account since they asked.
+    """Whether the requester's address stopped belonging to the account that asked.
 
-    Access is keyed by address, so answering would let that other account in.
+    Access is keyed by address, so answering would let another account in. An Administrator resets a
+    binding when an address changes hands, so one that is gone counts as changed: nobody has signed in
+    with the address since.
     """
     if not row.requester_issuer or not row.requester_subject:
         return False
@@ -44,7 +47,9 @@ async def identity_changed(db: Any, row: ClusterAccessRequest) -> bool:
             IdentityBinding.email == row.requester_email.strip().lower(),
         )
     )
-    return bound is not None and bound != row.requester_subject
+    if bound is None:
+        return get_settings().identity_binding_enabled
+    return bound != row.requester_subject
 
 
 async def member_role(db: Any, organization_id: int, email: str) -> Optional[str]:

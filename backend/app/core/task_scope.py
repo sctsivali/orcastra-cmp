@@ -18,7 +18,9 @@ from sqlalchemy import and_, case, func, or_
 from app.core.org_scope import (
     apply_cluster_filter,
     check_tenant_permission,
+    current_view_only_clusters,
     get_current_allowed_clusters,
+    get_current_visible_projects,
     get_tenant_acl,
     project_is_visible,
     visible_projects_for,
@@ -166,6 +168,17 @@ def _connection_actions() -> frozenset:
     return CONNECTION_ACTIONS
 
 
+def _whole_clusters() -> set:
+    """The caller's clusters where no other party is bound and nobody limited them to looking."""
+    return set(get_current_allowed_clusters() or ()) - set(get_current_visible_projects() or ()) - current_view_only_clusters()
+
+
+def _access_prefix() -> str:
+    from app.services.activity_catalogue import CLUSTER_ACCESS_PREFIX
+
+    return CLUSTER_ACCESS_PREFIX
+
+
 def log_text_match(model: Any, needle: str) -> Any:
     """A search over log messages. A Tenant's covers only the text a Tenant reads, or a search would
     confirm what the presenter removed. `wording.is_provider_text` is the Python form of the rule."""
@@ -186,17 +199,25 @@ def _is_own(model: Any, caller_email: str) -> Any:
 def log_conditions(model: Any, *, caller_email: Optional[str]) -> List[Any]:
     """WHERE terms for `cluster_log`. A host-less row (identity, settings, an access denial) and
     a My Keys row reach only Admin and their own actor; the dashboard's own connections to a cluster
-    reach Admin alone."""
+    reach Admin alone. A cluster access row names who asked and who answered, so past its actor it
+    reaches only a side that holds the whole cluster."""
     if get_current_allowed_clusters() is None:
         return []
     not_a_key_row = or_(model.resource_type.is_(None), model.resource_type.notin_(KEY_RESOURCE_TYPES))
     scoped = and_(not_a_key_row, *_scope_conditions(model, system_cluster_rows=True))
     not_a_connection = or_(model.action.is_(None), model.action.notin_(sorted(_connection_actions())))
+    not_about_access = or_(
+        model.action.is_(None), ~model.action.startswith(_access_prefix(), autoescape=True),
+        model.cluster_id.in_(sorted(_whole_clusters())),
+    )
     if not caller_email:
-        return [not_a_connection, scoped]
+        return [not_a_connection, not_about_access, scoped]
     own_hostless = and_(model.cluster_id.is_(None), model.actor_email == caller_email, not_a_key_row)
     own_key_row = and_(model.resource_type.in_(KEY_RESOURCE_TYPES), _is_own(model, caller_email))
-    return [not_a_connection, or_(scoped, own_hostless, own_key_row)]
+    return [
+        not_a_connection, or_(not_about_access, _is_own(model, caller_email)),
+        or_(scoped, own_hostless, own_key_row),
+    ]
 
 
 def _row_in_scope(row: Mapping[str, Any], *, system_cluster_rows: bool = False) -> bool:
@@ -237,9 +258,13 @@ def log_is_visible(row: Mapping[str, Any], *, caller_email: Optional[str]) -> bo
         return True
     if row.get("action") in _connection_actions():
         return False
+    actor = row.get("actor_email")
+    is_own = bool(caller_email and actor) and str(actor).lower() == caller_email.lower()
     if row.get("resource_type") in KEY_RESOURCE_TYPES:
-        actor = row.get("actor_email")
-        return bool(caller_email and actor) and str(actor).lower() == caller_email.lower()
+        return is_own
+    if str(row.get("action") or "").startswith(_access_prefix()) and not is_own:
+        if row.get("cluster_id") not in _whole_clusters():
+            return False
     if row.get("cluster_id") is None:
         return bool(caller_email) and row.get("actor_email") == caller_email
     return _row_in_scope(row, system_cluster_rows=True)

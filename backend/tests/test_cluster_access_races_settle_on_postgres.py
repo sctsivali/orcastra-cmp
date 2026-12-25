@@ -8,7 +8,7 @@ uniquely named rows and deletes them afterwards.
 import asyncio
 import os
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Dict
 
 import pytest
@@ -20,9 +20,9 @@ from sqlalchemy.pool import NullPool
 from app.core import view_only
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
-from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
+from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember
 from app.services.cluster_access import delivery, listing, requests, sweeper
-from tests._cluster_access_world import user
+from tests._cluster_access_world import ISSUER, user
 
 URL = os.environ.get("JOURNAL_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="JOURNAL_TEST_DATABASE_URL is not set")
@@ -45,13 +45,16 @@ async def cluster(*, synced: bool = False) -> AsyncIterator[Dict[str, Any]]:
         db.add_all([OrganizationMember(organization_id=org.id, user_email=p, role="partner") for p in people])
         db.add(OrganizationCluster(organization_id=org.id, cluster_id=name, registered_by=people[0]))
         db.add(ClusterRegistration(cluster_id=name, registration_id=uuid.uuid4().hex))
+        asker = f"asker-{tag}@example.test"
+        db.add(IdentityBinding(issuer=ISSUER, email=asker, subject=f"sub-{asker}"))
         await db.commit()
     try:
-        yield {"maker": maker, "cluster": name, "org": org.id, "people": people, "asker": f"asker-{tag}@example.test"}
+        yield {"maker": maker, "cluster": name, "org": org.id, "people": people, "asker": asker}
     finally:
         async with maker() as db:
             for model in (ClusterViewer, ClusterAccessRequest, OrganizationCluster, ClusterRegistration):
                 await db.execute(delete(model).where(model.cluster_id == name))
+            await db.execute(delete(IdentityBinding).where(IdentityBinding.email == asker))
             await db.execute(delete(OrganizationMember).where(OrganizationMember.organization_id == org.id))
             await db.execute(delete(Organization).where(Organization.id == org.id))
             await db.commit()
@@ -146,3 +149,38 @@ async def test_two_workers_send_an_approval_once(monkeypatch) -> None:
         await sweeper.expire_and_prune(w["maker"])
         async with w["maker"]() as db:
             assert (await db.get(ClusterAccessRequest, row.id)).state == "approved"
+
+
+async def test_the_daily_limit_holds_for_requests_sent_at_once() -> None:
+    async with AsyncExitStack() as stack:
+        worlds = [await stack.enter_async_context(cluster()) for _ in range(requests.MAX_PER_DAY + 3)]
+        asker = user(worlds[0]["asker"])
+        results = await asyncio.gather(*(
+            _in_own_session(w["maker"], lambda db, name=w["cluster"]: requests.create(db, asker, name)) for w in worlds
+        ))
+        assert results.count("too_many_requests") == 3
+
+
+async def test_a_slow_app_holds_up_one_row_and_no_lease(monkeypatch) -> None:
+    """Rows are taken one at a time, so another worker sends the next while this one waits."""
+    answered, started = asyncio.Event(), []
+
+    async def send(event: delivery.Event) -> delivery.Answer:
+        started.append(event.cluster_id)
+        if len(started) == 1:
+            await asyncio.wait_for(answered.wait(), 10)
+        return delivery.Answer("waiting", "added", roster_push="scheduled")
+
+    monkeypatch.setattr(delivery, "send", send)
+    async with cluster(synced=True) as one, cluster(synced=True) as two:
+        for w in (one, two):
+            async with w["maker"]() as db:
+                row = await requests.create(db, user(w["asker"]), w["cluster"])
+                await requests.approve(db, user(w["people"][0]), row.id, "full")
+        slow = asyncio.create_task(sweeper.sweep_once(one["maker"]))
+        while not started:
+            await asyncio.sleep(0.02)
+        await asyncio.wait_for(sweeper.sweep_once(two["maker"]), 5)
+        assert sorted(started) == sorted([one["cluster"], two["cluster"]])
+        answered.set()
+        await slow

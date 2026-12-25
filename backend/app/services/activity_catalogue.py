@@ -332,6 +332,8 @@ OPS_EVENT_ACTIONS = frozenset(
 CONNECTION_ACTIONS = frozenset({
     "lxd.connection.establish", "lxd.connection.reconnect", "lxd.connection.remove",
 })
+# Who asked for a cluster and who answered (services/cluster_access).
+CLUSTER_ACCESS_PREFIX = "cluster.access."
 # What the dashboard does underneath a request. The request has a record of its own, so these are
 # left out of a person's own activity.
 PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({

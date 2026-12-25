@@ -48,7 +48,7 @@ from app.core.tenant_visibility import (
     tenant_may_see_project,
 )
 from app.core.cache import clear_lists_while_a_write_lands, get_cache_manager, get_resource_list_generation
-from app.core.host_detail import network_for_tier, network_state_for_tier
+from app.core.host_detail import needs_row_cut, network_for_tier, network_state_for_tier
 from app.core.task_scope import caller_tier
 from app.core.blocking import (
     BlockingPoolFull,
@@ -497,7 +497,7 @@ async def list_networks(
         )
         listed = served.as_model(NetworkListResponse)
         tier = caller_tier()
-        if tier == "tenant":
+        if needs_row_cut(tier):
             # Trimmed on the way out, after the cache, so the body cached per scope stays whole.
             listed = listed.model_copy(update={
                 "networks": [network_for_tier(network, tier) for network in listed.networks],

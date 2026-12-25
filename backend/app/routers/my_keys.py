@@ -36,6 +36,7 @@ from app.core.lxd_errors import cluster_call_error, log_lxd_failure
 from app.core.vault_client import get_vault_client
 from app.core.config import get_settings
 from app.core.org_scope import (
+    current_view_only_clusters,
     org_scope_dependency,
     get_scope_cache_key,
     verify_cluster_access,
@@ -356,7 +357,12 @@ def _owned_by_caller(metadata: Dict[str, Any], caller_email: Optional[str]) -> b
     important: a record without an owner stays on cluster scope only where one party holds the
     cluster. On a cluster several organizations share, only an Administrator can tell whose it
     is, and it holds a private key.
+
+    important: someone given View Only on the cluster has no key there at all, their own from an
+    earlier membership included: the key would let them change the cluster outside the dashboard.
     """
+    if metadata.get("node") in current_view_only_clusters():
+        return False
     owner = metadata.get("owner_email")
     if not owner:
         return metadata.get("node") not in (get_current_visible_projects() or {})

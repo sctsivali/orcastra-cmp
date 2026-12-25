@@ -266,7 +266,8 @@ async def test_a_waiting_request_can_be_closed(hub) -> None:
 
 async def test_an_address_taken_by_another_account_is_not_sent(hub) -> None:
     db, row = await _approved()
-    db.add(IdentityBinding(issuer=ISSUER, email=ASKER.lower(), subject="somebody-else"))
+    bound = (await db.execute(select(IdentityBinding))).scalar_one()
+    bound.subject = "somebody-else"
     await db.commit()
     await _tick(db, row)
     assert hub.sent == [] and (row.state, row.reason) == ("failed", "identity_changed")

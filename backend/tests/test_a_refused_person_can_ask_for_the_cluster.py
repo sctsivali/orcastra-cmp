@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember
-from app.services.cluster_access import listing, requests, sweeper
+from app.services.cluster_access import common, listing, requests, sweeper
 from tests._cluster_access_world import (
     ASKER, ISSUER, LOCAL, LONER, MEMBER, OTHER_RUNNER, RUNNER, SECOND, STRANGER, SYNCED, SYNCED_RUNNER, TENANT,
     admin, user, world,
@@ -279,16 +279,35 @@ async def test_a_cluster_registered_again_since_needs_a_new_request() -> None:
     assert row.state == "expired" and await _viewers(db) == []
 
 
-async def test_an_address_that_now_belongs_to_another_account_gets_nothing() -> None:
+async def _bound_to(db, subject) -> None:
+    row = (await db.execute(select(IdentityBinding).where(IdentityBinding.email == ASKER.lower()))).scalar_one()
+    if subject is None:
+        await db.delete(row)
+    else:
+        row.subject = subject
+    await db.commit()
+
+
+@pytest.mark.parametrize("subject", ["somebody-else", None], ids=["another-account", "reset-and-not-signed-in-since"])
+async def test_an_address_that_now_belongs_to_another_account_gets_nothing(subject, monkeypatch) -> None:
+    monkeypatch.setattr(common.get_settings(), "identity_binding_enabled", True)
     db = await world()
     row = await requests.create(db, user(ASKER), "lab")
-    db.add(IdentityBinding(issuer=ISSUER, email=ASKER.lower(), subject="somebody-else"))
-    await db.commit()
+    await _bound_to(db, subject)
     for level in ("view", "full"):
         row.state = "pending"
         await db.commit()
         await _refused(requests.approve(db, user(RUNNER), row.id, level), 409, "identity_changed")
     assert await _viewers(db) == [] and await _role(db, LOCAL, ASKER) is None
+
+
+async def test_a_deployment_that_binds_no_identities_answers_without_a_binding(monkeypatch) -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "lab")
+    await _bound_to(db, None)
+    monkeypatch.setattr(common.get_settings(), "identity_binding_enabled", False)
+    await requests.approve(db, user(RUNNER), row.id, "view")
+    assert len(await _viewers(db)) == 1
 
 
 # ── what each side reads ───────────────────────────────────────────────────────────────────────

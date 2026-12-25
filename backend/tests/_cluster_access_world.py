@@ -68,6 +68,8 @@ async def world() -> Any:
         # A sale: provisioning bound the buyer, nobody registered it.
         OrganizationCluster(organization_id=SECOND, cluster_id="sold", registered_by=None),
     ])
+    # The first request a token makes binds its address to its account (services/identity_binding.py).
+    db.add(IdentityBinding(issuer=ISSUER, email=ASKER.lower(), subject=f"sub-{ASKER.lower()}"))
     for cluster in ("lab", "synced", "alone", "shared", "sold"):
         db.add(ClusterRegistration(cluster_id=cluster, registration_id=f"reg-{cluster}"))
     await db.commit()

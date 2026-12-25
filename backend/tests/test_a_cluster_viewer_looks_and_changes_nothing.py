@@ -193,3 +193,90 @@ async def test_an_instance_shows_a_viewer_no_cloud_init_or_environment() -> None
     profile = ProfileInfo(name="p", node="lab", config=config, description="d")
     assert profile_for_tier(profile, "partner").config == {"limits.cpu": "2"}
     assert profile_for_tier(profile, "partner").description == "d"
+
+
+async def test_a_viewer_gets_nobodys_private_key(monkeypatch) -> None:
+    """A key record from before owners were stamped is readable by the people who hold its cluster, and
+    it opens a private key that can change the cluster. A viewer does not hold it."""
+    from app.routers import my_keys, my_keys_activity
+
+    records = {
+        "old": {"id": "old", "node": "lab"},
+        "mine": {"id": "mine", "node": "lab", "owner_email": ASKER},
+        "elsewhere": {"id": "elsewhere", "node": "own"},
+    }
+
+    class _Vault:
+        def vault_read(self, path, use_cache):
+            return records[path.split("/")[-2]]
+
+    db = await _world()
+    db.add(OrganizationCluster(organization_id=None, cluster_id="own", registered_by=ASKER))
+    await db.commit()
+    await _scope(db, user(ASKER), path="/api/v1/my-keys")
+    for key_id in ("old", "mine"):
+        assert not my_keys._owned_by_caller(records[key_id], ASKER)
+        with pytest.raises(HTTPException) as refused:
+            my_keys._authorize_key(_Vault(), key_id, ASKER)
+        assert (refused.value.status_code, refused.value.detail) == (404, "Key not found")
+    assert my_keys._authorize_key(_Vault(), "elsewhere", ASKER) == records["elsewhere"]
+    assert "lab" in my_keys_activity._scope(user(ASKER)).shared_clusters
+
+    await _scope(db, user(RUNNER), path="/api/v1/my-keys")
+    assert my_keys._authorize_key(_Vault(), "old", RUNNER) == records["old"]
+
+
+async def test_no_configuration_a_viewer_reads_can_carry_a_secret() -> None:
+    from types import SimpleNamespace
+
+    from app.core import host_detail
+    from app.routers.network_acls import NetworkACLInfo
+    from app.routers.networks import NetworkInfo
+    from app.routers.storage_pools import StoragePoolInfo, StoragePoolListResponse
+    from app.routers.storage_volumes import StorageVolumeInfo
+
+    await _scope(await _world(), user(ASKER))
+
+    def network(node):
+        return NetworkInfo(name="n", node=node, type="bridge", description="uplink", config={
+            "ipv4.address": "10.0.0.1/24", "bgp.peers.a.password": "x", "tunnel.a.remote": "x", "user.note": "x"})
+
+    def pool(node):
+        return StoragePoolInfo(name="p", node=node, driver="powerflex", description="fast",
+                               config={"powerflex.user.password": "x", "size": "10GiB"})
+
+    def volume(node):
+        return StorageVolumeInfo(name="v", node=node, type="custom", pool="p", location="node-1",
+                                 config={"size": "10GiB", "user.token": "x"})
+
+    def acl(node):
+        return NetworkACLInfo(name="a", node=node, description="d", config={"user.token": "x"})
+
+    seen = host_detail.network_for_tier(network("lab"), "partner")
+    assert seen.config == {"ipv4.address": "10.0.0.1/24"} and seen.description == "uplink"
+    seen = host_detail.pool_for_tier(pool("lab"), "partner")
+    assert seen.config == {} and (seen.driver, seen.description) == ("powerflex", "fast")
+    seen = host_detail.volume_for_tier(volume("lab"), "partner")
+    assert seen.config == {"size": "10GiB"} and seen.location == "node-1"
+    seen = host_detail.acl_for_tier(acl("lab"), "partner")
+    assert seen.config == {} and seen.description == "d"
+    project = SimpleNamespace(config={"limits.cpu": "2", "features.images": "true", "user.token": "x"})
+    project.model_copy = lambda update: SimpleNamespace(**{**vars(project), **update})
+    assert host_detail.project_for_tier(project, "lab", "partner").config == {"limits.cpu": "2", "features.images": "true"}
+    assert "user.token" in host_detail.project_for_tier(project, "own", "partner").config
+
+    listed = StoragePoolListResponse(pools=[pool("lab"), pool("own")], total=2, nodes=["lab", "own"])
+    assert [bool(p.config) for p in host_detail.pool_list_for_tier(listed, "partner").pools] == [False, True]
+    for cut, whole in ((host_detail.network_for_tier, network), (host_detail.pool_for_tier, pool),
+                       (host_detail.volume_for_tier, volume), (host_detail.acl_for_tier, acl)):
+        assert cut(whole("own"), "partner") == whole("own"), "a cluster the caller runs is untouched"
+
+
+def test_every_list_of_configured_objects_is_cut_for_a_viewer() -> None:
+    """The lists skip the per-row cut for a Partner to save work; a viewer is the exception."""
+    import inspect
+
+    from app.routers import network_acls, networks
+
+    for handler in (networks.list_networks, network_acls.list_network_acls):
+        assert "needs_row_cut(tier)" in inspect.getsource(handler)
