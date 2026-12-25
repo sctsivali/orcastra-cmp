@@ -58,7 +58,7 @@ async function openRegister(page, { refusal = OWNED, access = { requests: [], vi
 async function register(page) {
   await page.getByLabel("Cluster ID").fill(CLUSTER);
   await page.getByLabel("Display Name").fill("Jakarta Edge");
-  await page.getByLabel("Endpoint").fill("https://10.20.30.40:8443");
+  await page.getByLabel("Endpoint").fill("https://203.0.113.40:8443");
   await page.getByRole("combobox", { name: /Region/ }).click();
   await page.getByPlaceholder(/Search/).fill("Aceh Selatan");
   await page.getByRole("option", { name: /Aceh Selatan/ }).first().click();
@@ -331,7 +331,7 @@ test("the Clusters page points at a waiting request and marks a View Only cluste
   await authenticate(page.context(), "partner");
   await installApiFixtures(page, "partner", { myClusterAccess: { view_only_clusters: [CLUSTER] } });
   const cluster = (cluster_id, display_name) => ({
-    cluster_id, display_name, endpoint: "https://10.20.30.40:8443", status: "online", cluster_type: "lxd", has_credentials: true,
+    cluster_id, display_name, endpoint: "https://203.0.113.40:8443", status: "online", cluster_type: "lxd", has_credentials: true,
   });
   await page.route(/\/api\/v1\/cluster-access\/to-answer$/, (route) => route.fulfill({
     json: { requests: [asked({ cluster_id: "own-cluster" })], viewers: [] },
