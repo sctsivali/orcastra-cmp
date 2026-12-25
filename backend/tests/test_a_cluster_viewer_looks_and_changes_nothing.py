@@ -280,3 +280,66 @@ def test_every_list_of_configured_objects_is_cut_for_a_viewer() -> None:
 
     for handler in (networks.list_networks, network_acls.list_network_acls):
         assert "needs_row_cut(tier)" in inspect.getsource(handler)
+
+
+async def test_a_project_and_a_device_lose_their_free_form_keys_for_a_viewer() -> None:
+    from types import SimpleNamespace
+
+    from app.core import host_detail
+    from app.routers import projects
+
+    await _scope(await _world(), user(ASKER))
+
+    class _Row(SimpleNamespace):
+        def model_copy(self, update):
+            return _Row(**{**vars(self), **update})
+
+    def answer(host):
+        row = _Row(name="default", config={"limits.cpu": "2", "user.token": "x"}, used_by=[])
+        return projects._for_caller(_Row(host=host, projects=[row])).projects[0].config
+
+    assert answer("lab") == {"limits.cpu": "2"}
+    assert answer("own") == {"limits.cpu": "2", "user.token": "x"}
+
+    devices = {"eth0": {"type": "nic", "parent": "br0", "user.token": "x"}}
+    clean = {"eth0": {"type": "nic", "parent": "br0"}}
+    for where, expected in (("lab", clean), ("own", devices)):
+        vm = _Row(host=where, config={}, devices=devices, expanded_devices=devices)
+        seen = host_detail.vm_for_tier(vm, "partner")
+        assert (seen.devices, seen.expanded_devices) == (expected, expected)
+        assert host_detail.profile_for_tier(_Row(node=where, config={}, devices=devices), "partner").devices == expected
+    without_config = host_detail.vm_for_tier(_Row(host="lab", config=None, devices=devices, expanded_devices=None), "partner")
+    assert without_config.devices == clean and without_config.expanded_devices is None
+
+
+async def test_who_opened_a_session_or_broke_the_glass_is_not_a_viewers_to_read(monkeypatch) -> None:
+    """Those lists name staff and customers. They are kept for the people answerable for the cluster."""
+    from sqlalchemy.dialects import sqlite
+
+    from app.routers import break_glass, console
+
+    db = await _world()
+    db.add(OrganizationCluster(organization_id=None, cluster_id="own", registered_by=ASKER))
+    await db.commit()
+    await _scope(db, user(ASKER), path="/api/v1/console/sessions/audit")
+    asked = {}
+
+    class _Tracker:
+        async def list_active(self, **kwargs):
+            asked["live"] = kwargs["allowed_clusters"]
+            return [], False
+
+    async def _grants(_db, **kwargs):
+        asked["grants"] = kwargs["cluster_filter"]
+        return []
+
+    monkeypatch.setattr(console, "get_session_tracker", _Tracker)
+    monkeypatch.setattr(break_glass.break_glass_service, "list_grants", _grants)
+    await console.list_active_tracked_sessions(None, instance_name=None, host=None, scope="org", _rbac=user(ASKER))
+    await break_glass.list_grants(mine=False, user=user(ASKER), db=db)
+    assert asked == {"live": {"own"}, "grants": {"own"}}
+    written = " ".join(
+        str(c.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+        for c in console._session_audit_org_conditions()
+    )
+    assert "'own'" in written and "'lab'" not in written

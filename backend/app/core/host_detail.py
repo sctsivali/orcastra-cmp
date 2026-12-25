@@ -117,6 +117,16 @@ def _with_config(model: Model, config: Mapping[str, Any]) -> Model:
     return model.model_copy(update={"config": config}) if _viewed(getattr(model, "node", None)) else model
 
 
+def _viewed_devices(devices: Optional[Mapping[str, Mapping[str, Any]]]) -> Optional[dict]:
+    """Devices without their free-form keys, which a note or a token can sit in."""
+    if devices is None:
+        return None
+    return {
+        name: {key: value for key, value in (device or {}).items() if not key.startswith("user.")}
+        for name, device in devices.items()
+    }
+
+
 def _allowed(config: Optional[Mapping[str, Any]], keys: frozenset, prefixes: tuple = ()) -> dict:
     return {key: value for key, value in (config or {}).items() if key in keys or key.startswith(prefixes)}
 
@@ -128,12 +138,15 @@ def vm_for_tier(vm: Model, tier: Tier) -> Model:
     Someone who may only look at the cluster keeps the host's side and loses the config a Tenant
     loses: cloud-init and environment can hold a password that would let them change the guest.
     """
-    if sees_host_detail(tier):
-        config = getattr(vm, "config", None)
-        if config is None or not _viewed(getattr(vm, "host", None)):
-            return vm
-        return vm.model_copy(update={"config": tenant_config(config)})
     config = getattr(vm, "config", None)
+    if sees_host_detail(tier):
+        if not _viewed(getattr(vm, "host", None)):
+            return vm
+        return vm.model_copy(update={
+            "config": None if config is None else tenant_config(config),
+            "devices": _viewed_devices(getattr(vm, "devices", None)),
+            "expanded_devices": _viewed_devices(getattr(vm, "expanded_devices", None)),
+        })
     return vm.model_copy(update={
         "host_endpoint": None,
         "location": None,
@@ -251,7 +264,11 @@ def profile_for_tier(profile: Model, tier: Tier) -> Model:
     caller may only look at, the config is cut the same way."""
     config = tenant_config(getattr(profile, "config") or {})
     if sees_host_detail(tier):
-        return _with_config(profile, config)
+        if not _viewed(getattr(profile, "node", None)):
+            return profile
+        return profile.model_copy(update={
+            "config": config, "devices": _viewed_devices(getattr(profile, "devices", None)),
+        })
     return profile.model_copy(update={
         "config": config,
         "devices": tenant_devices(getattr(profile, "devices") or {}),

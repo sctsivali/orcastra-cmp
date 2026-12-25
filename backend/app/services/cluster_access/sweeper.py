@@ -34,8 +34,8 @@ activity_logger = get_activity_logger()
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{token_hex(4)}"
 TICK_SECONDS = 10.0
 BATCH = 8
-# Five owner keys at 23 s each, with room.
-LEASE = timedelta(minutes=3)
+# Longer than five owner keys, each a slow credential read and a slow answer.
+LEASE = timedelta(minutes=5)
 BACKOFF = (10, 30, 120, 300, 900, 1800)
 GIVE_UP_AFTER = timedelta(hours=24)
 WAIT_CHECK = timedelta(seconds=15)

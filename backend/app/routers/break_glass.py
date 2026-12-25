@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, require_admin, require_tenant
 from app.core.rbac import Role, resolve_roles, get_highest_role
-from app.core.org_scope import get_current_allowed_clusters, get_user_org_ids, org_scope_dependency
+from app.core.org_scope import get_current_held_clusters, get_user_org_ids, org_scope_dependency
 from app.core.task_scope import caller_tier
 from app.services import break_glass_service
 from app.services.activity_logger import get_activity_logger
@@ -152,7 +152,7 @@ async def list_grants(
     # important: the request-scoped set org_scope_dependency enforces (narrowed by a Tenant's
     # ACL), never a fresh get_user_allowed_clusters(). None for an Admin; an empty set matches
     # nothing.
-    allowed = get_current_allowed_clusters()
+    allowed = get_current_held_clusters()
     # On a cluster several organizations hold, only the grants aimed at the caller's own, or at
     # the whole cluster (no target organization).
     organizations = None if is_admin else set(await get_user_org_ids(user, db))

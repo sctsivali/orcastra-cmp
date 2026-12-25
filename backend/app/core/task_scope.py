@@ -18,8 +18,8 @@ from sqlalchemy import and_, case, func, or_
 from app.core.org_scope import (
     apply_cluster_filter,
     check_tenant_permission,
-    current_view_only_clusters,
     get_current_allowed_clusters,
+    get_current_held_clusters,
     get_current_visible_projects,
     get_tenant_acl,
     project_is_visible,
@@ -170,7 +170,7 @@ def _connection_actions() -> frozenset:
 
 def _whole_clusters() -> set:
     """The caller's clusters where no other party is bound and nobody limited them to looking."""
-    return set(get_current_allowed_clusters() or ()) - set(get_current_visible_projects() or ()) - current_view_only_clusters()
+    return (get_current_held_clusters() or set()) - set(get_current_visible_projects() or ())
 
 
 def _access_prefix() -> str:

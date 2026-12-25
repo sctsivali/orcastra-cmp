@@ -224,6 +224,16 @@ def current_view_only_clusters() -> frozenset:
     return _view_only_clusters_var.get()
 
 
+def get_current_held_clusters() -> Optional[set[str]]:
+    """The allowed clusters without the ones the caller may only look at (None = all).
+
+    For lists that name people, such as who opened a console: they are kept for whoever answers for
+    the cluster, not for someone who was let in to look at it.
+    """
+    allowed = get_current_allowed_clusters()
+    return None if allowed is None else set(allowed) - current_view_only_clusters()
+
+
 def set_allowed_clusters(clusters: Optional[set[str]]) -> None:
     """Explicitly set the allowed clusters for the current context."""
     _allowed_clusters_var.set(clusters)
