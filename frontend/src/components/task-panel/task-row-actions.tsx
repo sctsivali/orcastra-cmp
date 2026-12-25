@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Copy, ExternalLink, Info, XCircle } from "lucide-react";
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { toast } from "@/hooks/use-toast";
 import { copyText } from "@/lib/clipboard";
 import type { TaskRecord } from "@/types/tasks";
@@ -21,6 +22,7 @@ export interface TaskRowActionsProps {
 /** The kebab for a task row. Ids are addressed by specs; keep them stable. */
 export function TaskRowActions({ task, onShow, onCancel, canCancel, readOnly }: TaskRowActionsProps) {
   const router = useRouter();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const href = resourceHref(task);
 
   const copyId = React.useCallback(async () => {
@@ -54,7 +56,7 @@ export function TaskRowActions({ task, onShow, onCancel, canCancel, readOnly }: 
       destructive: true,
       separatorBefore: true,
       onSelect: () => onCancel(task),
-      unavailableReason: cancelUnavailableReason(task, readOnly) ?? undefined,
+      unavailableReason: cancelUnavailableReason(task, readOnly) ?? viewOnlyReason(task.cluster_id),
     });
   }
 

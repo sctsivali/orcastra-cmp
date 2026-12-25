@@ -5,21 +5,26 @@ import type { ImageRow } from "./image-delete-dialog";
 
 /**
  * The row menu for one image. Both actions are withheld with a reason rather than hidden
- * when the node cannot be reached or the console is read-only, so the operator learns why.
+ * when the node cannot be reached, the console is read-only or the caller may only view the
+ * cluster, so the operator learns why.
  */
 export function imageRowActions(input: {
   image: ImageRow;
   unreachable: boolean;
   readOnly: boolean;
+  /** hooks/use-cluster-access.ts viewOnlyReason for the image's cluster. */
+  viewOnlyReason?: string;
   onCreate: (href: string) => void;
   onDelete: (image: ImageRow) => void;
 }): RowAction[] {
   const { image } = input;
-  const reason = input.readOnly
-    ? "Disabled in read-only mode"
-    : input.unreachable
-      ? `${image.node} is not reachable right now`
-      : undefined;
+  const reason =
+    input.viewOnlyReason ??
+    (input.readOnly
+      ? "Disabled in read-only mode"
+      : input.unreachable
+        ? `${image.node} is not reachable right now`
+        : undefined);
   return [
     {
       id: "create-instance",

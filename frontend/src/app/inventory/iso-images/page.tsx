@@ -25,6 +25,7 @@ import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreacha
 import { useTableSort } from "@/hooks/use-table-sort";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { Role } from "@/types/rbac";
 import { UploadCloud, Disc, Rocket, Trash2 } from "lucide-react";
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
@@ -117,6 +118,7 @@ function IsoImagesContent() {
 
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canUpload = hasRole(Role.PARTNER);
   // The same gate as upload, and the same gate the DELETE endpoint applies. A tenant gets no
   // actions column at all rather than a column of reasons it cannot act.
@@ -253,7 +255,8 @@ function IsoImagesContent() {
     if (!node) return [];
 
     const attached = attachedTo(volume);
-    const readOnlyReason = isReadOnly ? "Disabled in read-only mode" : undefined;
+    const readOnlyReason =
+      viewOnlyReason(node) ?? (isReadOnly ? "Disabled in read-only mode" : undefined);
     return [
       {
         id: "create-vm",

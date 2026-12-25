@@ -25,6 +25,8 @@ import { CertificateLifetimeSelect } from "@/components/certificate-lifetime-sel
 import { useRegisterCluster, useCheckClusterAuth, useFacilitySuggestions } from "@/hooks/use-lxd";
 import { loadRegionCatalog, resolveRegion, toGeoLocation } from "@/lib/regions/catalog";
 import { RegionPicker } from "@/components/regions/region-picker";
+import { MyAccessRequests } from "@/components/cluster-access/my-access-requests";
+import { isAlreadyRegistered } from "@/lib/cluster-access";
 
 const nodeRegisterSchema = z.object({
   cluster_id: z
@@ -88,6 +90,7 @@ export function NodeRegisterForm() {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = React.useState(false);
   const [identityName, setIdentityName] = React.useState<string>("");
+  const [refusedCluster, setRefusedCluster] = React.useState<string | null>(null);
   const [lifetime, setLifetime] = React.useState<CertificateLifetime | undefined>(undefined);
   
   const registerCluster = useRegisterCluster();
@@ -178,6 +181,7 @@ export function NodeRegisterForm() {
     submitInFlightRef.current = true;
     setIsSubmitting(true);
     setRegistrationResult(null);
+    setRefusedCluster(null);
 
     const uniqueIdentityName = generateIdentityName(data.cluster_id);
     setIdentityName(uniqueIdentityName);
@@ -230,6 +234,11 @@ export function NodeRegisterForm() {
         });
       }
     } catch (error: any) {
+      if (isAlreadyRegistered(error)) {
+        // Not a failure to report but a next step to offer, above the form.
+        setRefusedCluster(data.cluster_id);
+        return;
+      }
       console.error("Registration error:", error);
       const errorMessage = error.message || "Check your connection and try again.";
       toast({
@@ -274,6 +283,8 @@ export function NodeRegisterForm() {
           Register an LXD or Incus endpoint as an Orcastra cluster
         </p>
       </div>
+
+      <MyAccessRequests refusedCluster={refusedCluster} className="mb-6" />
 
       {registrationResult?.success && registrationResult.certificate && (
         <Card className="mb-6">

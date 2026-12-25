@@ -7,6 +7,7 @@ import { RowActions, type RowAction } from "@/components/ui/row-actions";
 import { DestructiveConfirmDialog } from "@/components/ui/destructive-confirm-dialog";
 import { useDeleteSnapshot, useRestoreSnapshot } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import type { SnapshotInfo } from "@/types/api";
 
@@ -36,6 +37,7 @@ export function SnapshotRowActions({
   const { host, project } = snapshotScope(snapshot);
   const { toast } = useToast();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const deleteSnapshot = useDeleteSnapshot();
   const restoreSnapshot = useRestoreSnapshot();
 
@@ -55,7 +57,7 @@ export function SnapshotRowActions({
       ? "This snapshot's origin could not be read"
       : isReadOnly
         ? "The dashboard is in read-only mode"
-        : undefined;
+        : viewOnlyReason(host);
 
   // Said on the item, not only in the dialog, so an operator learns before opening it.
   const billingNote = needsTypedName

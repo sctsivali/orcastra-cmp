@@ -38,6 +38,7 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { ImageUploadDialog } from "@/components/image-upload-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { Role } from "@/types/rbac";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { useRowFocus } from "@/hooks/use-row-focus";
@@ -159,6 +160,7 @@ function ImagesContent() {
   };
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canUpload = hasRole(Role.PARTNER);
   // The same gate as upload, and the same gate the DELETE endpoint applies. A tenant gets no
   // actions column at all rather than a column of reasons it cannot act.
@@ -238,6 +240,7 @@ function ImagesContent() {
       image,
       unreachable: unreachableNodes.includes(image.node),
       readOnly: isReadOnly,
+      viewOnlyReason: viewOnlyReason(image.node),
       onCreate: navigate,
       onDelete: setDeleteTarget,
     });

@@ -52,6 +52,9 @@ import { ClusterInfo, ClusterStatus, type CertificateLifetime, type ClusterRegis
 import { useClusters, useCheckClusterAuth, useDeleteCluster, useRegenerateCert } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
 import { ReadOnlyBanner } from "@/components/read-only-banner";
+import { AccessRequestsNotice } from "@/components/cluster-access/access-requests-notice";
+import { MyAccessRequests } from "@/components/cluster-access/my-access-requests";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { ClusterLocationDialog } from "@/components/cluster-location-dialog";
 import { useRequireRole } from "@/hooks/use-require-role";
 import { TableToolbar } from "@/components/ui/table-toolbar";
@@ -129,6 +132,7 @@ function ClustersContent() {
   const [deleteConfirmText, setDeleteConfirmText] = React.useState("");
   const [locationModal, setLocationModal] = React.useState<{open: boolean, cluster: any | null}>({open: false, cluster: null});
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const checkClusterAuth = useCheckClusterAuth();
   const deleteCluster = useDeleteCluster();
   const regenerateCert = useRegenerateCert();
@@ -313,6 +317,9 @@ function ClustersContent() {
         </div>
       </div>
 
+      <AccessRequestsNotice className="mb-6" />
+      <MyAccessRequests className="mb-6" />
+
       <Card>
         <CardHeader className="space-y-4">
           <div className="flex items-center justify-between">
@@ -370,6 +377,7 @@ function ClustersContent() {
                   pagedClusters.map((cluster: any) => {
                   const statusMeta = clusterStatusMeta(cluster.status);
                   const StatusIcon = statusMeta.icon;
+                  const lookOnly = viewOnlyReason(cluster.cluster_id);
                   return (
                     <TableRow key={cluster.cluster_id}>
                       <TableCell className="font-medium">
@@ -385,6 +393,7 @@ function ClustersContent() {
                               </TableLink>
                             </div>
                             <TableSubText>{cluster.cluster_id}</TableSubText>
+                            {lookOnly && <TableSubText>View Only</TableSubText>}
                           </div>
                         </div>
                       </TableCell>
@@ -443,7 +452,7 @@ function ClustersContent() {
                               </IntentLink>
                             </Button>
                           )}
-                          {cluster.status === ClusterStatus.NOT_AUTHORIZED && (
+                          {cluster.status === ClusterStatus.NOT_AUTHORIZED && !lookOnly && (
                             <Button
                               variant="outline"
                               size="sm"
@@ -458,7 +467,8 @@ function ClustersContent() {
                             variant="outline"
                             size="sm"
                             onClick={() => setLocationModal({ open: true, cluster })}
-                            title={cluster.location ? `Location: ${placeShort(cluster.location)}` : "Set Location"}
+                            disabled={Boolean(lookOnly)}
+                            title={lookOnly ?? (cluster.location ? `Location: ${placeShort(cluster.location)}` : "Set Location")}
                             className={cluster.location ? "text-status-online" : "text-muted-foreground"}
                           >
                             <MapPin className="h-4 w-4" />
@@ -467,11 +477,12 @@ function ClustersContent() {
                             variant="outline"
                             size="sm"
                             onClick={() => handleCheckAuth(cluster.cluster_id)}
-                            disabled={checkingAuth === cluster.cluster_id}
+                            disabled={Boolean(lookOnly) || checkingAuth === cluster.cluster_id}
                             title={
-                              cluster.status === ClusterStatus.NOT_AUTHORIZED
+                              lookOnly ??
+                              (cluster.status === ClusterStatus.NOT_AUTHORIZED
                                 ? "Check Authentication after adding trust on the cluster"
-                                : "Check Authentication"
+                                : "Check Authentication")
                             }
                           >
                             {checkingAuth === cluster.cluster_id ? (
@@ -484,8 +495,8 @@ function ClustersContent() {
                             variant="outline"
                             size="sm"
                             onClick={() => handleDeleteClick(cluster)}
-                            title={isReadOnly ? "Disabled in read-only mode" : "Remove Cluster"}
-                            disabled={isReadOnly}
+                            title={lookOnly ?? (isReadOnly ? "Disabled in read-only mode" : "Remove Cluster")}
+                            disabled={isReadOnly || Boolean(lookOnly)}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>

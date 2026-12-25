@@ -4,14 +4,16 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { formatDateTime } from "@/lib/utils";
 import type { MyAccessResponse, TenantPermission, ResolvedAccess } from "@/types";
 
 /**
  * Tenant-level access checks for UI gating.
  *
- * Admin and Partner bypass every ACL check. A Tenant reads its resolved policy rules from the
- * backend, and the helpers match cluster, project and instance paths with `*` wildcards.
+ * Admin and Partner bypass every ACL check, except that a Partner may only look at a cluster it was
+ * given View Only on. A Tenant reads its resolved policy rules from the backend, and the helpers
+ * match cluster, project and instance paths with `*` wildcards.
  */
 
 export interface UseTenantAccessResult {
@@ -43,8 +45,9 @@ export interface UseTenantAccessResult {
   /** Keeps the project names the tenant can access on a cluster. */
   filterProjects: (clusterId: string, projectNames: string[]) => string[];
   /**
-   * Why an instance is view only because its paid term ended, or undefined. A rule from another
-   * policy that still grants `operate` on it wins: then it is not read-only.
+   * Why an instance is view only, or undefined: its paid term ended, or the caller was given View
+   * Only on its cluster. A rule from another policy that still grants `operate` on it wins over an
+   * ended term: then it is not read-only.
    */
   termReadOnlyReason: (clusterId: string, projectName: string, instanceName: string) => string | undefined;
 }
@@ -59,6 +62,7 @@ function covers(rule: ResolvedAccess, clusterId: string, projectName: string, in
 
 export function useTenantAccess(): UseTenantAccessResult {
   const { isPartner, isLoading: permLoading } = usePermissions();
+  const { viewOnlyReason } = useViewOnlyClusters();
 
   // Only a Tenant fetches; Admin and Partner bypass the ACL.
   const {
@@ -106,8 +110,7 @@ export function useTenantAccess(): UseTenantAccessResult {
       instanceName: string,
       permission: TenantPermission,
     ): boolean => {
-      // Admin and Partner always have access.
-      if (isPartner) return true;
+      if (isPartner) return permission === "view" || !viewOnlyReason(clusterId);
       if (!aclMap) return false;
 
       // Most specific path first.
@@ -124,7 +127,7 @@ export function useTenantAccess(): UseTenantAccessResult {
       }
       return false;
     };
-  }, [isPartner, aclMap]);
+  }, [isPartner, aclMap, viewOnlyReason]);
 
   const canAccessCluster = useMemo(() => {
     return (clusterId: string): boolean => {
@@ -162,7 +165,7 @@ export function useTenantAccess(): UseTenantAccessResult {
 
   const termReadOnlyReason = useMemo(() => {
     return (clusterId: string, projectName: string, instanceName: string): string | undefined => {
-      if (isPartner) return undefined;
+      if (isPartner) return viewOnlyReason(clusterId);
       const rules = access.filter((rule) => covers(rule, clusterId, projectName, instanceName));
       if (rules.some((rule) => rule.permissions.includes("operate"))) return undefined;
       const ended = rules.find((rule) => rule.read_only);
@@ -171,7 +174,7 @@ export function useTenantAccess(): UseTenantAccessResult {
         ? `Subscription ended: read-only until ${formatDateTime(ended.access_ends_at)}`
         : "Subscription ended: read-only";
     };
-  }, [access, isPartner]);
+  }, [access, isPartner, viewOnlyReason]);
 
   const filterProjects = useMemo(() => {
     return (clusterId: string, projectNames: string[]): string[] => {

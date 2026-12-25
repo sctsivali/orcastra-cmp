@@ -41,7 +41,7 @@ export function SnapshotScopePicker({
   onHostChange,
   onProjectChange,
 }: SnapshotScopePickerProps) {
-  const nodePicker = useNodePickerOptions({ leading: ALL_CLUSTERS_OPTION });
+  const nodePicker = useNodePickerOptions({ leading: ALL_CLUSTERS_OPTION, disableViewOnly: false });
   const projectPicker = useSnapshotProjectOptions(host);
 
   const projectOptions = [ALL_PROJECTS_OPTION, ...projectPicker.options];

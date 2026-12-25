@@ -32,6 +32,7 @@ import {
   useDeleteNetwork,
 } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { usePermissions } from "@/hooks/use-permissions";
 import { Role } from "@/types/rbac";
 import { NetworkInfo } from "@/types/api";
@@ -104,8 +105,9 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
   const { data: stateData } = useNetworkState(name, host, project);
   const deleteNetwork = useDeleteNetwork();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const { hasRole } = usePermissions();
-  const canDelete = hasRole(Role.PARTNER) && !isReadOnly;
+  const canDelete = hasRole(Role.PARTNER) && !isReadOnly && !viewOnlyReason(host);
 
   if (isLoading) return <LoadingLottiePage />;
 

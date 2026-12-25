@@ -29,6 +29,7 @@ import { TableEmptyValue } from "@/components/ui/table-text";
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
 import { useUpdateProjectTags } from "@/hooks/use-lxd";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { toast } from "@/hooks/use-toast";
 import { VMInfo, ProjectInfo } from "@/types";
 import { OverflowText } from "@/components/ui/overflow-text";
@@ -72,7 +73,9 @@ interface ProjectCardProps {
 // in-card pager uses, so the two compact pagers do not disagree about what a page is.
 export const INSTANCE_PAGE_SIZE = 5;
 
-export function ProjectCard({ project, projectKey, rowProps, instanceCount, countPending = false, isExpanded, instances, stats, toggleProject, instancePage, onInstancePageChange, refetch, isReadOnly = false }: ProjectCardProps) {
+export function ProjectCard({ project, projectKey, rowProps, instanceCount, countPending = false, isExpanded, instances, stats, toggleProject, instancePage, onInstancePageChange, refetch, isReadOnly: deploymentReadOnly = false }: ProjectCardProps) {
+  const lookOnly = useViewOnlyClusters().viewOnlyReason(project.host);
+  const isReadOnly = deploymentReadOnly || Boolean(lookOnly);
   const { formatBytes } = useByteFormat();
   const count = instanceCount ?? 0;
   const updateProjectTags = useUpdateProjectTags();
@@ -82,6 +85,7 @@ export function ProjectCard({ project, projectKey, rowProps, instanceCount, coun
   const { navigate } = useNavigationProgress();
   const migrationCapabilities = useMigrationCapabilities();
   const relocationReason = (enabled: boolean | undefined, label: string) =>
+    lookOnly ??
     migrationCapabilities.planningUnavailableReason ??
     (enabled === true ? undefined : `${label} is turned off on this deployment`);
   const openRelocation = (mode: "member" | "cluster") =>

@@ -51,6 +51,7 @@ const QUERY_FAMILY_KEYS = {
   personalization: [["user-preferences"], ["organization-preferences"]],
   tenantAccess: [["tenant-access-policies"], ["tenant-access-assignments"], ["tenant-access-orphan-rules"]],
   userGroups: [["user-groups"]],
+  clusterAccess: [["cluster-access"]],
   tasks: [["tasks"], ["task"], ["cluster-log"]],
   migrations: [["migrations"]],
   // Not ["vault-status"]: a plain re-read there can land on a worker still holding "sealed" for
@@ -254,6 +255,20 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
       "api.clusters.regenerateCert", "api.certificates.initiateRenewal",
       "api.certificates.verifyRenewal", "api.certificates.cancelPending",
       "api.certificates.cleanupPending", "api.certificates.removeTrust",
+    ],
+  },
+  "cluster-access.ask": {
+    completion: "response",
+    queryFamilies: ["clusterAccess"],
+    apiCalls: ["clusterAccessAPI.ask"],
+  },
+  "cluster-access.answer": {
+    completion: "response",
+    // Full Access in a local organization adds a member at once.
+    queryFamilies: ["clusterAccess", "userGroups", "organizations"],
+    apiCalls: [
+      "clusterAccessAPI.approve", "clusterAccessAPI.decline", "clusterAccessAPI.retry",
+      "clusterAccessAPI.removeViewer",
     ],
   },
   "cluster.location": {

@@ -24,6 +24,7 @@ import {
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { useInstanceSnapshots, useSnapshotSchedules } from "@/hooks/use-lxd";
 import { useReadOnlyMode, useSnapshotSchedulesEnabled } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { PANEL_PAGE_SIZE } from "@/lib/pagination";
 import { plural } from "@/lib/utils";
 import type { VMInfo } from "@/types/api";
@@ -61,6 +62,7 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
     enabled,
   );
   const { isReadOnly, isLoading: readOnlyLoading } = useReadOnlyMode();
+  const lookOnly = useViewOnlyClusters().viewOnlyReason(instance.host);
   const { formatBytes } = useByteFormat();
   // Read from the console's settings poll. `undefined` means not answered yet and leaves the
   // button as it was.
@@ -189,10 +191,10 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
             variant="outline"
             onClick={() => setScheduling(true)}
             disabled={
-              isReadOnly || Boolean(policy?.externally_managed) || schedulesEnabled === false
+              isReadOnly || Boolean(lookOnly) || Boolean(policy?.externally_managed) || schedulesEnabled === false
             }
             title={
-              schedulesEnabled === false
+              lookOnly ? lookOnly : schedulesEnabled === false
                 ? "Snapshot schedules are switched off on this deployment"
                 : policy?.externally_managed
                   ? "The metered product outside this console already schedules this instance"
@@ -210,10 +212,10 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
             type="button"
             size="sm"
             onClick={() => setCreating(true)}
-            disabled={isReadOnly || readOnlyLoading}
+            disabled={isReadOnly || readOnlyLoading || Boolean(lookOnly)}
             aria-busy={readOnlyLoading}
             aria-describedby={
-              isReadOnly || readOnlyLoading ? takeSnapshotReasonId : undefined
+              isReadOnly || readOnlyLoading || lookOnly ? takeSnapshotReasonId : undefined
             }
             title={
               readOnlyLoading
@@ -227,7 +229,7 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
             Take Snapshot
           </Button>
           </div>
-          {(isReadOnly || readOnlyLoading) && (
+          {(isReadOnly || readOnlyLoading || lookOnly) && (
             <p
               id={takeSnapshotReasonId}
               role="status"
@@ -235,7 +237,7 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
             >
               {readOnlyLoading
                 ? "Checking whether snapshot creation is available."
-                : "Snapshot creation is disabled in read-only mode."}
+                : lookOnly ? `${lookOnly}.` : "Snapshot creation is disabled in read-only mode."}
             </p>
           )}
         </div>

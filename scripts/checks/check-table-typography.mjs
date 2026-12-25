@@ -105,8 +105,9 @@ for (const file of walk(ROOT)) {
 // --- rule 3: a ratchet on badges inside table bodies ---------------------------------
 // Status and Severity columns keep their Badge, which a hard ban would reject. The count may
 // fall, never rise. Raise BADGE_BASELINE only for a Status or Severity column, ex; the Owner
-// State column in components/integrations/synced-organizations-panel.tsx.
-const BADGE_BASELINE = 15;
+// State column in components/integrations/synced-organizations-panel.tsx or the Status column in
+// components/cluster-access/access-requests-panel.tsx.
+const BADGE_BASELINE = 16;
 // The remaining arbitrary sizes live on chart, console and dialog-form surfaces rather than in
 // table cells: the on-screen keyboard's legends are laid out to a fixed key size, and the
 // monitoring charts pack labels into fixed gutters. Moving those onto the scale needs a layout

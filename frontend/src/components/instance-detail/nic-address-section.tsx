@@ -18,6 +18,7 @@ import { EMPTY_VALUE } from "@/components/ui/table-text";
 import { isWriteOutcomeUnknown, useSetNicAddress } from "@/hooks/use-lxd";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import { Role } from "@/types/rbac";
 import type { VMInfo } from "@/types/api";
@@ -51,7 +52,8 @@ export function NicAddressSection({ instance }: { instance: VMInfo }) {
   const { toast } = useToast();
   const setAddress = useSetNicAddress();
 
-  const canEdit = hasRole(Role.PARTNER);
+  const { viewOnlyReason } = useViewOnlyClusters();
+  const canEdit = hasRole(Role.PARTNER) && !viewOnlyReason(instance.host);
   const nics = readNics(instance);
 
   const [editing, setEditing] = React.useState<string | null>(null);

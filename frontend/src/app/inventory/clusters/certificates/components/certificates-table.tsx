@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableEmptyRow } from "@/components/ui/table-text";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { defineTable, fromSort } from "@/lib/table-filter";
 import { formatLabel, plural } from "@/lib/utils";
 import type { CertificateInfo } from "@/types/api";
@@ -93,6 +94,7 @@ export function CertificatesTable({
   onSort,
   ...rowProps
 }: CertificatesTableProps) {
+  const { viewOnlyReason } = useViewOnlyClusters();
   const head = (label: string, field: CertificateField, className: string) => (
     <SortableTableHead
       label={label}
@@ -134,7 +136,14 @@ export function CertificatesTable({
             }
           />
         ) : (
-          rows.map((cert) => <CertificateRow key={cert.cluster_id} cert={cert} {...rowProps} />)
+          rows.map((cert) => (
+            <CertificateRow
+              key={cert.cluster_id}
+              cert={cert}
+              {...rowProps}
+              isReadOnly={rowProps.isReadOnly || Boolean(viewOnlyReason(cert.cluster_id))}
+            />
+          ))
         )}
       </TableBody>
     </Table>

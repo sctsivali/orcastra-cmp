@@ -46,6 +46,7 @@ import {
 import { AclFormDialog } from "@/components/network-acls/acl-form-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import { Role } from "@/types/rbac";
 import { LoadingLottiePage } from "@/components/loading-lottie";
@@ -140,6 +141,7 @@ function NetworkACLsContent() {
 
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canManageACL = hasRole(Role.PARTNER);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<NetworkACLInfo | undefined>(undefined);
@@ -341,7 +343,8 @@ function NetworkACLsContent() {
                             setEditing(acl);
                             setDialogOpen(true);
                           }}
-                          disabled={isReadOnly}
+                          disabled={isReadOnly || Boolean(viewOnlyReason(acl.node))}
+                          title={viewOnlyReason(acl.node)}
                           aria-label={`Edit ${acl.name}`}
                         >
                           <Pencil className="h-4 w-4" />
@@ -350,7 +353,8 @@ function NetworkACLsContent() {
                           variant="ghost"
                           size="icon"
                           onClick={() => setPendingDelete(acl)}
-                          disabled={isReadOnly}
+                          disabled={isReadOnly || Boolean(viewOnlyReason(acl.node))}
+                          title={viewOnlyReason(acl.node)}
                           aria-label={`Delete ${acl.name}`}
                         >
                           <Trash2 className="h-4 w-4" />

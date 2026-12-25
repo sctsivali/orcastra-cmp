@@ -12,6 +12,7 @@ import { ProfileDeleteDialog } from "@/components/profiles/profile-delete-dialog
 import { profileActions } from "@/components/profiles/profile-row-actions";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import { Role } from "@/types/rbac";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
@@ -110,6 +111,7 @@ function ProfilesContent() {
   const { toast } = useToast();
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   // Partner and above may write; a Tenant sees no affordance and the backend refuses anyway.
   const canManage = hasRole(Role.PARTNER);
   const deleteProfile = useDeleteProfile();
@@ -386,6 +388,7 @@ function ProfilesContent() {
                           actions={profileActions({
                             profile,
                             isReadOnly,
+                            viewOnlyReason: viewOnlyReason(profile.node),
                             onEdit: () => openEdit(profile),
                             onDelete: () => openDelete(profile),
                           })}
