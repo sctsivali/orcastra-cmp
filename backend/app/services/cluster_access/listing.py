@@ -29,7 +29,8 @@ SHOW_SETTLED_FOR = timedelta(days=14)
 
 class MyRequest(BaseModel):
     id: str
-    cluster_id: str
+    cluster_id: str = Field(..., description="The id the requester typed, until they reach the cluster")
+    asked_as: Optional[str] = Field(None, description="The id they typed, when the server is registered under another")
     state: State
     level: Optional[Level] = None
     # Read out to the approver, so it is only sent while there is something to approve.
@@ -88,7 +89,10 @@ class AccessToAnswer(BaseModel):
     viewers: List[Viewer]
 
 
-def describe(row: ClusterAccessRequest, organization_name: Optional[str] = None) -> MyRequest:
+def describe(
+    row: ClusterAccessRequest, organization_name: Optional[str] = None, *, reached: bool = False
+) -> MyRequest:
+    """The request as the person who sent it reads it. `reached`: they already see the cluster."""
     declined = aware(row.decided_at) if row.state == "declined" else None
     step = None
     if row.state == "waiting" and row.outcome == "invited":
@@ -97,7 +101,8 @@ def describe(row: ClusterAccessRequest, organization_name: Optional[str] = None)
         step = "create_account"
     return MyRequest(
         id=row.id,
-        cluster_id=row.cluster_id,
+        cluster_id=row.cluster_id if reached or not row.asked_as else row.asked_as,
+        asked_as=row.asked_as,
         state=row.state,
         level=row.level,
         match_code=row.match_code if row.state == "pending" else None,
@@ -142,7 +147,8 @@ async def mine(db: Any, user: AuthenticatedUser) -> MyClusterAccess:
     for row, organization_name, registration_id in rows:
         if row.cluster_id in newest:
             continue
-        item = describe(row, organization_name)
+        reached = allowed is None or row.cluster_id in allowed or row.cluster_id in viewed
+        item = describe(row, organization_name, reached=reached)
         if over(row, registration_id):
             item = item.model_copy(update={"state": "expired", "match_code": None, "organization_name": None})
         settled_at = aware(row.updated_at) or item.created_at

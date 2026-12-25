@@ -32,6 +32,9 @@ class ClusterAccessRequest(Base):
     id = Column(String(36), primary_key=True)
     cluster_id = Column(String(255), nullable=False)
     registration_id = Column(String(64), nullable=False)
+    # The id the requester typed for a server registered under `cluster_id`. They read this one until
+    # they reach the cluster. Empty when they typed the cluster's own id.
+    asked_as = Column(String(255), nullable=True)
     # As the requester's token spells it: member rows are matched on the exact address.
     requester_email = Column(String(255), nullable=False)
     # The account that asked. An address bound to another account since then is not that person.

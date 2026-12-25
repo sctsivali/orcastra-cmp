@@ -4,14 +4,17 @@ Asking needs the partner role, as registering does. Who may answer is not a role
 the organization that registered the cluster, decided per request (services/cluster_access).
 """
 
+import asyncio
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Path, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, check_read_only_mode, require_partner
+from app.models.schemas import cluster_endpoint
+from app.routers.cluster_registration import get_cert_manager
 from app.services.cluster_access import listing, requests
 from app.services.registration_budget import spend_registration_budget
 
@@ -23,6 +26,12 @@ RequestId = Annotated[str, Path(min_length=36, max_length=36, pattern=r"^[0-9a-f
 class AskForAccess(BaseModel):
     model_config = ConfigDict(extra="forbid")
     cluster_id: str = Field(..., min_length=1, max_length=255)
+    endpoint: Optional[Annotated[str, AfterValidator(cluster_endpoint)]] = Field(
+        None,
+        max_length=2048,
+        description="The server a registration was refused for. The request goes to whoever runs it, "
+        "and is shown to the requester under the cluster_id they typed",
+    )
 
 
 class ApproveAccess(BaseModel):
@@ -42,9 +51,18 @@ async def ask_for_access(
     db: AsyncSession = Depends(get_db),
 ) -> listing.MyRequest:
     """Ask for a registered cluster. An open request for it is returned instead of a second one."""
-    # The answer says whether an id is registered, so asking is budgeted like registering.
-    spend_registration_budget("access-request", user, what="asked for clusters {budget} times")
-    return listing.describe(await requests.create(db, user, body.cluster_id.strip()))
+    # The answer says whether an id or a server is registered, so asking is budgeted like registering,
+    # and looking at a server spends the same budget as registering it would.
+    if body.endpoint:
+        spend_registration_budget("register", user)
+    else:
+        spend_registration_budget("access-request", user, what="asked for clusters {budget} times")
+    typed = cluster_id = body.cluster_id.strip()
+    if body.endpoint:
+        cert_manager = await asyncio.to_thread(get_cert_manager)
+        cluster_id = await requests.registered_at(db, user, cert_manager, body.endpoint)
+    row = await requests.create(db, user, cluster_id, asked_as=typed if typed != cluster_id else None)
+    return listing.describe(row)
 
 
 @router.get("/mine", response_model=listing.MyClusterAccess)

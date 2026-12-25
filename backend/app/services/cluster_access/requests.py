@@ -22,6 +22,7 @@ from app.models.cluster_access_models import (
     FULL, OPEN_STATES, VIEW, ClusterAccessRequest, ClusterViewer,
 )
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
+from app.services import same_server
 from app.services.activity_logger import get_activity_logger
 from app.services.cluster_access import sweeper
 from app.services.cluster_access.common import (
@@ -124,18 +125,33 @@ async def _refuse_too_soon(db: Any, cluster_id: str, email: str) -> None:
         )
 
 
-async def create(db: Any, user: AuthenticatedUser, cluster_id: str) -> ClusterAccessRequest:
-    """Ask the people who run `cluster_id`. A request still open for it is returned as it is."""
+async def registered_at(db: Any, user: AuthenticatedUser, cert_manager: Any, endpoint: str) -> str:
+    """The cluster the server at `endpoint` is registered as, one somebody runs if there are several."""
+    names = await same_server.registered_as(cert_manager, endpoint, user)
+    if not names:
+        refuse(404, "cluster_not_registered", "The server at this endpoint is not registered. You can register it yourself.")
+    held = await holders_of(db, names)
+    return next((name for name in names if held.get(name)), names[0])
+
+
+async def create(
+    db: Any, user: AuthenticatedUser, cluster_id: str, *, asked_as: Optional[str] = None
+) -> ClusterAccessRequest:
+    """Ask the people who run `cluster_id`. A request still open for it is returned instead.
+
+    `asked_as` is the id the caller typed when it is not this one. important: they were not told
+    which cluster it is, so nothing refused here may name it.
+    """
     if is_admin(user):
         refuse(409, "already_has_access", "You are an Administrator, so you already reach every cluster.")
     registration = await active_registration(db, cluster_id)
     bound = await db.scalar(
         select(OrganizationCluster.id).where(OrganizationCluster.cluster_id == cluster_id).limit(1)
     )
-    if registration is None or bound is None:
+    if (registration is None or bound is None) and not asked_as:
         refuse(404, "cluster_not_registered", "No cluster is registered under this ID. You can register it yourself.")
     holders = (await holders_of(db, [cluster_id])).get(cluster_id)
-    if not holders:
+    if registration is None or not holders:
         refuse(
             409, "cluster_has_no_runner",
             "Nobody who could answer runs this cluster. Ask an Administrator for access.",
@@ -147,6 +163,10 @@ async def create(db: Any, user: AuthenticatedUser, cluster_id: str) -> ClusterAc
     if existing is not None:
         ended = existing.state == "pending" and (aware(existing.expires_at) or now()) <= now()
         if not ended and existing.registration_id == registration.registration_id:
+            if existing.asked_as != asked_as:
+                # The page offering the request goes by the id typed there.
+                existing.asked_as = asked_as
+                await db.commit()
             return existing
         existing.state, existing.next_attempt_at = "expired", None
         # Flushed, not committed: a commit here would let this person's next request past the lock.
@@ -158,6 +178,7 @@ async def create(db: Any, user: AuthenticatedUser, cluster_id: str) -> ClusterAc
         id=str(uuid.uuid4()),
         cluster_id=cluster_id,
         registration_id=registration.registration_id,
+        asked_as=asked_as,
         requester_email=user.email,
         requester_issuer=str(claims.get("iss") or "") or None,
         requester_subject=str(claims.get("sub") or user.user_id or "") or None,
@@ -179,7 +200,7 @@ async def create(db: Any, user: AuthenticatedUser, cluster_id: str) -> ClusterAc
         if existing is None:
             raise
         return existing
-    _audit("cluster.access.request", row)
+    _audit("cluster.access.request", row, **({"asked_as": asked_as} if asked_as else {}))
     return row
 
 

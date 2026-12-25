@@ -12,6 +12,8 @@ from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 MODELS = (ClusterAccessRequest, ClusterViewer)
+# Added by 055.
+LATER = {"asked_as"}
 
 
 def _migration():
@@ -37,7 +39,7 @@ def test_upgrade_creates_what_the_models_name_and_downgrade_drops_it(monkeypatch
         for model in MODELS:
             table = model.__table__
             found = {c["name"]: c["nullable"] for c in inspect(conn).get_columns(table.name)}
-            assert found == {c.name: c.nullable for c in table.columns}
+            assert found == {c.name: c.nullable for c in table.columns if c.name not in LATER}
             indexes = set(conn.execute(text(
                 f"SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{table.name}'"
             )).scalars())
