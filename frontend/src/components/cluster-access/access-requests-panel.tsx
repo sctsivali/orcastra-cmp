@@ -84,7 +84,7 @@ function rowsOf(data: ClusterAccessToAnswer | undefined): AccessRow[] {
 // An id, because the other User Groups sections render their own filtered tables under this tab.
 const ACCESS = defineTable<AccessRow>()({
   id: "cluster-access",
-  searchPlaceholder: "Search by person, cluster or organization",
+  searchPlaceholder: "Search person or cluster",
   defaultSort: { field: "status", direction: "asc" },
   searchExtra: (row) => holderNames(row.holders),
   columns: [
@@ -239,8 +239,21 @@ function AccessRequestsList() {
     );
   };
 
-  const head = (label: string, field: "person" | "cluster" | "status") => (
-    <SortableTableHead label={label} field={field} currentField={sortField} direction={sortDirection} onSort={handleSort} />
+  const head = (label: string, field: "person" | "cluster" | "status", className?: string) => (
+    <SortableTableHead
+      label={label} field={field} currentField={sortField} direction={sortDirection} onSort={handleSort}
+      className={className}
+    />
+  );
+  const actionsOf = (row: AccessRow) =>
+    row.request ? requestActions(row.request) : row.viewer ? viewerActions(row.viewer) : null;
+  // On a phone the cluster and the buttons move into the cells beside them: the reason and what to
+  // do about it would otherwise sit past the edge of a sideways scroll.
+  const clusterOf = (row: AccessRow) => (
+    <>
+      <NodeLink clusterId={row.cluster} />
+      <TableSubText wrap>{holderNames(row.holders).join(", ")}</TableSubText>
+    </>
   );
 
   return (
@@ -272,15 +285,15 @@ function AccessRequestsList() {
           />
         ) : (
           <>
-            <TableToolbar filters={filters} noun="people" pageSize={pageSize} className="mb-4" />
+            <TableToolbar filters={filters} noun="entries" pageSize={pageSize} className="mb-4" />
             <div className="rounded-md border">
               <Table>
                 <TableHeader>
                   <TableRow>
                     {head("Person", "person")}
-                    {head("Cluster", "cluster")}
+                    {head("Cluster", "cluster", "hidden sm:table-cell")}
                     {head("Status", "status")}
-                    <TableHead><span className="sr-only">Actions</span></TableHead>
+                    <TableHead className="hidden sm:table-cell"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -289,7 +302,7 @@ function AccessRequestsList() {
                       colSpan={COLUMN_COUNT}
                       icon={KeyRound}
                       illustration={NoMatchIllustration}
-                      title="Nobody matches the current filters"
+                      title="No entries match the current filters"
                       description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(rows.length, "row")}.`}
                       action={<Button variant="outline" size="sm" onClick={() => filters.clearAll()}>Clear filters</Button>}
                     />
@@ -300,22 +313,19 @@ function AccessRequestsList() {
                         {row.request && (
                           <TableSubText>Asked {formatRelativeTime(Date.parse(row.request.created_at))}</TableSubText>
                         )}
+                        <div className="mt-2 font-normal sm:hidden">{clusterOf(row)}</div>
                       </TableCell>
-                      <TableCell>
-                        <NodeLink clusterId={row.cluster} />
-                        <TableSubText wrap>{holderNames(row.holders).join(", ")}</TableSubText>
-                      </TableCell>
-                      <TableCell className="min-w-56">
+                      <TableCell className="hidden sm:table-cell">{clusterOf(row)}</TableCell>
+                      <TableCell className="min-w-44">
                         <Badge variant={row.tone}>
                           {row.viewer && <Eye className="mr-1 h-3 w-3" aria-hidden="true" />}
                           {row.status}
                         </Badge>
                         {row.note && <TableSubText wrap className="mt-1 max-w-sm">{row.note}</TableSubText>}
+                        <div className="mt-2 flex flex-wrap gap-1.5 sm:hidden">{actionsOf(row)}</div>
                       </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          {row.request ? requestActions(row.request) : row.viewer ? viewerActions(row.viewer) : null}
-                        </div>
+                      <TableCell className="hidden sm:table-cell">
+                        <div className="flex flex-wrap justify-end gap-1.5">{actionsOf(row)}</div>
                       </TableCell>
                     </TableRow>
                   ))}

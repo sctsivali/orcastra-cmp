@@ -395,6 +395,12 @@ async function installApiFixtures(page, role, options = {}) {
         tenant_access: { total_clusters: 1, total_rules: 1 },
         ...(verdict || {}),
       };
+    } else if (path === "/cluster-access/mine") {
+      // A Partner's own access requests and View Only clusters; none unless a spec says so.
+      body = { requests: [], view_only_clusters: [], ...(options.myClusterAccess || {}) };
+    } else if (path === "/cluster-access/to-answer") {
+      // Access requests for the clusters a Partner or an Administrator runs.
+      body = { requests: [], viewers: [] };
     } else if (path === "/tenant-access/orphan-rules") {
       // Tenant Access lists the rules the audit found naming nothing; none here.
       body = { rules: [], total: 0 };
