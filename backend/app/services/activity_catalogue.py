@@ -153,6 +153,13 @@ ACTION_CATEGORIES = {
     # with the grant-shaped actions beside it.
     "integration.api_key.secret.rotate": EventCategory.ADMIN,
     "integration.api_key.delete": EventCategory.ADMIN,
+    # Someone asking for a registered cluster, and the people who run it answering.
+    "cluster.access.request": EventCategory.ADMIN,
+    "cluster.access.approve": EventCategory.ADMIN,
+    "cluster.access.complete": EventCategory.ADMIN,
+    "cluster.access.decline": EventCategory.ADMIN,
+    "cluster.access.retry": EventCategory.ADMIN,
+    "cluster.access.remove": EventCategory.ADMIN,
     # An integration push moving its creator's unbound cluster into an organization.
     "integration.cluster.rebind": EventCategory.ADMIN,
     # An Administrator moving a synced organization to another owner key. The owner is the only
@@ -403,6 +410,10 @@ HIGH_SEVERITY_ACTIONS = {
     "integration.api_key.revoke",
     "integration.api_key.secret.rotate",
     "integration.api_key.delete",
+    # Each one changes who can reach a cluster.
+    "cluster.access.approve",
+    "cluster.access.complete",
+    "cluster.access.remove",
     "integration.cluster.rebind",
     "integration.organization.owner.transfer",
     "extension.install",

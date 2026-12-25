@@ -6,7 +6,7 @@ Calls go to OrcaHub's external API, authenticated with the organization's API ke
 import asyncio
 import json
 import logging
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,8 +39,17 @@ async def _get_orcahub_credentials(org: Organization, owner_keys: Sequence[str] 
     (`owner_keys`, oldest first) are tried in turn, so an organization another owner still serves
     keeps its callbacks. Nothing is written.
     """
+    async for creds in orcahub_credentials_in_turn(org, owner_keys):
+        return creds
+    return None
+
+
+async def orcahub_credentials_in_turn(
+    org: Organization, owner_keys: Sequence[str] = ()
+) -> AsyncIterator[Dict[str, Any]]:
+    """Every owner key that can call back, primary first, each read only when the caller asks for it."""
     if org.source != "orcahub" or not org.api_key_id:
-        return None
+        return
     org_id = org.id
     for key_id in [org.api_key_id, *[k for k in owner_keys if k and k != org.api_key_id]]:
         # important: the reads are blocking Vault calls; on the event loop a slow Vault would stall
@@ -53,8 +62,7 @@ async def _get_orcahub_credentials(org: Organization, owner_keys: Sequence[str] 
             logger.warning("OrcaHub credentials for org %s timed out on key %s", org_id, key_id)
             creds = None
         if creds:
-            return creds
-    return None
+            yield creds
 
 
 def _credentials_of(org_id: int, key_id: str) -> Optional[Dict[str, Any]]:

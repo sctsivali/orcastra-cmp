@@ -167,7 +167,7 @@ async def test_member_writes_judge_the_organization_as_it_stands_now(hub: Dict[s
     # Held, as the member loop holds the organization it wrote the previous member into.
     held = moved_meanwhile(db, K_ATTACKER)
     pushed = [integrations.SyncMember(email=MATE, name=None, organization_id=SELLER, role="TENANT")]
-    assert await integrations._upsert_synced_members(db, pushed, K_PARTNER) == (0, 0)
+    assert await integrations._upsert_synced_members(db, pushed, K_PARTNER) == (0, 0, 0)
     assert await members_of(db, "acme-cloud") == [F]
     assert held.api_key_id == K_ATTACKER, "the lookup read the organization again"
 

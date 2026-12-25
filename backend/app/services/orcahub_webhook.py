@@ -51,12 +51,13 @@ async def _owner_sets(db, orgs) -> dict:
     return {org_id: [row.api_key_id for row in rows] for org_id, rows in sets.items()}
 
 
-async def _post_signed(creds: dict, payload: dict) -> None:
+async def _post_signed(creds: dict, payload: dict) -> bytes:
+    """Send one signed event; the first bytes of a 2xx answer, or SafeHTTPError for anything else."""
     body = json.dumps(payload, separators=(",", ":"))
     ts = str(int(time.time()))
     sig = hmac.new(creds["api_key_secret"].encode(), f"{ts}.{body}".encode(), hashlib.sha256).hexdigest()
     url = f"{creds['app_url'].rstrip('/')}/api/webhooks/orcastra"
-    await post_to_app(
+    _status, head = await post_to_app(
         url,
         content=body.encode(),
         headers={
@@ -66,6 +67,7 @@ async def _post_signed(creds: dict, payload: dict) -> None:
             "X-Orcastra-Signature": sig,
         },
     )
+    return head
 
 
 async def emit_orcahub_event_durable(

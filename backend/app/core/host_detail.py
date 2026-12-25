@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional, TypeVar
 
 from pydantic import BaseModel
 
+from app.core.org_scope import current_view_only_clusters
 from app.core.task_scope import Tier
 from app.core.tenant_visibility import (
     filter_visible_lxd_references,
@@ -97,11 +98,22 @@ def tenant_effective(effective: Optional[Model]) -> Optional[Model]:
     })
 
 
+def _viewed(cluster_id: Optional[str]) -> bool:
+    return bool(cluster_id) and cluster_id in current_view_only_clusters()
+
+
 def vm_for_tier(vm: Model, tier: Tier) -> Model:
     """An instance row for a Tenant: no LXD endpoint, no cluster member, and config and devices
-    cut to what describes the instance rather than its host."""
+    cut to what describes the instance rather than its host.
+
+    Someone who may only look at the cluster keeps the host's side and loses the config a Tenant
+    loses: cloud-init and environment can hold a password that would let them change the guest.
+    """
     if sees_host_detail(tier):
-        return vm
+        config = getattr(vm, "config", None)
+        if config is None or not _viewed(getattr(vm, "host", None)):
+            return vm
+        return vm.model_copy(update={"config": tenant_config(config)})
     config = getattr(vm, "config", None)
     return vm.model_copy(update={
         "host_endpoint": None,
@@ -114,7 +126,7 @@ def vm_for_tier(vm: Model, tier: Tier) -> Model:
 
 
 def vm_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if sees_host_detail(tier) and not current_view_only_clusters():
         return response
     rows = [vm_for_tier(vm, tier) for vm in getattr(response, "vms")]
     return response.model_copy(update={"vms": rows})
@@ -219,9 +231,12 @@ def pool_list_for_tier(response: Model, tier: Tier) -> Model:
 
 
 def profile_for_tier(profile: Model, tier: Tier) -> Model:
-    """A profile for a Tenant: the same config and device allowlist as an instance."""
+    """A profile for a Tenant: the same config and device allowlist as an instance. On a cluster the
+    caller may only look at, the config is cut the same way."""
     if sees_host_detail(tier):
-        return profile
+        if not _viewed(getattr(profile, "node", None)):
+            return profile
+        return profile.model_copy(update={"config": tenant_config(getattr(profile, "config") or {})})
     return profile.model_copy(update={
         "config": tenant_config(getattr(profile, "config") or {}),
         "devices": tenant_devices(getattr(profile, "devices") or {}),
@@ -231,7 +246,7 @@ def profile_for_tier(profile: Model, tier: Tier) -> Model:
 
 
 def profile_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if sees_host_detail(tier) and not current_view_only_clusters():
         return response
     rows = [profile_for_tier(profile, tier) for profile in getattr(response, "profiles")]
     return response.model_copy(update={"profiles": rows})

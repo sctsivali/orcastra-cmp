@@ -696,6 +696,13 @@ class SyncDataResponse(BaseModel):
     organizations_synced: int = Field(default=0, description="Number of organizations synced")
     members_synced: int = Field(default=0, description="Number of members synced")
     members_removed: int = Field(default=0, description="Number of members removed")
+    members_remove_failed: int = Field(
+        default=0,
+        description=(
+            "Removals named in this push that were not carried out and should be sent again. A member "
+            "already gone, an organization unknown here and a member added in Orcastra do not count."
+        ),
+    )
 
 
 def _public_location_data(location_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -2103,23 +2110,29 @@ async def _upsert_synced_organizations(
     return synced
 
 
+class SyncedMembers(NamedTuple):
+    synced: int
+    removed: int
+    remove_failed: int
+
+
 async def _upsert_synced_members(
     db: AsyncSession,
     members: List["SyncMember"],
     api_key_id: str,
     key_creator: Optional[str] = None,
     pushed_organizations: Tuple[str, ...] = (),
-) -> tuple[int, int]:
+) -> SyncedMembers:
     """
     Upsert organization members pushed from external app.
     Maps external org UUID → local org id via (source=orcahub, external_id).
     Pushes role changes to Authentik.
-    Returns (synced_count, removed_count).
     """
     from app.services.authentik_sync import get_authentik_sync
 
     synced = 0
     removed = 0
+    remove_failed = 0
     sync_svc = get_authentik_sync()
     upserted_emails: set[str] = set()
 
@@ -2148,6 +2161,7 @@ async def _upsert_synced_members(
                     "Refusing member sync into organization %s: owned by api key %s, caller is %s",
                     org.slug, org.api_key_id or "<none>", api_key_id,
                 )
+                remove_failed += m.action == "remove"
                 continue
 
             if m.action == "remove":
@@ -2160,7 +2174,12 @@ async def _upsert_synced_members(
                         )
                     )
                 )).scalar_one_or_none()
-                if existing:
+                # important: only a row the sync wrote. The app names whoever left by the address it
+                # last sent, so someone there could take the address of a member who was added here
+                # and drop it again, and the removal would hit the wrong person.
+                if existing and existing.invited_by != SYNC_INVITER:
+                    logger.warning("Keeping a member of %s that was added in Orcastra, not by the sync", org.slug)
+                elif existing:
                     await db.delete(existing)
                     await db.commit()
                     removed += 1
@@ -2187,7 +2206,7 @@ async def _upsert_synced_members(
                     organization_id=org.id,
                     user_email=m.email,
                     role=orcastra_role,
-                    invited_by="orcahub-sync",
+                    invited_by=SYNC_INVITER,
                 ))
             await db.commit()
 
@@ -2204,6 +2223,7 @@ async def _upsert_synced_members(
 
         except Exception as e:
             await db.rollback()
+            remove_failed += m.action == "remove"
             logger.error(f"Failed to sync member {m.email}: {e}")
 
     if synced > 0 or removed > 0:
@@ -2225,7 +2245,7 @@ async def _upsert_synced_members(
         except Exception as e:
             logger.warning(f"reconcile_personal_clusters failed for {email}: {e}")
 
-    return synced, removed
+    return SyncedMembers(synced, removed, remove_failed)
 
 
 # Circuit breaker: no legitimate single sync removes anywhere near this many members. If a push
@@ -2503,12 +2523,16 @@ OWNER_KEYS_FEATURE = "organization_owner_keys.v1"
 # GET /integrations/clusters/failover. Advertised so a client can tell "this deployment predates
 # the read" from "this cluster did not answer" without spending a call on a 404.
 FAILOVER_CONFIG_FEATURE = "cluster_failover_config.v1"
+# A sync may name members to remove, and learns from members_remove_failed which to send again.
+MEMBER_REMOVAL_FEATURE = "member_removal.v1"
+# Who a member row the sync wrote was invited by.
+SYNC_INVITER = "orcahub-sync"
 
 
 def _integration_features() -> Optional[List[str]]:
     """The optional contracts this deployment speaks (APIKeyValidateResponse.features)."""
     features = [OWNER_KEYS_FEATURE] if multi_owner_enabled() else []
-    features.append(FAILOVER_CONFIG_FEATURE)
+    features += [FAILOVER_CONFIG_FEATURE, MEMBER_REMOVAL_FEATURE]
     return features
 
 
@@ -3860,12 +3884,13 @@ async def sync_data(
 
         # ── Sync members from external app ──
         if request.members:
-            members_synced, members_removed = await _upsert_synced_members(
+            written = await _upsert_synced_members(
                 db, request.members, api_key_id, creator_of(api_key),
                 tuple(o.id for o in request.organizations),
             )
-            result.members_synced = members_synced
-            result.members_removed = members_removed
+            result.members_synced = written.synced
+            result.members_removed = written.removed
+            result.members_remove_failed = written.remove_failed
 
         # ── Offboarding reconcile (flag-gated, default off): drop members missing from the
         #    pushed roster of each synced org. See _reconcile_synced_members for the guards. ──

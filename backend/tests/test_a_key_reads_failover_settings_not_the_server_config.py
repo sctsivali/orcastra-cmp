@@ -201,4 +201,4 @@ async def test_a_silent_cluster_is_reported_not_dropped(monkeypatch: pytest.Monk
 
 def test_the_deployment_advertises_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(integrations, "multi_owner_enabled", lambda: False)
-    assert integrations._integration_features() == ["cluster_failover_config.v1"]
+    assert integrations._integration_features() == ["cluster_failover_config.v1", "member_removal.v1"]

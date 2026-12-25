@@ -95,11 +95,11 @@ async def test_a_member_push_into_an_org_this_key_did_not_claim_writes_nothing(
     authentik: Dict[str, Any], owner: Optional[str]
 ) -> None:
     db = await _legacy_org(owner, {"victim@example.test": "partner"})
-    synced, removed = await integrations._upsert_synced_members(db, [
+    synced, removed, failed = await integrations._upsert_synced_members(db, [
         _member("attacker@example.test", "PARTNER"),
         _member("victim@example.test", "PARTNER", action="remove"),
     ], KEY)
-    assert (synced, removed) == (0, 0)
+    assert (synced, removed, failed) == (0, 0, 1), "the refused removal is to be sent again"
     assert await _members(db) == ["victim@example.test"]
     assert await _owner(db) == owner
     assert authentik["svc"].changes == []
@@ -116,7 +116,7 @@ async def test_a_members_only_sync_for_a_still_unclaimed_org_is_refused(authenti
 
 async def test_the_claiming_key_writes_its_members(authentik: Dict[str, Any]) -> None:
     db = await _legacy_org(KEY, {})
-    synced, _ = await integrations._upsert_synced_members(db, [_member("new@example.test")], KEY)
+    synced, *_rest = await integrations._upsert_synced_members(db, [_member("new@example.test")], KEY)
     assert synced == 1
     assert await _members(db) == ["new@example.test"]
 

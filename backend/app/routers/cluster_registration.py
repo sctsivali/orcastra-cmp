@@ -241,7 +241,11 @@ async def _guard_registration_binding(
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This cluster is already owned by another organization.",
+            # The code lets the page offer to ask the people who run it (routers/cluster_access.py).
+            detail={
+                "error": "cluster_owned_by_another",
+                "message": "This cluster is already owned by another organization.",
+            },
         )
     # important: a registration rewrites the cluster's endpoint and certificate for every holder, and
     # owns_existing_identity counts any membership. A tenant row never owns a cluster, so registering

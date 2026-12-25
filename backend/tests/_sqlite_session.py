@@ -31,6 +31,14 @@ _PARTIAL_INDEXES = {
             "(cluster_id, project_name) WHERE state IN ('sending', 'pending')",
         )
     ],
+    "cluster_access_requests": [
+        (
+            "uq_cluster_access_request_open",
+            "CREATE UNIQUE INDEX uq_cluster_access_request_open ON cluster_access_requests "
+            "(cluster_id, lower(requester_email)) "
+            "WHERE state IN ('pending', 'delivering', 'waiting', 'failed')",
+        )
+    ],
     "organization_clusters": [
         (
             "uq_org_cluster_null",

@@ -31,7 +31,9 @@ def _spend_locally(bucket: str) -> tuple[int, int]:
         return len(recent), max(1, int(WINDOW_SECONDS - (now - recent[0])))
 
 
-def spend_registration_budget(kind: str, user: Any) -> None:
+def spend_registration_budget(
+    kind: str, user: Any, *, what: str = "started {budget} cluster registrations or certificate renewals"
+) -> None:
     """Spend one attempt of `kind` for this account, or answer 429 once the window is spent."""
     from app.middleware.security import _shared_consume
 
@@ -46,8 +48,8 @@ def spend_registration_budget(kind: str, user: Any) -> None:
             detail={
                 "error": "registration_rate_limited",
                 "message": (
-                    f"This account has started {BUDGET} cluster registrations or certificate "
-                    f"renewals in {WINDOW_SECONDS // 60} minutes. Try again in "
+                    f"This account has {what.format(budget=BUDGET)} in "
+                    f"{WINDOW_SECONDS // 60} minutes. Try again in "
                     f"{max(1, round(reset / 60))}m."
                 ),
             },

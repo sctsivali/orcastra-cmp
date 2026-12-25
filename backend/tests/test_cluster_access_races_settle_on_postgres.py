@@ -1,0 +1,148 @@
+"""Two people answering, or one asking twice, at the same moment: one request, one answer, one member.
+
+Row locks, the partial unique index and SKIP LOCKED cannot be seen on the hermetic suite's single
+SQLite connection. Same opt-in as the journal module (`JOURNAL_TEST_DATABASE_URL`); it writes its own
+uniquely named rows and deletes them afterwards.
+"""
+
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.core import view_only
+from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
+from app.models.cluster_registration_models import ClusterRegistration
+from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
+from app.services.cluster_access import delivery, listing, requests, sweeper
+from tests._cluster_access_world import user
+
+URL = os.environ.get("JOURNAL_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="JOURNAL_TEST_DATABASE_URL is not set")
+if URL and not any(word in URL.rsplit("/", 1)[-1].lower() for word in ("scratch", "test")):
+    raise RuntimeError("JOURNAL_TEST_DATABASE_URL must name a scratch or test database")
+
+
+@asynccontextmanager
+async def cluster(*, synced: bool = False) -> AsyncIterator[Dict[str, Any]]:
+    engine = create_async_engine(URL, poolclass=NullPool)
+    maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False, class_=AsyncSession)
+    tag = uuid.uuid4().hex[:10]
+    name = f"access-{tag}"
+    people = [f"one-{tag}@example.test", f"two-{tag}@example.test"]
+    async with maker() as db:
+        org = Organization(name=name, slug=name, source="orcahub" if synced else "local", created_by="system",
+                           external_id=tag if synced else None, api_key_id=f"oak_{tag}" if synced else None)
+        db.add(org)
+        await db.flush()
+        db.add_all([OrganizationMember(organization_id=org.id, user_email=p, role="partner") for p in people])
+        db.add(OrganizationCluster(organization_id=org.id, cluster_id=name, registered_by=people[0]))
+        db.add(ClusterRegistration(cluster_id=name, registration_id=uuid.uuid4().hex))
+        await db.commit()
+    try:
+        yield {"maker": maker, "cluster": name, "org": org.id, "people": people, "asker": f"asker-{tag}@example.test"}
+    finally:
+        async with maker() as db:
+            for model in (ClusterViewer, ClusterAccessRequest, OrganizationCluster, ClusterRegistration):
+                await db.execute(delete(model).where(model.cluster_id == name))
+            await db.execute(delete(OrganizationMember).where(OrganizationMember.organization_id == org.id))
+            await db.execute(delete(Organization).where(Organization.id == org.id))
+            await db.commit()
+        await engine.dispose()
+
+
+async def _in_own_session(maker: Any, call: Any) -> str:
+    async with maker() as db:
+        try:
+            row = await call(db)
+            return row.id
+        except HTTPException as refused:
+            return refused.detail["error"]
+
+
+async def _count(maker: Any, model: Any, *where: Any) -> int:
+    async with maker() as db:
+        return await db.scalar(select(func.count()).select_from(model).where(*where))
+
+
+async def test_two_clicks_are_one_request() -> None:
+    async with cluster() as w:
+        ids = await asyncio.gather(*(
+            _in_own_session(w["maker"], lambda db: requests.create(db, user(w["asker"]), w["cluster"]))
+            for _ in range(4)
+        ))
+        assert len(set(ids)) == 1
+        assert await _count(w["maker"], ClusterAccessRequest, ClusterAccessRequest.cluster_id == w["cluster"]) == 1
+
+
+@pytest.mark.parametrize("levels", [("full", "full"), ("view", "view"), ("view", None), ("full", None)])
+async def test_two_answers_at_once_leave_one(levels) -> None:
+    async with cluster() as w:
+        request_id = await _in_own_session(
+            w["maker"], lambda db: requests.create(db, user(w["asker"]), w["cluster"])
+        )
+
+        def answer(person: str, level: Any) -> Any:
+            if level is None:
+                return lambda db: requests.decline(db, user(person), request_id)
+            return lambda db: requests.approve(db, user(person), request_id, level)
+
+        results = await asyncio.gather(*(
+            _in_own_session(w["maker"], answer(person, level)) for person, level in zip(w["people"], levels)
+        ))
+        assert sorted(results) == sorted([request_id, "already_answered"])
+        members = await _count(w["maker"], OrganizationMember, OrganizationMember.user_email == w["asker"])
+        viewers = await _count(w["maker"], ClusterViewer, ClusterViewer.user_email == w["asker"])
+        won = levels[results.index(request_id)]
+        assert (members, viewers) == (int(won == "full"), int(won == "view"))
+
+
+async def test_a_view_only_grant_is_read_raised_and_removed() -> None:
+    async with cluster() as w:
+        asker, runner = user(w["asker"].upper()), user(w["people"][0])
+        async with w["maker"]() as db:
+            row = await requests.create(db, asker, w["cluster"])
+            await requests.approve(db, runner, row.id, "view")
+        async with w["maker"]() as db:
+            assert await view_only.viewer_projects(db, w["asker"]) == {w["cluster"]: None}
+            assert (await listing.mine(db, asker)).view_only_clusters == [w["cluster"]]
+            (viewer,) = (await listing.to_answer(db, runner)).viewers
+            assert viewer.request_id == row.id
+            await requests.remove_viewer(db, runner, viewer.id)
+        async with w["maker"]() as db:
+            assert await view_only.viewer_projects(db, w["asker"]) == {}
+            assert (await listing.mine(db, asker)).requests[0].state == "expired"
+
+
+async def test_two_workers_send_an_approval_once(monkeypatch) -> None:
+    sent = []
+
+    async def send(event: delivery.Event) -> delivery.Answer:
+        sent.append(event.payload()["eventId"])
+        await asyncio.sleep(0.2)
+        return delivery.Answer("waiting", "added", roster_push="scheduled")
+
+    monkeypatch.setattr(delivery, "send", send)
+    async with cluster(synced=True) as w:
+        async with w["maker"]() as db:
+            row = await requests.create(db, user(w["asker"]), w["cluster"])
+            await requests.approve(db, user(w["people"][0]), row.id, "full")
+        await asyncio.gather(*(sweeper.sweep_once(w["maker"]) for _ in range(3)))
+        assert len(sent) == 1
+        async with w["maker"]() as db:
+            settled = await db.get(ClusterAccessRequest, row.id)
+            assert (settled.state, settled.outcome, settled.locked_by) == ("waiting", "added", None)
+            db.add(OrganizationMember(organization_id=w["org"], user_email=w["asker"], role="partner"))
+            settled.next_attempt_at = settled.created_at
+            await db.commit()
+        await sweeper.sweep_once(w["maker"])
+        await sweeper.expire_and_prune(w["maker"])
+        async with w["maker"]() as db:
+            assert (await db.get(ClusterAccessRequest, row.id)).state == "approved"
