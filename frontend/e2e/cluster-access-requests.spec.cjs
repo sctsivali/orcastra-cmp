@@ -10,7 +10,7 @@ const at = (offset) => new Date(Date.now() + offset).toISOString();
 const CLUSTER = "jkt-edge-01";
 
 const mine = (overrides = {}) => ({
-  id: "11111111-1111-4111-8111-111111111111", cluster_id: CLUSTER, state: "pending", level: null,
+  id: "11111111-1111-4111-8111-111111111111", cluster_id: CLUSTER, asked_as: null, state: "pending", level: null,
   match_code: "K7 42", organization_name: null, next_step: null,
   created_at: at(-60e3), expires_at: at(14 * 24 * HOUR), can_ask_again_at: null, ...overrides,
 });
@@ -33,21 +33,24 @@ const OWNED = {
   message: "This cluster is already owned by another organization.",
 };
 
-/** The register page as a Partner, with a server that refuses the cluster and keeps the request. */
-async function openRegister(page, { refusal = OWNED, access = { requests: [], view_only_clusters: [] }, answer } = {}) {
-  await authenticate(page.context(), "partner");
-  await installApiFixtures(page, "partner");
-  const state = { access, asks: [], registrations: 0 };
+/** The register page, with a server that refuses the cluster and keeps the request. */
+async function openRegister(page, {
+  refusal = OWNED, status = 403, access = { requests: [], view_only_clusters: [] }, answer, request = mine(), role = "partner",
+} = {}) {
+  await authenticate(page.context(), role);
+  await installApiFixtures(page, role);
+  const state = { access, asks: [], registrations: 0, sent: [] };
   await page.route(/\/api\/v1\/clusters\/certificate-lifetimes$/, (route) => route.fulfill({ status: 503, json: { detail: "down" } }));
   await page.route(/\/api\/v1\/clusters\/register$/, (route) => {
     state.registrations += 1;
-    return route.fulfill({ status: 403, json: { detail: refusal } });
+    state.sent.push(route.request().postDataJSON());
+    if (state.accepts) return route.fulfill({ status: 201, json: state.accepts });
+    return route.fulfill({ status, json: { detail: refusal } });
   });
   await page.route(/\/api\/v1\/cluster-access\/mine$/, (route) => route.fulfill({ json: state.access }));
   await page.route(/\/api\/v1\/cluster-access\/requests$/, async (route) => {
     state.asks.push(route.request().postDataJSON());
     if (answer) return route.fulfill(answer);
-    const request = mine();
     state.access = { ...state.access, requests: [request] };
     return route.fulfill({ status: 201, json: request });
   });
@@ -187,6 +190,125 @@ for (const [level, extra, title] of [
     }
   });
 }
+
+// The server itself is registered, under an id the person who typed another one is not told.
+
+const ENDPOINT = "https://203.0.113.40:8443";
+const HIDDEN_NAME = "prod-main";
+const sameServer = (extra = {}) => ({
+  error: "server_already_registered",
+  message: "This server is already registered under another Cluster ID. Ask the people who run it for access.",
+  ...extra,
+});
+
+test("a registered server under another id is asked for by the id typed here", async ({ page }, testInfo) => {
+  await page.clock.install();
+  const state = await openRegister(page, {
+    refusal: sameServer(), status: 409, request: mine({ asked_as: CLUSTER }),
+  });
+  await register(page);
+  const offer = page.getByTestId("cluster-access-already-registered");
+  await expect(offer.getByRole("heading", { name: "This Server Is Already Registered" })).toBeFocused();
+  await expect(offer).toContainText("under a different Cluster ID");
+  await expectNoHorizontalOverflow(page);
+  await capture(page, testInfo, "same-server");
+
+  await offer.getByRole("button", { name: "Request Access" }).dblclick();
+  const sent = page.getByTestId("cluster-access-pending");
+  await expect(sent.getByRole("heading", { name: "Request Sent" })).toBeFocused();
+  await expect(sent).toContainText(`the server you tried to register as ${CLUSTER}`);
+  await expect(offer).toHaveCount(0);
+  expect(state.asks).toEqual([{ cluster_id: CLUSTER, endpoint: ENDPOINT }]);
+  await capture(page, testInfo, "same-server-pending");
+
+  // Approved: the cluster's own name appears, tied to the one they typed.
+  state.access = {
+    requests: [mine({ cluster_id: HIDDEN_NAME, asked_as: CLUSTER, state: "approved", level: "view", match_code: null })],
+    view_only_clusters: [HIDDEN_NAME],
+  };
+  await page.clock.fastForward(20_000);
+  const answer = page.getByTestId("cluster-access-approved");
+  await expect(answer.getByRole("heading", { name: "You Can View This Cluster" })).toBeFocused();
+  await expect(answer).toContainText(`This is the server you tried to register as ${CLUSTER}.`);
+  await expect(answer.getByRole("link", { name: `Open Cluster ${HIDDEN_NAME}` })).toHaveAttribute("href", new RegExp(HIDDEN_NAME));
+  await expect(offer).toHaveCount(0);
+  await capture(page, testInfo, "same-server-approved");
+});
+
+test("a request for another cluster is not taken for this server's", async ({ page }) => {
+  await openRegister(page, {
+    refusal: sameServer(), status: 409, access: { requests: [mine()], view_only_clusters: [] },
+  });
+  await register(page);
+  await expect(page.getByTestId("cluster-access-already-registered").getByRole("button", { name: "Request Access" })).toBeVisible();
+  await expect(page.getByTestId("cluster-access-pending")).toHaveCount(1);
+});
+
+test("a server the person already has opens instead of asking", async ({ page }, testInfo) => {
+  await openRegister(page, { refusal: sameServer({ cluster_id: HIDDEN_NAME, view_only: false }), status: 409 });
+  await register(page);
+  const held = page.getByTestId("cluster-access-held");
+  await expect(held.getByRole("heading", { name: "You Already Have This Server" })).toBeFocused();
+  await expect(held.getByRole("link", { name: `Open Cluster ${HIDDEN_NAME}` })).toHaveAttribute("href", new RegExp(HIDDEN_NAME));
+  await expect(held.getByRole("button")).toHaveCount(0);
+  await capture(page, testInfo, "same-server-held");
+});
+
+test("a server someone only claimed offers no way to them", async ({ page }, testInfo) => {
+  const state = await openRegister(page, { refusal: sameServer({ unconfirmed: true }), status: 409 });
+  await register(page);
+  const claimed = page.getByTestId("cluster-access-unconfirmed");
+  await expect(claimed.getByRole("heading", { name: "This Server Is Already Registered" })).toBeFocused();
+  await expect(claimed).toContainText("ask an Administrator to remove it");
+  await expect(page.getByRole("button", { name: /Request/ })).toHaveCount(0);
+  expect(state.asks).toEqual([]);
+  await expectNoHorizontalOverflow(page);
+  await capture(page, testInfo, "same-server-unconfirmed");
+});
+
+test("a server the person may only view offers more access to that cluster", async ({ page }) => {
+  const state = await openRegister(page, {
+    refusal: sameServer({ cluster_id: HIDDEN_NAME, view_only: true }), status: 409,
+    access: { requests: [], view_only_clusters: [HIDDEN_NAME] },
+  });
+  await register(page);
+  const offer = page.getByTestId("cluster-access-already-registered");
+  await expect(offer.getByRole("heading", { name: "You Can Already View This Cluster" })).toBeFocused();
+  await offer.getByRole("button", { name: "Request More Access" }).click();
+  await expect.poll(() => state.asks).toEqual([{ cluster_id: HIDDEN_NAME }]);
+});
+
+test("an Administrator reads why, and registers a different server anyway", async ({ page }, testInfo) => {
+  const state = await openRegister(page, {
+    role: "admin", status: 409,
+    refusal: sameServer({ same_as: [
+      { cluster_id: HIDDEN_NAME, by: "certificate", trusted: true },
+      { cluster_id: "claimed-only", by: "address", trusted: false },
+    ] }),
+  });
+  await register(page);
+  const warning = page.getByTestId("cluster-access-same-server");
+  await expect(warning.getByRole("heading", { name: "This Server Looks Already Registered" })).toBeFocused();
+  await expect(warning.getByText(`It presents the same certificate as ${HIDDEN_NAME}.`)).not.toContainText("never trusted");
+  await expect(warning).toContainText("It has the same address as claimed-only. The server never trusted that registration");
+  await expect(warning.getByRole("link", { name: `Open Cluster ${HIDDEN_NAME}` })).toBeVisible();
+  await expect(warning.getByRole("button", { name: "Request Access" })).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  await capture(page, testInfo, "same-server-admin");
+
+  // What was refused is what gets confirmed, whatever the form says by now.
+  await page.getByLabel("Endpoint").fill("https://203.0.113.41:8443");
+  state.accepts = {
+    success: true, message: "ok", cluster_id: CLUSTER, status: "not_authorized", certificate_generated: true,
+    trust_added: false, certificate: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", cluster_type: null,
+  };
+  await warning.getByRole("button", { name: "Register Anyway" }).dblclick();
+  await expect(page.getByText("Certificate Generated Successfully", { exact: true })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  expect(state.sent).toHaveLength(2);
+  expect(state.sent[0].same_server_confirmed).toBeUndefined();
+  expect(state.sent[1]).toMatchObject({ cluster_id: CLUSTER, endpoint: ENDPOINT, same_server_confirmed: true });
+});
 
 /** User Groups, Access Requests, with a server that keeps the list and answers from it. */
 async function openAnswers(page, { role = "partner", requests = [], viewers = [], onAnswer } = {}) {

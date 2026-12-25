@@ -1319,6 +1319,8 @@ export interface ClusterRegisterRequest {
   endpoint: string;
   /** How long the client certificate lasts; absent is the deployment default. */
   certificate_lifetime?: CertificateLifetime;
+  /** Register a server that looks like one already registered. Only an Administrator may. */
+  same_server_confirmed?: boolean;
   zone?: string;
   merchant_id?: string;
   location?: {

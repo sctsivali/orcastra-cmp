@@ -2,8 +2,10 @@
 
 import * as React from "react";
 import { X, type LucideIcon } from "lucide-react";
+import { IntentLink } from "@/components/navigation/route-intent";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { inventoryLinks } from "@/lib/inventory-links";
 import { cn } from "@/lib/utils";
 
 const TONES = {
@@ -82,4 +84,14 @@ export function Aside({ children }: { children: React.ReactNode }) {
 /** The code both people compare. Spaced for reading aloud, and never broken over two lines. */
 export function MatchCode({ children }: { children: string }) {
   return <strong className="whitespace-nowrap font-mono font-semibold">{children}</strong>;
+}
+
+export function OpenCluster({ clusterId }: { clusterId: string }) {
+  return (
+    <Button asChild size="sm">
+      <IntentLink href={inventoryLinks.instances({ host: clusterId })}>
+        Open Cluster<span className="sr-only"> {clusterId}</span>
+      </IntentLink>
+    </Button>
+  );
 }

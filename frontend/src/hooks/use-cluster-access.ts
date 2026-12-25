@@ -99,7 +99,7 @@ export function useClusterArrival(data: MyClusterAccess | undefined): void {
 export function useAskForAccess() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (clusterId: string) => clusterAccessAPI.ask(clusterId),
+    mutationFn: clusterAccessAPI.ask,
     onSettled: () => reconcileMutationImpact(queryClient, "cluster-access.ask").catch(() => undefined),
   });
 }

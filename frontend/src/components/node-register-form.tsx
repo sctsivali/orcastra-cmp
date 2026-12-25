@@ -26,7 +26,7 @@ import { useRegisterCluster, useCheckClusterAuth, useFacilitySuggestions } from 
 import { loadRegionCatalog, resolveRegion, toGeoLocation } from "@/lib/regions/catalog";
 import { RegionPicker } from "@/components/regions/region-picker";
 import { MyAccessRequests } from "@/components/cluster-access/my-access-requests";
-import { isAlreadyRegistered } from "@/lib/cluster-access";
+import { refusedRegistration, type RefusedRegistration } from "@/lib/cluster-access";
 
 const nodeRegisterSchema = z.object({
   cluster_id: z
@@ -90,7 +90,9 @@ export function NodeRegisterForm() {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = React.useState(false);
   const [identityName, setIdentityName] = React.useState<string>("");
-  const [refusedCluster, setRefusedCluster] = React.useState<string | null>(null);
+  const [refused, setRefused] = React.useState<RefusedRegistration | null>(null);
+  // The values that were refused: "Register Anyway" confirms those, not what the form says since.
+  const refusedDataRef = React.useRef<NodeRegisterFormData | null>(null);
   const [lifetime, setLifetime] = React.useState<CertificateLifetime | undefined>(undefined);
   
   const registerCluster = useRegisterCluster();
@@ -176,12 +178,13 @@ export function NodeRegisterForm() {
   // no re-entry guard and awaits the resolver first. The ref is claimed synchronously.
   const submitInFlightRef = React.useRef(false);
 
-  const onSubmit = async (data: NodeRegisterFormData) => {
+  const submit = async (data: NodeRegisterFormData, sameServerConfirmed = false) => {
     if (submitInFlightRef.current) return;
     submitInFlightRef.current = true;
     setIsSubmitting(true);
     setRegistrationResult(null);
-    setRefusedCluster(null);
+    // The card stays while its own button works, or the button would vanish under the pointer.
+    if (!sameServerConfirmed) setRefused(null);
 
     const uniqueIdentityName = generateIdentityName(data.cluster_id);
     setIdentityName(uniqueIdentityName);
@@ -200,7 +203,9 @@ export function NodeRegisterForm() {
         location: locationData,
         // Nothing picked sends nothing, so the deployment's default applies exactly as before.
         ...(lifetime ? { certificate_lifetime: lifetime } : {}),
+        ...(sameServerConfirmed ? { same_server_confirmed: true } : {}),
       });
+      setRefused(null);
 
       setRegistrationResult({
         success: response.success,
@@ -234,9 +239,11 @@ export function NodeRegisterForm() {
         });
       }
     } catch (error: any) {
-      if (isAlreadyRegistered(error)) {
+      const inTheWay = refusedRegistration(error, data);
+      if (inTheWay) {
         // Not a failure to report but a next step to offer, above the form.
-        setRefusedCluster(data.cluster_id);
+        refusedDataRef.current = data;
+        setRefused(inTheWay);
         return;
       }
       console.error("Registration error:", error);
@@ -284,7 +291,12 @@ export function NodeRegisterForm() {
         </p>
       </div>
 
-      <MyAccessRequests refusedCluster={refusedCluster} className="mb-6" />
+      <MyAccessRequests
+        refused={refused}
+        onRegisterAnyway={() => refusedDataRef.current && void submit(refusedDataRef.current, true)}
+        registering={isSubmitting}
+        className="mb-6"
+      />
 
       {registrationResult?.success && registrationResult.certificate && (
         <Card className="mb-6">
@@ -403,7 +415,7 @@ export function NodeRegisterForm() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={handleSubmit((data) => submit(data))} className="space-y-6">
             <div className="space-y-2">
               <Label htmlFor="cluster_id">
                 Cluster ID <span className="text-destructive">*</span>

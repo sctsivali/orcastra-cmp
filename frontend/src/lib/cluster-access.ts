@@ -10,7 +10,10 @@ export type AccessRequestState =
 /** The caller's own request, as far as it is theirs to know: never who answered, or why. */
 export interface MyAccessRequest {
   id: string;
+  /** The id they typed, until they reach the cluster. */
   cluster_id: string;
+  /** The id they typed for a server that is registered under another one. */
+  asked_as: string | null;
   state: AccessRequestState;
   level: AccessLevel | null;
   match_code: string | null;
@@ -75,10 +78,11 @@ export const clusterAccessAPI = {
   mine: (signal?: AbortSignal) => fetchAPI<MyClusterAccess>("/cluster-access/mine", { signal }),
   toAnswer: (signal?: AbortSignal) =>
     fetchAPI<ClusterAccessToAnswer>("/cluster-access/to-answer", { signal }),
-  ask: (clusterId: string) =>
+  /** `endpoint` asks for the server behind it, which is registered under an id the caller was not told. */
+  ask: ({ clusterId, endpoint }: { clusterId: string; endpoint?: string }) =>
     fetchAPI<MyAccessRequest>("/cluster-access/requests", {
       method: "POST",
-      body: JSON.stringify({ cluster_id: clusterId }),
+      body: JSON.stringify({ cluster_id: clusterId, ...(endpoint ? { endpoint } : {}) }),
     }),
   approve: (id: string, data: { level: AccessLevel; organization_id?: number }) =>
     fetchAPI<ClusterAccessToAnswer>(requestPath(id, "approve"), {
@@ -108,10 +112,44 @@ export function refusalOf(error: unknown): { code?: string; retryAt?: string } {
 // answers with whom to ask, so both refusals lead to the same card.
 const SHARED_CLUSTER = "Not permitted on a cluster shared with another organization";
 
-/** Whether registering was refused because the cluster is already registered by someone else. */
-export function isAlreadyRegistered(error: unknown): boolean {
-  if (!(error instanceof APIError) || error.status !== 403) return false;
-  return refusalOf(error).code === "cluster_owned_by_another" || error.detail === SHARED_CLUSTER;
+/** How a registered server and the one just typed were found to be the same. */
+export interface SameServer {
+  cluster_id: string;
+  by: "address" | "certificate";
+  /** False when the server never trusted that registration, so nobody has shown it is theirs. */
+  trusted: boolean;
+}
+
+/** A registration refused because the cluster, or its server, is already registered. */
+export type RefusedRegistration =
+  /** Someone else registered this id. */
+  | { kind: "cluster"; clusterId: string }
+  /** The server is registered under an id the caller is not told. `clusterId` is the one they typed. */
+  | { kind: "server"; clusterId: string; endpoint: string }
+  /** Someone registered the server, but it never trusted them, so nobody is sent to ask them. */
+  | { kind: "unconfirmed" }
+  /** The server is a cluster the caller already has. */
+  | { kind: "held"; clusterId: string }
+  /** An Administrator decides whether it is really another server. */
+  | { kind: "confirm"; sameAs: SameServer[] };
+
+/** What stood in the way of a registration, or null when it failed for any other reason. */
+export function refusedRegistration(
+  error: unknown, typed: { cluster_id: string; endpoint: string },
+): RefusedRegistration | null {
+  if (!(error instanceof APIError)) return null;
+  const { code } = refusalOf(error);
+  if (error.status === 403 && (code === "cluster_owned_by_another" || error.detail === SHARED_CLUSTER)) {
+    return { kind: "cluster", clusterId: typed.cluster_id };
+  }
+  if (code !== "server_already_registered") return null;
+  const { cluster_id: known, view_only: viewOnly, same_as: sameAs, unconfirmed } = error.detail as {
+    cluster_id?: string; view_only?: boolean; same_as?: SameServer[]; unconfirmed?: boolean;
+  };
+  if (sameAs?.length) return { kind: "confirm", sameAs };
+  if (known) return { kind: viewOnly ? "cluster" : "held", clusterId: known };
+  if (unconfirmed) return { kind: "unconfirmed" };
+  return { kind: "server", clusterId: typed.cluster_id, endpoint: typed.endpoint };
 }
 
 export const VIEW_ONLY_REASON = "You have View Only access to this cluster";
