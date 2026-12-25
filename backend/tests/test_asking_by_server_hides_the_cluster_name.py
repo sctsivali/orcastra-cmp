@@ -165,7 +165,7 @@ async def test_an_administrator_has_nothing_to_ask_for(vault) -> None:
 
 
 @pytest.mark.parametrize("endpoint", [
-    "https://169.254.169.254:80", "ftp://203.0.113.10", "https://203.0.113.10", "https://lab.example.test:99999",
+    "https://metadata.google.internal:80", "ftp://203.0.113.10", "https://203.0.113.10", "https://lab.example.test:99999",
 ])
 def test_the_address_is_checked_like_a_registration(endpoint) -> None:
     with pytest.raises(ValidationError):
