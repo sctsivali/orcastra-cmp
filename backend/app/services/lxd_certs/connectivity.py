@@ -11,7 +11,7 @@ from app.services.lxd import cert_files, health
 from app.services.lxd.connection import DEFAULT_LXD_TIMEOUT, FingerprintHTTPAdapter
 from app.services.lxd.exceptions import LXDLocalStorageError
 
-from .pinning import PinState
+from .pinning import PinState, fetch_server_fingerprint
 from .types import ConnectionProbe, LXDCertManagerError
 
 logger = logging.getLogger(__name__)
@@ -112,12 +112,16 @@ class ConnectivityMixin:
             return False, "Could not verify the connection to this cluster."
         return probe.trusted, probe.message
 
-    def probe_connection(self, cluster_id: str, use_breaker: bool = True) -> ConnectionProbe:
+    def probe_connection(
+        self, cluster_id: str, use_breaker: bool = True, *, identify: bool = False
+    ) -> ConnectionProbe:
         """Probe an LXD cluster: did it answer, and does it trust the dashboard's certificate.
 
         Trust is tested against a resource that requires authentication. Metadata and
         certificate are read from Vault on every call, and the TLS files go through the shared
         per-cluster materializer. Raises LXDLocalStorageError when the backend cannot write them.
+        ``identify`` reads the certificate of a cluster without a pin first, so a trusted answer
+        names the server that gave it.
         """
         # important: shared circuit breaker. A cluster that failed to connect within the TTL
         # window is skipped, so a dead cluster does not cost the full connect timeout on every
@@ -172,9 +176,12 @@ class ConnectivityMixin:
             get = requests.get
             session = None
             pin = PinState.from_metadata(metadata)
-            if pin is not None and pin.fingerprint:
+            held_to = pin.fingerprint if pin is not None else None
+            if not held_to and identify:
+                held_to = fetch_server_fingerprint(endpoint)
+            if held_to:
                 session = requests.Session()
-                session.mount("https://", FingerprintHTTPAdapter(server_fingerprint=pin.fingerprint))
+                session.mount("https://", FingerprintHTTPAdapter(server_fingerprint=held_to))
                 get = session.get
             try:
                 for attempt in range(2):
@@ -215,7 +222,7 @@ class ConnectivityMixin:
 
             if response.status_code == 200:
                 logger.info(f"Certificate trusted and authenticated for {cluster_id}")
-                return ConnectionProbe(True, True, "Certificate trusted and authenticated")
+                return ConnectionProbe(True, True, "Certificate trusted and authenticated", held_to)
             elif response.status_code == 403:
                 logger.warning(f"Certificate not trusted for {cluster_id}")
                 return ConnectionProbe(

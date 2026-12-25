@@ -27,6 +27,7 @@ AUDIT_ACTION_WORDING: Dict[str, str] = {
     "cluster.delete": "Removing cluster",
     "cluster.location.update": "Updating the location of cluster",
     "cluster.register": "Registering cluster",
+    "cluster.register.same_server": "Allowing a server that looks already registered, as cluster",
     "cluster.server_certificate.pin": "Pinning the server certificate of cluster",
     "cluster.server_certificate.renew": "Renewing the server certificate of cluster",
     "cluster.server_certificate.repin": "Pinning the new server certificate of cluster",

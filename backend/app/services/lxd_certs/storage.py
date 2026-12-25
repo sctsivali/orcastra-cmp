@@ -110,13 +110,15 @@ class VaultStorageMixin:
         cluster_type: Optional[str] = None,
         merchant_id: str = "",
         location: Optional[Dict[str, Any]] = None,
-        clustered: Optional[bool] = None
+        clustered: Optional[bool] = None,
+        server: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         """Save cluster metadata to Vault, merged over the stored record.
 
         ``endpoint`` is the LXD API endpoint (ex; https://host:8443), ``cluster_type`` is detected
         from the hypervisor, ``merchant_id`` identifies the owning organization, and ``clustered``
         says whether the host proved itself clustered on its last trusted answer.
+        ``server`` is what registration learned about the server (services/same_server.py).
 
         important: the write is a whole-record `vault_kv_put`. Replacing the record would delete
         every stored key that is not a parameter here (ex; `server_type`) on any unrelated save,
@@ -146,6 +148,7 @@ class VaultStorageMixin:
         }
         if clustered is not None:
             metadata["clustered"] = clustered
+        metadata.update(server or {})
 
         try:
             self.vault.vault_kv_put(path, metadata)
@@ -237,6 +240,15 @@ class VaultStorageMixin:
             logger.warning(f"Failed to remove trust password for {cluster_id}: {e}")
             return False
     
+    def stored_metadata(self, cluster_id: str) -> Dict[str, Any]:
+        """The cluster's record from Vault itself, empty when it has none. Raises when unreadable."""
+        try:
+            return self.vault.vault_read(f"{self.clusters_path}/{cluster_id}/metadata", use_cache=False) or {}
+        except VaultClientError as exc:
+            if exc.status_code == 404:
+                return {}
+            raise
+
     def get_cluster_info(self, cluster_id: str, include_cert_content: bool = False) -> Dict[str, Any]:
         """Cluster metadata from Vault, whether a trust password exists, and the certificate's name.
 

@@ -14,11 +14,13 @@ class ConnectionProbe(NamedTuple):
     `reachable` and `trusted` are independent: a host can answer and still refuse the client,
     and a dead cluster must stay distinguishable from an untrusted one. verify_connection
     returns a bool; callers that need the distinction read this. `reachable` is None only when
-    the probe never ran.
+    the probe never ran. `certificate` is the server certificate the probe was held to, when it
+    was held to one.
     """
     reachable: Optional[bool]
     trusted: bool
     message: str
+    certificate: Optional[str] = None
 
 
 def extract_cert_base64(pem_cert: str) -> str:

@@ -173,7 +173,7 @@ def test_a_renewal_presented_by_a_different_socket_is_refused(monkeypatch) -> No
 
 def test_an_ip_endpoint_is_never_classified_public_ca(monkeypatch) -> None:
     """A public CA does not vouch for an address on a private network, so TOFU is the only rule."""
-    monkeypatch.setattr(pinning, "_verified_leaf_fingerprint", lambda host, port, timeout: OLD)
+    monkeypatch.setattr(pinning, "_verified_leaf_fingerprint", lambda host, port, timeout, **_limits: OLD)
     assert pinning.fetch_public_ca_fingerprint("https://10.0.0.5:8443") is None
     assert pinning.fetch_public_ca_fingerprint("https://[2001:db8::1]:8443") is None
     assert pinning.fetch_public_ca_fingerprint("http://vdc.example.org") is None

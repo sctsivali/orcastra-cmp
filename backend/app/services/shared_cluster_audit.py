@@ -183,6 +183,28 @@ def _lock_wait_ran_out(exc: DBAPIError) -> bool:
     )
 
 
+async def take_advisory_lock(db: AsyncSession, name: str, wait_seconds: float) -> bool:
+    """Hold `name` until this PostgreSQL transaction ends. False, rolled back, when the wait ran out.
+
+    lock_timeout bounds this one wait and is put back at once, so the writes the caller makes under
+    the lock keep the session's own setting.
+    """
+    previous = (await db.execute(text("SELECT current_setting('lock_timeout')"))).scalar()
+    await db.execute(
+        text("SELECT set_config('lock_timeout', :value, true)"),
+        {"value": f"{int(wait_seconds * 1000)}ms"},
+    )
+    try:
+        await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": _advisory_key(name)})
+    except DBAPIError as exc:
+        if not _lock_wait_ran_out(exc):
+            raise
+        await db.rollback()
+        return False
+    await db.execute(text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous or "0"})
+    return True
+
+
 @asynccontextmanager
 async def serialize_cluster_configuration(
     db: AsyncSession,
@@ -207,27 +229,8 @@ async def serialize_cluster_configuration(
                 text("SELECT pg_advisory_xact_lock(:lock_key)"),
                 {"lock_key": _advisory_key(cluster_id)},
             )
-        else:
-            # lock_timeout bounds this one wait and is put back at once, so the writes the
-            # caller makes under the lock keep the session's own setting.
-            previous = (await db.execute(text("SELECT current_setting('lock_timeout')"))).scalar()
-            await db.execute(
-                text("SELECT set_config('lock_timeout', :value, true)"),
-                {"value": f"{int(wait_seconds * 1000)}ms"},
-            )
-            try:
-                await db.execute(
-                    text("SELECT pg_advisory_xact_lock(:lock_key)"),
-                    {"lock_key": _advisory_key(cluster_id)},
-                )
-            except DBAPIError as exc:
-                if not _lock_wait_ran_out(exc):
-                    raise
-                await db.rollback()
-                raise ClusterConfigurationBusy(cluster_id) from exc
-            await db.execute(
-                text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous or "0"}
-            )
+        elif not await take_advisory_lock(db, cluster_id, wait_seconds):
+            raise ClusterConfigurationBusy(cluster_id)
         yield
         return
 

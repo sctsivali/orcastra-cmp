@@ -1314,6 +1314,38 @@ class CertificateLifetime(str, Enum):
     LONGEST = "longest"
 
 
+def cluster_endpoint(v: str) -> str:
+    """A cluster endpoint someone typed: checked as a URL, and normalized."""
+    v = v.strip()
+    if re.search(r'[,\s<>{}|\\^`]', v):
+        raise ValueError("Endpoint contains invalid characters (commas, spaces, etc.)")
+    parsed = urlparse(v)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Endpoint must use http:// or https:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Endpoint must include a valid hostname or IP address")
+    if not re.match(r'^[a-zA-Z0-9.\-]+$', parsed.hostname):
+        raise ValueError("Endpoint hostname contains invalid characters")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Port must be between 1 and 65535") from None
+    ip_match = re.match(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$', parsed.hostname)
+    if ip_match:
+        octets = [int(ip_match.group(i)) for i in range(1, 5)]
+        if any(o > 255 for o in octets):
+            raise ValueError("IP address octets must be between 0 and 255")
+        if not port:
+            raise ValueError("Port is required when using an IP address")
+    risk = cluster_endpoint_risk(parsed.hostname)
+    if risk:
+        raise ValueError(risk)
+    # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
+    # answers 404 instead of the 403 that means "not trusted yet". Normalize at the
+    # boundary so nothing stored can carry the fault.
+    return normalize_endpoint(v)
+
+
 class ClusterRegisterRequest(BaseModel):
     """Request to register a new LXD cluster."""
     cluster_id: str = Field(..., min_length=1, max_length=63,
@@ -1329,35 +1361,15 @@ class ClusterRegisterRequest(BaseModel):
         CertificateLifetime.DEFAULT,
         description="How long the client certificate lasts; default is the deployment's VAULT_CERT_TTL",
     )
+    same_server_confirmed: bool = Field(
+        False,
+        description="Register a server that looks like one already registered. Only an Administrator may",
+    )
 
     @field_validator("endpoint")
     @classmethod
     def validate_endpoint(cls, v: str) -> str:
-        """Validate endpoint is a proper URL with valid scheme, host, and format."""
-        v = v.strip()
-        if re.search(r'[,\s<>{}|\\^`]', v):
-            raise ValueError("Endpoint contains invalid characters (commas, spaces, etc.)")
-        parsed = urlparse(v)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("Endpoint must use http:// or https:// scheme")
-        if not parsed.hostname:
-            raise ValueError("Endpoint must include a valid hostname or IP address")
-        if not re.match(r'^[a-zA-Z0-9.\-]+$', parsed.hostname):
-            raise ValueError("Endpoint hostname contains invalid characters")
-        ip_match = re.match(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$', parsed.hostname)
-        if ip_match:
-            octets = [int(ip_match.group(i)) for i in range(1, 5)]
-            if any(o > 255 for o in octets):
-                raise ValueError("IP address octets must be between 0 and 255")
-            if not parsed.port:
-                raise ValueError("Port is required when using an IP address")
-        risk = cluster_endpoint_risk(parsed.hostname)
-        if risk:
-            raise ValueError(risk)
-        # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
-        # answers 404 instead of the 403 that means "not trusted yet". Normalize at the
-        # boundary so nothing stored can carry the fault.
-        return normalize_endpoint(v)
+        return cluster_endpoint(v)
     
     class Config:
         json_schema_extra = {

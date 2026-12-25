@@ -55,7 +55,7 @@ from app.core.type_utils import (
     resolve_cluster_type,
     resolve_clustered,
 )
-from app.services import cluster_generations
+from app.services import cluster_generations, same_server
 from app.services.cluster_records import forget_cluster_records
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.activity_logger import get_activity_logger
@@ -63,6 +63,7 @@ from app.services.registration_budget import spend_registration_budget
 from app.services.lxd_certs import lifetime as cert_lifetime
 from app.services.lxd_certs import pending as pending_certs
 from app.services.lxd_certs import trust_cleanup
+from app.services.lxd_certs.pinning import CONFIRMED_FIELD
 from app.services.lxd_certs.storage import stored_location, stored_location_fields
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR
 from app.services.lxd_certs import trust_cleanup_store as trust_store
@@ -331,6 +332,9 @@ async def register_cluster(
         cluster_id = request.cluster_id
         # The lifetime is checked before anything is written, so a refused one registers nothing.
         lifetime_plan = await _lifetime_plan(request.certificate_lifetime, cert_manager)
+        # Before the lock below, which would otherwise keep a database connection while a server
+        # somebody typed takes its time.
+        server = await same_server.look(request.endpoint, _rbac)
 
         try:
             pending_serialization = serialize_cluster_share(db, cluster_id)
@@ -347,21 +351,24 @@ async def register_cluster(
                 detail=exc.as_detail(),
             ) from exc
 
+        await same_server.hold(db, server)
+        registered = await same_server.registered_clusters(cert_manager)
+        server_fields = await same_server.refuse_a_second_registration(
+            db, _rbac, cert_manager,
+            cluster_id=cluster_id,
+            server=server,
+            registered=registered,
+            confirmed=request.same_server_confirmed,
+        )
+
         # Which registration this is (services/cluster_generations.py), in this transaction and
         # under the share lock. An id the registry lists right now, registered again by its owner
         # or an Admin (ex; a new endpoint), keeps its registration and every API key grant made
         # for it. Anything else starts a new one, which no earlier grant reaches.
-        # important: from Vault itself. A remembered registry could call a deregistered id live.
-        read = await asyncio.to_thread(cert_manager.read_registry, False)
-        if getattr(read, "source", None) != "vault":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="The cluster registry could not be read. Try again in a moment.",
-            )
         await cluster_generations.begin_registration(
             db,
             cluster_id,
-            live=cluster_id in set(read.cluster_ids)
+            live=cluster_id in registered
             and await _continues_its_registration(db, cluster_id, _rbac),
         )
         
@@ -388,7 +395,8 @@ async def register_cluster(
             zone=request.zone or "",
             cluster_type=cluster_type,
             merchant_id=request.merchant_id or "",
-            location=location_data
+            location=location_data,
+            server=server_fields,
         )
         
         # Also save to node metadata store for quick access
@@ -642,7 +650,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
     """Blocking. Probe the cluster and, when it trusts the certificate, record what it is."""
     # use_breaker=False: an operator-initiated check probes for real rather than replay a
     # 60-second-old failure.
-    auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False)
+    auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False, identify=True)
     connected, message = auth_probe.trusted, auth_probe.message
     
     if connected:
@@ -672,8 +680,10 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                 
                 # Update metadata in Vault and node_metadata store
                 settings = get_settings()
+                # important: uncached. The whole record is written back below, and an older body
+                # would undo what a registration recorded about its server a moment ago.
                 vault_metadata = cert_manager.vault.vault_read(
-                    f"{settings.vault_clusters_path}/{cluster_id}/metadata"
+                    f"{settings.vault_clusters_path}/{cluster_id}/metadata", use_cache=False
                 )
                 current_type = vault_metadata.get("type")
                 current_clustered = vault_metadata.get("clustered")
@@ -690,6 +700,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                     current_type != detected_type
                     or current_clustered != final_clustered
                     or current_endpoint != clean_endpoint
+                    or vault_metadata.get(CONFIRMED_FIELD) != (auth_probe.certificate or "")
                 ):
                     logger.info(
                         f"Updating cluster metadata for {cluster_id}: "
@@ -698,6 +709,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                     )
                     vault_metadata["type"] = detected_type
                     vault_metadata["clustered"] = final_clustered
+                    vault_metadata[CONFIRMED_FIELD] = auth_probe.certificate or ""
                     # Heal a stored endpoint with a trailing slash while the record is being
                     # written; the probe normalizes on read anyway.
                     vault_metadata["endpoint"] = clean_endpoint

@@ -268,10 +268,14 @@ def test_a_paused_grant_makes_no_one_a_manager_of_the_key_and_routes_no_event() 
 
 def test_registration_and_deregistration_settle_the_generation_before_touching_vault() -> None:
     from app.routers import cluster_registration
+    from app.services import same_server
 
     register = inspect.getsource(cluster_registration.register_cluster)
     assert register.index("begin_registration(") < register.index("save_cluster_metadata(")
-    assert 'source", None) != "vault"' in register, "a remembered registry could call a deregistered id live"
+    assert "same_server.registered_clusters(cert_manager)" in register
+    assert 'source", None) != "vault"' in inspect.getsource(same_server.registered_clusters), (
+        "a remembered registry could call a deregistered id live"
+    )
     delete = inspect.getsource(cluster_registration.delete_cluster)
     ended = delete.index("end_registration(")
     assert ended < delete.index("remove_trust_for_deregistration") < delete.index("_run_vault_batch(\n")

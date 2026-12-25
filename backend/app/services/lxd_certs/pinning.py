@@ -18,6 +18,7 @@ import logging
 import socket
 import ssl
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Tuple
@@ -30,6 +31,14 @@ PINNED_AT_FIELD = "server_cert_pinned_at"
 TRUST_FIELD = "server_cert_trust"
 PINNED_HOST_FIELD = "server_cert_pinned_host"
 PREVIOUS_FIELD = "server_cert_previous"
+# What the server presented when it was registered, before anyone trusted it.
+# important: never a pin. It only tells whether two registrations name one server
+# (services/same_server.py).
+SEEN_FIELD = "server_cert_seen"
+SEEN_AT_FIELD = "server_cert_seen_at"
+# The certificate of the server that last answered a request it trusted. The pin is not that: any
+# connection attempt records one.
+CONFIRMED_FIELD = "server_cert_confirmed"
 
 TRUST_TOFU = "tofu"
 TRUST_PUBLIC_CA = "public-ca"
@@ -69,8 +78,8 @@ def _is_https(endpoint: str) -> bool:
     return "://" not in endpoint or endpoint.split("://", 1)[0].lower() == "https"
 
 
-def _pinned_host(endpoint: str) -> str:
-    """The host and port a public-CA pin is bound to.
+def endpoint_address(endpoint: str) -> str:
+    """The host and port as one name: what a public-CA pin is bound to.
 
     The port is part of it: another TLS service on the same name, with its own valid certificate,
     is not this cluster's API.
@@ -87,7 +96,38 @@ def _is_ip_literal(host: str) -> bool:
     return True
 
 
-def fetch_server_fingerprint(endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT) -> Optional[str]:
+def _connect(host: str, port: int, timeout: float, total: Optional[float]) -> socket.socket:
+    """A connection whose own timeout covers the handshake that follows.
+
+    important: `create_connection` gives every address of a name its own timeout, and whoever types
+    a name decides how many it has. `total` bounds all of them together, for an endpoint nobody has
+    vouched for yet.
+    """
+    if total is None:
+        return socket.create_connection((host, port), timeout=timeout)
+    ends = time.monotonic() + total
+    failure: Exception = TimeoutError(f"{host}:{port} did not answer in {total} s")
+    for family, kind, proto, _name, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        left = ends - time.monotonic()
+        if left < 0.1:
+            break
+        connection = socket.socket(family, kind, proto)
+        try:
+            # Half of what is left, so one dead address leaves time for the next.
+            connection.settimeout(min(timeout, max(left / 2, 0.1)))
+            connection.connect(address)
+        except OSError as exc:
+            connection.close()
+            failure = exc
+            continue
+        connection.settimeout(max(ends - time.monotonic(), 0.1))
+        return connection
+    raise failure
+
+
+def fetch_server_fingerprint(
+    endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT, *, total: Optional[float] = None
+) -> Optional[str]:
     """SHA-256 of the endpoint's presented certificate, or None if it cannot be reached.
 
     This is a separate TLS handshake: `requests` does not expose the peer certificate when
@@ -102,7 +142,7 @@ def fetch_server_fingerprint(endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT) -
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     try:
-        with socket.create_connection((host, port), timeout=timeout) as raw:
+        with _connect(host, port, timeout, total) as raw:
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 der = tls.getpeercert(binary_form=True)
     except Exception as exc:
@@ -113,13 +153,16 @@ def fetch_server_fingerprint(endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT) -
     return hashlib.sha256(der).hexdigest()
 
 
-def _verified_leaf_fingerprint(host: str, port: int, timeout: int) -> Optional[str]:
+def _verified_leaf_fingerprint(
+    host: str, port: int, timeout: int, *, total: Optional[float] = None, any_name: bool = False
+) -> Optional[str]:
     import certifi
 
     context = ssl.create_default_context(cafile=certifi.where())
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = not any_name
     try:
-        with socket.create_connection((host, port), timeout=timeout) as raw:
+        with _connect(host, port, timeout, total) as raw:
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 der = tls.getpeercert(binary_form=True)
     except Exception as exc:
@@ -128,19 +171,24 @@ def _verified_leaf_fingerprint(host: str, port: int, timeout: int) -> Optional[s
     return hashlib.sha256(der).hexdigest() if der else None
 
 
-def fetch_public_ca_fingerprint(endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT) -> Optional[str]:
+def fetch_public_ca_fingerprint(
+    endpoint: str, timeout: int = _HANDSHAKE_TIMEOUT, *, total: Optional[float] = None, any_name: bool = False
+) -> Optional[str]:
     """SHA-256 of the leaf when the chain verifies against public CAs for the endpoint's hostname.
 
     None for an IP literal: a public CA does not vouch for an address on a private network, so an
     IP endpoint is only ever pinned on first use. None for anything that fails verification,
     including a self-signed LXD certificate, which is the normal case.
+
+    important: `any_name` accepts a public certificate for whatever name, at an IP address too. It
+    tells what kind of certificate this is and never justifies a pin.
     """
     if not _is_https(endpoint):
         return None
     host, port = endpoint_host_port(endpoint)
-    if _is_ip_literal(host):
+    if _is_ip_literal(host) and not any_name:
         return None
-    return _verified_leaf_fingerprint(host, port, timeout)
+    return _verified_leaf_fingerprint(host, port, timeout, total=total, any_name=any_name)
 
 
 def _is_fingerprint(value: Any) -> bool:
@@ -214,7 +262,7 @@ def _classification(endpoint: str, fingerprint: str) -> dict:
     if fetch_public_ca_fingerprint(endpoint) == fingerprint:
         return {
             TRUST_FIELD: TRUST_PUBLIC_CA,
-            PINNED_HOST_FIELD: _pinned_host(endpoint),
+            PINNED_HOST_FIELD: endpoint_address(endpoint),
             PREVIOUS_FIELD: [],
         }
     return {TRUST_FIELD: TRUST_TOFU}
@@ -304,7 +352,7 @@ def decide_pin(
 
     if (
         state.trust == TRUST_PUBLIC_CA
-        and state.host == _pinned_host(endpoint)
+        and state.host == endpoint_address(endpoint)
         and fetch_public_ca_fingerprint(endpoint) == live
     ):
         replaced_at = _now_iso(now)

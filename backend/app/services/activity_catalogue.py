@@ -52,6 +52,8 @@ ACTION_CATEGORIES = {
     "server.config.update": EventCategory.LXD_INFRA,
     "warning.delete": EventCategory.LXD_INFRA,
     "cluster.register": EventCategory.LXD_INFRA,
+    # An Administrator registering a server that looks like one already registered.
+    "cluster.register.same_server": EventCategory.LXD_INFRA,
     "cluster.delete": EventCategory.LXD_INFRA,
     "cluster.auth_check": EventCategory.LXD_INFRA,
     # The dashboard's own client certificate on a cluster: replacing it, and removing the trust

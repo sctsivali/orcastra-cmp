@@ -430,7 +430,7 @@ class _FaultyCertManager:
     def get_cluster_info(self, cluster_id, include_cert_content=False):
         raise RuntimeError(f"vault said {SENTINEL} at /v1/secret/data/clusters/{cluster_id}")
 
-    def probe_connection(self, cluster_id, use_breaker=True):
+    def probe_connection(self, cluster_id, use_breaker=True, **_kwargs):
         raise RuntimeError(f"probe said {SENTINEL}")
 
 
