@@ -126,19 +126,28 @@ async def mine(db: Any, user: AuthenticatedUser) -> MyClusterAccess:
         .where(func.lower(ClusterAccessRequest.requester_email) == (user.email or "").lower())
         .order_by(ClusterAccessRequest.created_at.desc())
     )).all()
+    allowed = await get_user_allowed_clusters(user, db)
+    viewed = [] if allowed is None else sorted(await viewer_projects(db, user.email or "", besides=allowed))
+
+    def over(row: ClusterAccessRequest, registration_id: Optional[str]) -> bool:
+        if row.state == "approved":
+            # Access given and taken away since. The page must not go on saying they have it.
+            still = allowed is None or row.cluster_id in allowed or (row.level == VIEW and row.cluster_id in viewed)
+            return not still
+        if row.state == "pending" and (aware(row.expires_at) or moment) <= moment:
+            return True
+        return row.state in OPEN_STATES and registration_id != row.registration_id
+
     newest: Dict[str, MyRequest] = {}
     for row, organization_name, registration_id in rows:
         if row.cluster_id in newest:
             continue
         item = describe(row, organization_name)
-        ended = row.state == "pending" and item.expires_at <= moment
-        if ended or (row.state in OPEN_STATES and registration_id != row.registration_id):
-            item = item.model_copy(update={"state": "expired", "match_code": None})
+        if over(row, registration_id):
+            item = item.model_copy(update={"state": "expired", "match_code": None, "organization_name": None})
         settled_at = aware(row.updated_at) or item.created_at
         if item.state in OPEN_STATES or settled_at + SHOW_SETTLED_FOR > moment:
             newest[row.cluster_id] = item
-    allowed = await get_user_allowed_clusters(user, db)
-    viewed = [] if allowed is None else sorted(await viewer_projects(db, user.email or "", besides=allowed))
     return MyClusterAccess(requests=list(newest.values()), view_only_clusters=viewed)
 
 

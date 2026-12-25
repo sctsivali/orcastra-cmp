@@ -336,6 +336,23 @@ async def test_the_requester_reads_which_clusters_are_view_only() -> None:
     assert (await listing.mine(db, user(ASKER))).requests[0].organization_name
 
 
+async def test_an_approval_that_no_longer_holds_reads_as_closed() -> None:
+    db = await world()
+    looked = await requests.create(db, user(ASKER), "lab")
+    await requests.approve(db, user(RUNNER), looked.id, "view")
+    await requests.remove_viewer(db, user(RUNNER), await db.scalar(select(ClusterViewer.id)))
+    assert [(r.state, r.organization_name) for r in (await listing.mine(db, user(ASKER))).requests] == [("expired", None)]
+
+    joined = await requests.create(db, user(ASKER), "lab")
+    await requests.approve(db, user(RUNNER), joined.id, "full")
+    assert (await listing.mine(db, user(ASKER))).requests[0].state == "approved"
+    for row in (await db.execute(select(OrganizationMember).where(OrganizationMember.user_email == ASKER))).scalars():
+        await db.delete(row)
+    await db.commit()
+    mine = (await listing.mine(db, user(ASKER))).requests
+    assert [(r.state, r.organization_name) for r in mine] == [("expired", None)], "they were removed, so the page offers to ask again"
+
+
 async def test_the_runner_reads_the_requests_of_their_clusters_only() -> None:
     db = await world()
     for cluster in ("lab", "synced", "alone", "shared"):
