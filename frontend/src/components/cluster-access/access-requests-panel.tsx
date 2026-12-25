@@ -321,7 +321,7 @@ function AccessRequestsList() {
                           {row.viewer && <Eye className="mr-1 h-3 w-3" aria-hidden="true" />}
                           {row.status}
                         </Badge>
-                        {row.note && <TableSubText wrap className="mt-1 max-w-sm">{row.note}</TableSubText>}
+                        {row.note && <TableSubText wrap className="mt-1 max-w-xs">{row.note}</TableSubText>}
                         <div className="mt-2 flex flex-wrap gap-1.5 sm:hidden">{actionsOf(row)}</div>
                       </TableCell>
                       <TableCell className="hidden sm:table-cell">
