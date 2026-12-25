@@ -245,8 +245,17 @@ export function MyAccessRequests({
 
   const requests = data?.requests ?? [];
   const about = refusedCluster ? requests.find((r) => r.cluster_id === refusedCluster) : undefined;
-  // Anything that is still an answer to "what now": open, or declined less than a day ago.
-  const answered = about && !mayAskAgain(about) && about.state !== "approved" ? about : undefined;
+  // An approval answers this refusal only when it came after it: the request was open on this page.
+  // One from earlier leaves the refusal standing, with the way to ask for more.
+  const openId = about && !SETTLED.has(about.state) ? about.id : null;
+  const [followed, setFollowed] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!refusedCluster) setFollowed(null);
+    else if (openId) setFollowed(openId);
+  }, [refusedCluster, openId]);
+  // Anything that is still an answer to "what now": open, approved since, or declined less than a day ago.
+  const answered =
+    about && (about.state === "approved" ? about.id === followed : !mayAskAgain(about)) ? about : undefined;
   const shown = requests.filter((r) => {
     if (r === answered) return true;
     if (r.cluster_id === refusedCluster) return false;
@@ -272,7 +281,7 @@ export function MyAccessRequests({
               <AccessMessage
                 key={request.id}
                 {...message}
-                announce={request === answered ? request.id : undefined}
+                announce={request === answered ? `${request.id}:${request.state}` : undefined}
                 testId={`cluster-access-${request.state}`}
                 onDismiss={SETTLED.has(request.state) && request !== answered ? () => dismiss(request.id) : undefined}
                 actions={request.state === "approved" ? <OpenCluster clusterId={request.cluster_id} /> : undefined}

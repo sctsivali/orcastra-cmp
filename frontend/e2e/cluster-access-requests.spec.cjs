@@ -158,6 +158,36 @@ for (const [name, request, title] of FOLLOWED) {
   });
 }
 
+for (const [level, extra, title] of [
+  ["view", {}, "You Can View This Cluster"],
+  ["full", { organization_name: "Acme" }, "You Have Full Access"],
+]) {
+  test(`the answer replaces the refusal on the page that asked: ${level}`, async ({ page }) => {
+    await page.clock.install();
+    const state = await openRegister(page);
+    await register(page);
+    const offer = page.getByTestId("cluster-access-already-registered");
+    await offer.getByRole("button", { name: "Request Access" }).click();
+    await expect(page.getByTestId("cluster-access-pending")).toBeVisible();
+
+    state.access = {
+      requests: [mine({ state: "approved", level, match_code: null, ...extra })],
+      view_only_clusters: level === "view" ? [CLUSTER] : [],
+    };
+    await page.clock.fastForward(20_000);
+    const answer = page.getByTestId("cluster-access-approved");
+    await expect(answer.getByRole("heading", { name: title })).toBeFocused();
+    await expect(answer.getByRole("link", { name: `Open Cluster ${CLUSTER}` })).toBeVisible();
+    await expect(offer).toHaveCount(0);
+
+    if (level === "view") {
+      // Registering it once more is a new refusal, so the way to ask for more is offered again.
+      await page.getByRole("button", { name: /Register/ }).click();
+      await expect(offer.getByRole("button", { name: "Request More Access" })).toBeVisible();
+    }
+  });
+}
+
 /** User Groups, Access Requests, with a server that keeps the list and answers from it. */
 async function openAnswers(page, { role = "partner", requests = [], viewers = [], onAnswer } = {}) {
   await authenticate(page.context(), role);

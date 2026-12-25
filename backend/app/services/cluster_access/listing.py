@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.auth import AuthenticatedUser
-from app.models.cluster_access_models import OPEN_STATES, VIEW, ClusterAccessRequest, ClusterViewer
+from app.models.cluster_access_models import FULL, OPEN_STATES, VIEW, ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import Organization
 from app.services.cluster_access.common import ASK_AGAIN_AFTER, SLOW_AFTER, aware, now
@@ -34,7 +34,7 @@ class MyRequest(BaseModel):
     level: Optional[Level] = None
     # Read out to the approver, so it is only sent while there is something to approve.
     match_code: Optional[str] = None
-    organization_name: Optional[str] = Field(None, description="Named once the organization let them in")
+    organization_name: Optional[str] = Field(None, description="Named once they are a member of it")
     next_step: Optional[Literal["accept_invitation", "create_account"]] = None
     created_at: datetime
     expires_at: datetime
@@ -101,7 +101,7 @@ def describe(row: ClusterAccessRequest, organization_name: Optional[str] = None)
         state=row.state,
         level=row.level,
         match_code=row.match_code if row.state == "pending" else None,
-        organization_name=organization_name if row.state == "approved" else None,
+        organization_name=organization_name if row.state == "approved" and row.level == FULL else None,
         next_step=step,
         created_at=aware(row.created_at),
         expires_at=aware(row.expires_at),

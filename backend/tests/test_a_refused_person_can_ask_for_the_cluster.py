@@ -329,7 +329,11 @@ async def test_the_requester_reads_which_clusters_are_view_only() -> None:
     db = await world()
     row = await requests.create(db, user(ASKER), "lab")
     await requests.approve(db, user(RUNNER), row.id, "view")
-    assert (await listing.mine(db, user(ASKER.lower()))).view_only_clusters == ["lab"]
+    mine = await listing.mine(db, user(ASKER.lower()))
+    assert mine.view_only_clusters == ["lab"]
+    assert mine.requests[0].organization_name is None, "looking at a cluster is no membership, so it names nobody"
+    await requests.approve(db, user(RUNNER), row.id, "full")
+    assert (await listing.mine(db, user(ASKER))).requests[0].organization_name
 
 
 async def test_the_runner_reads_the_requests_of_their_clusters_only() -> None:
