@@ -146,7 +146,14 @@ async def test_a_person_orcahub_left_out_is_said_in_our_own_words(hub: Hub, data
 async def test_an_answer_that_cannot_be_read_is_not_an_error(hub: Hub, head: bytes) -> None:
     hub.by_key["oak_one"] = head
     push = await _add(await _db(_org(1, "oak_one")))
-    assert push.delivered
+    assert push.delivered and push.note, "nobody knows whether it was taken"
+
+
+async def test_an_addition_that_put_nobody_in_place_is_not_a_success(hub: Hub) -> None:
+    hub.by_key["oak_one"] = {"data": {"synced": 0, "created": 0, "removed": 0, "skippedForSomeNewReason": [WHO]}}
+    db = await _db(_org(1, "oak_one"))
+    assert (await _add(db)).note
+    assert (await orcahub_sync.push_member_removal_to_orcahub(db, WHO, [1])).note is None, "nobody to remove there is an answer"
 
 
 # ── removals ───────────────────────────────────────────────────────────────────────────────────

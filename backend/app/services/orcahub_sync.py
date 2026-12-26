@@ -130,6 +130,8 @@ NOT_DELIVERED = MemberPush(
     delivered=False, note="OrcaHub did not take this change. Make it in OrcaHub as well."
 )
 
+UNCONFIRMED = "OrcaHub did not confirm this change. Check this person in OrcaHub."
+
 # What OrcaHub reports about people it left out, in the order a reader needs it.
 _LEFT_OUT = (
     ("errors", "OrcaHub refused this change. Check this person in OrcaHub."),
@@ -141,16 +143,18 @@ _LEFT_OUT = (
 )
 
 
-def _read_push(head: bytes) -> Tuple[Dict[str, Any], Optional[str]]:
-    """The counts of an accepted push, and a note when OrcaHub left the person out."""
+def _read_push(head: bytes, adding: bool) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The counts of an accepted push, and a note when OrcaHub left the person out or does not say."""
     try:
         body = json.loads(head) if head else {}
     except ValueError:
         body = {}
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
-        return {}, None
-    return data, next((note for field, note in _LEFT_OUT if data.get(field)), None)
+        return {}, UNCONFIRMED
+    note = next((note for field, note in _LEFT_OUT if data.get(field)), None)
+    # `synced` counts everyone in place afterwards, also those who already were.
+    return data, note or (UNCONFIRMED if adding and not data.get("synced") else None)
 
 
 async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[Dict[str, Any]]) -> MemberPush:
@@ -195,7 +199,7 @@ async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[D
         except Exception as e:  # noqa: BLE001 - the change is already saved here
             logger.error("OrcaHub member push for org %s failed: %s", org.id, type(e).__name__)
             return NOT_DELIVERED
-        data, note = _read_push(head)
+        data, note = _read_push(head, any(m.get("action", "upsert") == "upsert" for m in members))
         logger.log(
             logging.WARNING if note else logging.INFO,
             "Pushed %d member(s) of org %s to OrcaHub: synced=%s, removed=%s, left out=%s",
