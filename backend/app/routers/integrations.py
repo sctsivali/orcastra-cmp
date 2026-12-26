@@ -6824,8 +6824,10 @@ async def list_synced_organizations(
                 )
                 .where(OrganizationCluster.organization_id.in_([org.id for org in orgs]))
             )
+            # A seller sees the organization of a buyer it created, but not which servers the buyer has.
+            hidden = {} if highest == Role.ADMIN else await cluster_parties.buyers_own_out_of_reach(db, user)
             for org_id, cluster_id, registered_by, granted_by in bound.all():
-                if cluster_id:
+                if cluster_id and cluster_id not in hidden.get(org_id, ()):
                     clusters.setdefault(org_id, []).append(cluster_id)
                     kinds.setdefault(org_id, {})[cluster_id] = binding_kind(
                         registered_by, granted_by, sources.get(org_id)

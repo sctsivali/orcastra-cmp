@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, Iterable, Optional, Set, Tuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 ACTIVE, READ_ONLY, ENDED = "active", "read_only", "ended"
@@ -81,7 +81,8 @@ async def _reach(db: AsyncSession, email: str) -> Tuple[Set[str], Dict[str, Set[
             OrganizationCluster.registered_by,
             OrganizationCluster.granted_by,
             Organization.source,
-            Organization.created_by,
+            (func.lower(OrganizationMember.user_email) == lower).label("member"),
+            (func.lower(Organization.created_by) == lower).label("created"),
         )
         .join(Organization, Organization.id == OrganizationCluster.organization_id)
         .outerjoin(OrganizationMember, OrganizationMember.organization_id == Organization.id)
@@ -95,10 +96,15 @@ async def _reach(db: AsyncSession, email: str) -> Tuple[Set[str], Dict[str, Set[
         select(OrganizationCluster.cluster_id).where(func.lower(OrganizationCluster.registered_by) == lower)
     )).scalars().all())
     sale_only: Dict[str, Set[int]] = {}
-    for cluster_id, org_id, registered_by, granted_by, source, created_by in rows:
+    for cluster_id, org_id, registered_by, granted_by, source, member, created in rows:
         # An administrator's grant is not a purchase, though it carries no registrant either.
-        if (registered_by is not None or granted_by is not None or source != "orcahub"
-                or (created_by or "").lower() == lower):
+        kept = registered_by is not None or granted_by is not None or source != "orcahub"
+        if created and source == "orcahub" and not member:
+            # The seller created its buyer's organization: full on what it sold there, and nothing
+            # on the buyer's own cluster (cluster_parties.buyers_own_clusters).
+            if not kept:
+                full.add(cluster_id)
+        elif kept or created:
             full.add(cluster_id)
         else:
             sale_only.setdefault(cluster_id, set()).add(org_id)
@@ -211,7 +217,7 @@ async def sold_to_without_registering(
             Organization.is_active == True,  # noqa: E712
             or_(
                 func.lower(OrganizationMember.user_email) == lower,
-                func.lower(Organization.created_by) == lower,
+                and_(func.lower(Organization.created_by) == lower, Organization.source != "orcahub"),
                 func.lower(OrganizationCluster.registered_by) == lower,
             ),
         )

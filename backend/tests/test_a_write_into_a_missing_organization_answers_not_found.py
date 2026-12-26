@@ -43,7 +43,7 @@ def admin_on_a_missing_org(monkeypatch: pytest.MonkeyPatch) -> None:
     async def guard(_db: Any, _org_id: int) -> AsyncIterator[None]:
         yield
 
-    async def runs(*_a: Any) -> bool:
+    async def runs(*_a: Any, **_k: Any) -> bool:
         return True
 
     async def owned(*_a: Any) -> set[str]:

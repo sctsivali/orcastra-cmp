@@ -33,7 +33,7 @@ def binding(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
     """The organization check, the cluster write lock, the purchase check and the binding, recorded."""
     written: List[Dict[str, Any]] = []
 
-    async def _runs(_db: Any, org_id: int, email: str, role: str) -> bool:
+    async def _runs(_db: Any, org_id: int, email: str, role: str, **_k: Any) -> bool:
         return True
 
     @asynccontextmanager

@@ -146,7 +146,11 @@ def test_list_refuses_an_explicit_foreign_project_before_schedule_query(monkeypa
     assert called == []
 
 
-def test_create_authority_selects_the_org_that_owns_the_project_not_the_first_binding():
+def test_create_authority_selects_the_org_that_owns_the_project_not_the_first_binding(monkeypatch):
+    async def none_are_a_buyers_own(_db, _email):
+        return {}
+
+    monkeypatch.setattr(schedule_authority, "buyers_own_clusters", none_are_a_buyers_own)
     organization_id = asyncio.run(
         schedule_authority.authorizing_organization_id(
             _TwoOrgAuthorityDB(),

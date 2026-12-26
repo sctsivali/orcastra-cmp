@@ -60,11 +60,13 @@ def _run_with_database_authority(
     with engine.begin() as connection:
         connection.execute(text(
             "CREATE TABLE organizations "
-            "(id INTEGER PRIMARY KEY, created_by TEXT NOT NULL, is_active BOOLEAN NOT NULL)"
+            "(id INTEGER PRIMARY KEY, created_by TEXT NOT NULL, is_active BOOLEAN NOT NULL, "
+            "source TEXT NOT NULL DEFAULT 'local')"
         ))
         connection.execute(text(
             "CREATE TABLE organization_members "
-            "(id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, user_email TEXT NOT NULL)"
+            "(id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, user_email TEXT NOT NULL, "
+            "role TEXT NOT NULL DEFAULT 'partner')"
         ))
         connection.execute(text(
             "CREATE TABLE organization_clusters "
@@ -81,7 +83,7 @@ def _run_with_database_authority(
             "project_name TEXT NOT NULL)"
         ))
         connection.execute(
-            text("INSERT INTO organizations VALUES (:id, :owner, :active)"),
+            text("INSERT INTO organizations (id, created_by, is_active) VALUES (:id, :owner, :active)"),
             [
                 {"id": 6, "owner": "other@example.test", "active": organization_active},
                 {"id": 7, "owner": "other-b@example.test", "active": True},
@@ -89,7 +91,7 @@ def _run_with_database_authority(
         )
         if owner_affiliated:
             connection.execute(
-                text("INSERT INTO organization_members VALUES (1, 6, :email)"),
+                text("INSERT INTO organization_members (id, organization_id, user_email) VALUES (1, 6, :email)"),
                 {"email": "ops@sigma.example"},
             )
         bindings = []

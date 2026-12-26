@@ -28,6 +28,7 @@ from app.models.db_models import (
     TenantAccessPolicy,
     TenantPolicyRule,
 )
+from app.services.cluster_parties import buyers_own_clusters
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,10 @@ async def _affiliated_organizations(
     and reading it as affiliation would let a former registrant keep an unattended write after
     leaving the organization.
     """
+    # A seller is the creator of its buyer's organization, which says nothing about the buyer's own cluster.
+    the_buyers = sorted(
+        org_id for org_id, clusters in (await buyers_own_clusters(db, actor_email)).items() if cluster_id in clusters
+    )
     rows = await db.execute(
         select(Organization.id)
         .join(OrganizationCluster, OrganizationCluster.organization_id == Organization.id)
@@ -81,7 +86,7 @@ async def _affiliated_organizations(
             Organization.is_active == True,  # noqa: E712 - SQLAlchemy expression
             OrganizationCluster.cluster_id == cluster_id,
             or_(
-                Organization.created_by == actor_email,
+                and_(Organization.created_by == actor_email, Organization.id.not_in(the_buyers)),
                 OrganizationMember.id.is_not(None),
             ),
         )

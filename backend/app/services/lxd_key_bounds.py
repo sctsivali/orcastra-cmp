@@ -41,7 +41,7 @@ class KeyTarget:
 async def _projects_own_policies_name(db: AsyncSession, email: str, cluster_id: str) -> Set[str]:
     from app.models.db_models import TenantAccessPolicy, TenantPolicyRule
 
-    runs = sorted(await cluster_parties.run_orgs(db, email))
+    runs = sorted((await cluster_parties.orgs_run_on(db, email, {cluster_id}))[cluster_id])
     if not runs:
         return set()
     names = (await db.execute(

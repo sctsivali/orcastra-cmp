@@ -47,6 +47,7 @@ from app.models.db_models import (
     TenantPolicyRule,
     TenantPolicyAssignment,
 )
+from app.services.cluster_parties import buyers_own_clusters
 from app.services.migration_fence import (
     MIGRATION_CLUSTER_FENCE_UNAVAILABLE_DETAIL,
     MigrationFenceConflict,
@@ -277,6 +278,32 @@ async def _verify_org_access(
     return org
 
 
+async def _policies_of_a_buyers_own_cluster(user: AuthenticatedUser, db: AsyncSession) -> set[int]:
+    """The policies a seller is not shown: they decide who uses a cluster its buyer registered.
+
+    The seller is the creator of the buyer's organization (cluster_parties.buyers_own_clusters), so
+    _verify_org_access lets it in for the policies on the cluster it sold.
+    """
+    if get_highest_role(resolve_roles(user)) == Role.ADMIN:
+        return set()
+    hidden: set[int] = set()
+    for org_id, clusters in (await buyers_own_clusters(db, user.email or "")).items():
+        hidden |= set((await db.execute(
+            select(TenantPolicyRule.policy_id)
+            .join(TenantAccessPolicy, TenantAccessPolicy.id == TenantPolicyRule.policy_id)
+            .where(
+                TenantAccessPolicy.organization_id == org_id,
+                TenantPolicyRule.cluster_id.in_(sorted({*clusters, "*"})),
+            )
+        )).scalars().all())
+    return hidden
+
+
+async def _require_shown(policy: TenantAccessPolicy, user: AuthenticatedUser, db: AsyncSession) -> None:
+    if policy.id in await _policies_of_a_buyers_own_cluster(user, db):
+        raise HTTPException(status_code=404, detail="Policy not found")
+
+
 async def _policy_to_response(policy: TenantAccessPolicy) -> PolicyResponse:
     rule_permissions = {
         permission
@@ -365,6 +392,9 @@ async def list_policies(
             )
         )
 
+    hidden = await _policies_of_a_buyers_own_cluster(user, db)
+    if hidden:
+        stmt = stmt.where(TenantAccessPolicy.id.not_in(sorted(hidden)))
     stmt = stmt.order_by(TenantAccessPolicy.organization_id, TenantAccessPolicy.name)
     if highest == Role.TENANT:
         # important: a tenant sees only the policies assigned to them. Organisation scope alone
@@ -645,6 +675,7 @@ async def get_policy(
         raise HTTPException(status_code=404, detail="Policy not found")
 
     await _verify_org_access(user, policy.organization_id, db)
+    await _require_shown(policy, user, db)
     if get_highest_role(resolve_roles(user)) == Role.TENANT:
         assignment_stmt = (
             select(TenantPolicyAssignment.id)
@@ -686,6 +717,7 @@ async def update_policy(
         raise HTTPException(status_code=404, detail="Policy not found")
 
     await _verify_org_access(user, policy.organization_id, db, require_write=True)
+    await _require_shown(policy, user, db)
     if body.rules is not None:
         await _refuse_rules_a_purchase_does_not_pay_for(
             db, user, policy.organization_id, [r.cluster_id for r in body.rules],
@@ -774,6 +806,7 @@ async def delete_policy(
         raise HTTPException(status_code=404, detail="Policy not found")
 
     await _verify_org_access(user, policy.organization_id, db, require_write=True)
+    await _require_shown(policy, user, db)
 
     async with _guard_rules_mutation([], db, policy_id=policy_id):
         await db.delete(policy)
@@ -826,6 +859,9 @@ async def list_assignments(
             )
         )
 
+    hidden = await _policies_of_a_buyers_own_cluster(user, db)
+    if hidden:
+        stmt = stmt.where(TenantAccessPolicy.id.not_in(sorted(hidden)))
     if user_email:
         stmt = stmt.where(OrganizationMember.user_email == user_email)
 
@@ -887,6 +923,7 @@ async def create_assignment(
         raise HTTPException(status_code=400, detail="Policy does not belong to the specified organization")
 
     org = await _verify_org_access(user, body.organization_id, db, require_write=True)
+    await _require_shown(policy, user, db)
 
     async with _guard_rules_mutation([], db, policy_id=policy.id):
         member_stmt = select(OrganizationMember).where(
@@ -973,6 +1010,8 @@ async def delete_assignment(
         and (member.user_email or "").strip().casefold() == (user.email or "").strip().casefold()
     )
     await _verify_org_access(user, policy.organization_id, db, require_write=not is_self)
+    if not is_self:
+        await _require_shown(policy, user, db)
 
     async with _guard_rules_mutation([], db, policy_id=policy.id):
         await db.delete(assignment)

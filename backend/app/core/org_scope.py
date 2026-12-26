@@ -765,6 +765,16 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
         TenantPolicyRule,
     )
 
+    # important: provisioning makes the seller the creator of a new buyer's organization, so there the
+    # creator reaches only what was sold, never a cluster the buyer registered
+    # (cluster_parties.buyers_own_clusters). Without this a buyer's own server is the seller's too.
+    creator_reaches = and_(
+        Organization.created_by == user_email,
+        or_(
+            Organization.source != "orcahub",
+            and_(OrganizationCluster.registered_by.is_(None), OrganizationCluster.granted_by.is_(None)),
+        ),
+    )
     # important: a binding provisioning wrote for a sale (registered_by NULL on an OrcaHub
     # organization) exists only because a buyer bought something on that cluster, so it counts only
     # while the organization still has a live access rule there. Otherwise a buyer founder holding
@@ -801,7 +811,7 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
                     Organization.is_active == True,
                     or_(
                         OrganizationMember.user_email == user_email,
-                        Organization.created_by == user_email,
+                        creator_reaches,
                     ),
                     or_(
                         OrganizationCluster.registered_by.is_not(None),
@@ -892,7 +902,7 @@ async def org_to_hold_project_grant(
     # important: only an organization the user runs (created, or a partner row). A member row in an
     # organization the partner bought from would put the project's rule into that seller's own
     # dashboard policy, which only its runners may write.
-    runs = set(await cluster_parties.run_orgs(db, user_email))
+    runs = (await cluster_parties.orgs_run_on(db, user_email, {host}))[host]
     for org_id in ordered:
         if org_id in bound and org_id in runs:
             return org_id
@@ -1127,7 +1137,8 @@ async def partner_projects_on(db: AsyncSession, email: str, cluster_ids: Iterabl
     # bound to whatever that seller's policies name on its own cluster.
     from app.services import cluster_parties
 
-    org_ids = set(await cluster_parties.run_orgs(db, email))
+    wanted = set(cluster_ids)
+    org_ids = await cluster_parties.orgs_run_on(db, email, wanted)
     # Policies assigned to the caller's own member rows count too: a teammate added from the
     # dashboard holds a member row, runs nothing, and is given its projects by assignment. The
     # seller's other policies stay out.
@@ -1141,8 +1152,8 @@ async def partner_projects_on(db: AsyncSession, email: str, cluster_ids: Iterabl
         )
     )
     return {
-        cluster_id: await projects_named_for(db, cluster_id, org_ids, also_policies=assigned)
-        for cluster_id in sorted(set(cluster_ids))
+        cluster_id: await projects_named_for(db, cluster_id, org_ids[cluster_id], also_policies=assigned)
+        for cluster_id in sorted(wanted)
     }
 
 

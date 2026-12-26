@@ -32,7 +32,7 @@ from app.services.cluster_access.holders import (
     Holder, answerable, full_access_blocked, holders_of, is_admin, runs,
 )
 from app.services.cluster_generations import active_registration
-from app.services.cluster_parties import RUNNING_ROLES
+from app.services.cluster_parties import RUNNING_ROLES, orgs_run_on
 from app.services.integration_key_ownership import _dialect_name
 from app.services.migration_fence import MigrationFenceConflict, guard_organization_mutation
 
@@ -463,7 +463,7 @@ async def may_manage_viewer(db: Any, user: AuthenticatedUser, viewer: ClusterVie
         return True
     if viewer.organization_id is None:
         return viewer.registrant == user.email
-    return viewer.organization_id in await runs(db, user)
+    return viewer.organization_id in (await orgs_run_on(db, user.email or "", {viewer.cluster_id}))[viewer.cluster_id]
 
 
 async def remove_viewer(db: Any, user: AuthenticatedUser, viewer_id: int) -> None:

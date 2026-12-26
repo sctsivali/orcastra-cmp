@@ -21,7 +21,7 @@ from app.models.db_models import OrganizationMember, Organization
 from app.services import account_sign_ins
 from app.services.authentik_role_reading import ENDED_REASONS
 from app.services.authentik_sync import get_authentik_sync
-from app.services.cluster_parties import RUNNING_ROLES, run_orgs
+from app.services.cluster_parties import run_rosters
 from app.services.organization_roster import synced_partner_orgs, synced_partner_refusal
 
 router = APIRouter(
@@ -153,7 +153,7 @@ async def list_user_groups(
     # remove act on. Counting any membership would show a partner that bought from another
     # partner that seller's whole customer list.
     if highest != Role.ADMIN:
-        caller_orgs = sorted(await run_orgs(db, user.email))
+        caller_orgs = sorted(await run_rosters(db, user.email))
         if not caller_orgs:
             return []
         base_query = base_query.where(OrganizationMember.organization_id.in_(caller_orgs))
@@ -224,24 +224,7 @@ async def assign_user_role(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="organization_id is required",
             )
-        from sqlalchemy import or_ as sa_or
-        own_org = await db.execute(
-            select(Organization.id).where(
-                Organization.id == body.organization_id,
-                Organization.is_active == True,
-                sa_or(
-                    Organization.created_by == user.email,
-                    Organization.id.in_(
-                        select(OrganizationMember.organization_id)
-                        .where(
-                            OrganizationMember.user_email == user.email,
-                            OrganizationMember.role.in_(RUNNING_ROLES),
-                        )
-                    ),
-                ),
-            )
-        )
-        if not own_org.scalar_one_or_none():
+        if body.organization_id not in await run_rosters(db, user.email):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You can only assign tenants to organizations you own",
@@ -352,7 +335,7 @@ async def remove_user_from_all(
         # important: OrcaHub owns the roster of an organization it synced and lets only a platform
         # admin remove a partner there, so the next sync would bring such a row back. Those rows
         # are kept and named, and the rest of the caller's organizations are still cleared.
-        caller_orgs = set(await run_orgs(db, user.email))
+        caller_orgs = await run_rosters(db, user.email)
         kept = await synced_partner_orgs(db, user_email, sorted(caller_orgs))
         removed = await db.execute(
             delete(OrganizationMember)

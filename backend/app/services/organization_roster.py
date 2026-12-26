@@ -3,21 +3,22 @@
 OrganizationService.user_has_access answers "may this user see the organization" and is true for a
 tenant row too, so it must not gate roster changes. A roster is changed by whoever runs the
 organization: an admin, its creator, or a partner row (services.cluster_parties.RUNNING_ROLES, the
-same answer the party model reads). OrcaHub owns the roster of an organization it synced and lets
+same answer the party model reads), except a seller in a buyer's organization that has a cluster of
+its own. OrcaHub owns the roster of an organization it synced and lets
 only a platform admin remove a partner there, so a non-admin change to a partner row of such an
 organization is refused and named: the change is not sent to OrcaHub, and the next sync would undo it.
 """
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.db_models import Organization, OrganizationMember
-from app.services.cluster_parties import RUNNING_ROLES
+from app.services.cluster_parties import RUNNING_ROLES, buyers_own_clusters, run_rosters
 
-__all__ = ["refuse_a_synced_partner", "synced_partner_orgs", "synced_partner_refusal", "user_runs_org"]
+__all__ = ["refuse_a_synced_partner", "synced_partner_orgs", "synced_partner_refusal", "user_runs_org", "user_runs_roster"]
 
 
 def synced_partner_refusal(member_email: str, slugs: List[str]) -> str:
@@ -28,18 +29,24 @@ def synced_partner_refusal(member_email: str, slugs: List[str]) -> str:
     )
 
 
-async def user_runs_org(db: AsyncSession, org_id: int, user_email: str, user_role: str) -> bool:
-    """Whether a user may change an organization's roster: admin, its creator, or its partner row.
+async def user_runs_org(
+    db: AsyncSession, org_id: int, user_email: str, user_role: str, *, cluster_id: Optional[str] = None
+) -> bool:
+    """Whether a user runs an organization: admin, its creator, or its partner row.
 
     The creator counts whatever its own row says: create_organization writes the creator's row with
-    the legacy "member" role, so created_by is what makes it run the organization.
+    the legacy "member" role, so created_by is what makes it run the organization. A seller is the
+    creator of a buyer's organization too, so with `cluster_id` it does not count for a cluster that
+    is the buyer's own (cluster_parties.buyers_own_clusters).
     """
     if user_role == "admin":
         return True
     org = await db.get(Organization, org_id)
     if org is None:
         return False
-    if org.created_by == user_email:
+    if org.created_by == user_email and (
+        cluster_id is None or cluster_id not in (await buyers_own_clusters(db, user_email)).get(org_id, ())
+    ):
         return True
     row = await db.execute(
         select(OrganizationMember.id).where(
@@ -49,6 +56,11 @@ async def user_runs_org(db: AsyncSession, org_id: int, user_email: str, user_rol
         )
     )
     return row.first() is not None
+
+
+async def user_runs_roster(db: AsyncSession, org_id: int, user_email: str, user_role: str) -> bool:
+    """Whether a user may change who is in an organization (cluster_parties.run_rosters)."""
+    return user_role == "admin" or org_id in await run_rosters(db, user_email)
 
 
 async def synced_partner_orgs(db: AsyncSession, member_email: str, org_ids: List[int]) -> Dict[int, str]:

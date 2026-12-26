@@ -7,6 +7,7 @@ The Partner's own projects, clusters its party holds alone, Tenants and Admins a
 """
 
 import asyncio
+from collections import namedtuple
 import contextlib
 
 import pytest
@@ -146,6 +147,8 @@ def test_a_member_row_puts_its_organization_on_the_callers_side() -> None:
 
     from app.services import cluster_parties
 
+    _Row = namedtuple("_Row", "cluster_id organization_id registered_by granted_by")
+
     class _Rows:
         def __init__(self, rows):
             self._rows = rows
@@ -156,7 +159,7 @@ def test_a_member_row_puts_its_organization_on_the_callers_side() -> None:
     class _Db:
         async def execute(self, _statement):
             # One binding: the teammate's own organization 480 holds the cluster.
-            return _Rows([("lab", 480, "owner@example.com")])
+            return _Rows([_Row("lab", 480, "owner@example.com", None)])
 
     async def nothing(*_a, **_k):
         return {}
@@ -166,8 +169,12 @@ def test_a_member_row_puts_its_organization_on_the_callers_side() -> None:
 
     import app.services.organization_owners as owners
 
-    original = (owners.owners_of, cluster_parties.run_orgs, cluster_parties.side_keys)
+    async def stands_alone(*_a, **_k):
+        return cluster_parties._Side(frozenset(), frozenset(), frozenset(), frozenset())
+
+    original = (owners.owners_of, cluster_parties.run_orgs, cluster_parties.side_keys, cluster_parties._side_of)
     owners.owners_of, cluster_parties.run_orgs, cluster_parties.side_keys = nothing, nothing, no_keys
+    cluster_parties._side_of = stands_alone
     try:
         held = asyncio.run(cluster_parties.clusters_held_by_another_party(_Db(), "mate@example.com", {"lab"}))
         assert held == {"lab"}, "without the member row the teammate's own cluster reads as foreign"
@@ -175,7 +182,8 @@ def test_a_member_row_puts_its_organization_on_the_callers_side() -> None:
             _Db(), "mate@example.com", {"lab"}, also_runs={480}))
         assert kept == set()
     finally:
-        owners.owners_of, cluster_parties.run_orgs, cluster_parties.side_keys = original
+        (owners.owners_of, cluster_parties.run_orgs, cluster_parties.side_keys,
+         cluster_parties._side_of) = original
     del SimpleNamespace
 
 

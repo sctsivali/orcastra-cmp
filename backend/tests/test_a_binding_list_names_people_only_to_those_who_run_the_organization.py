@@ -34,7 +34,11 @@ def org(monkeypatch) -> dict:
     async def runs(*_a: Any) -> bool:
         return state["runs"]
 
+    async def nothing_hidden(*_a: Any) -> dict:
+        return {}
+
     monkeypatch.setattr(OrganizationService, "user_has_access", has_access)
+    monkeypatch.setattr(organizations, "buyers_own_out_of_reach", nothing_hidden)
     monkeypatch.setattr(OrganizationService, "list_clusters", rows)
     monkeypatch.setattr(organizations, "user_runs_org", runs)
     return state

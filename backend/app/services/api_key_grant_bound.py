@@ -125,7 +125,7 @@ async def refuse_a_project_another_party_holds(
     key_id = str(api_key.get("id") or "")
     creator = str(api_key.get("created_by") or "")
     owners = await owners_of(db, holders)
-    own_orgs = set(await cluster_parties.run_orgs(db, creator)) if creator else set()
+    own_orgs = (await cluster_parties.orgs_run_on(db, creator, {cluster_id}))[cluster_id] if creator else set()
 
     def on_the_keys_side(org_id: int) -> bool:
         # Any owner row counts, an enrolled co-owner's included: the key already provisions into

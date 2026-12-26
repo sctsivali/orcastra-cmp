@@ -16,7 +16,7 @@ from sqlalchemy import or_, select
 from app.core.auth import AuthenticatedUser
 from app.core.rbac import Role, get_highest_role, resolve_roles
 from app.models.db_models import Organization, OrganizationCluster
-from app.services.cluster_parties import run_orgs
+from app.services.cluster_parties import buyers_own_clusters, run_orgs, run_rosters
 
 
 @dataclass(frozen=True)
@@ -66,11 +66,15 @@ async def answerable(
     found = await holders_of(db, cluster_ids)
     if is_admin(user):
         return found
-    own = await runs(db, user)
+    own = set(await run_orgs(db, user.email or ""))
+    buyers_own = await buyers_own_clusters(db, user.email or "")
     mine = {
         cluster: [
             h for h in rows
-            if (h.organization_id in own if h.organization_id is not None else h.registrant == user.email)
+            if (
+                h.organization_id in own and cluster not in buyers_own.get(h.organization_id, ())
+                if h.organization_id is not None else h.registrant == user.email
+            )
         ]
         for cluster, rows in found.items()
     }
@@ -78,8 +82,8 @@ async def answerable(
 
 
 async def runs(db: Any, user: AuthenticatedUser) -> Set[int]:
-    """The organizations this user runs by their own row, an Administrator's role left out."""
-    return set(await run_orgs(db, user.email or ""))
+    """The organizations this user may let people into, an Administrator's role left out."""
+    return await run_rosters(db, user.email or "")
 
 
 def full_access_blocked(holder: Holder, runs_orgs: Set[int]) -> Optional[str]:

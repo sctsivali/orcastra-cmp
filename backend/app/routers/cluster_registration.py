@@ -5,7 +5,7 @@ re-pin certificates, and deregister. Vault holds each cluster's record and certi
 
 import logging
 import asyncio
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -155,6 +155,17 @@ def _owns_a_binding(rows, org_ids, email: str) -> bool:
     )
 
 
+async def _orgs_that_may_own(db: AsyncSession, cluster_id: str, user: AuthenticatedUser) -> List[int]:
+    """The caller's organizations, without a buyer's that registered this cluster for itself."""
+    from app.core.org_scope import get_user_org_ids
+    from app.services.cluster_parties import buyers_own_clusters
+
+    buyers_own = await buyers_own_clusters(db, user.email)
+    return [
+        org_id for org_id in await get_user_org_ids(user, db) if cluster_id not in buyers_own.get(org_id, ())
+    ]
+
+
 async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: AuthenticatedUser) -> bool:
     """Whether this register call is the cluster's owner (or an Admin) registering it again.
 
@@ -165,7 +176,6 @@ async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: A
     """
     from sqlalchemy import select as sa_select
 
-    from app.core.org_scope import get_user_org_ids
     from app.core.rbac import Role, get_highest_role, resolve_roles
     from app.models.db_models import Organization, OrganizationCluster
 
@@ -180,7 +190,7 @@ async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: A
         return False
     if get_highest_role(resolve_roles(user)) == Role.ADMIN:
         return True
-    return _owns_a_binding(rows, await get_user_org_ids(user, db), user.email)
+    return _owns_a_binding(rows, await _orgs_that_may_own(db, cluster_id, user), user.email)
 
 
 async def _guard_registration_binding(
@@ -199,11 +209,10 @@ async def _guard_registration_binding(
 
     from sqlalchemy import select as sa_select
 
-    from app.core.org_scope import get_user_org_ids
     from app.core.rbac import Role, get_highest_role, resolve_roles
     from app.models.db_models import Organization, OrganizationCluster
 
-    org_ids = await get_user_org_ids(user, db)
+    org_ids = await _orgs_that_may_own(db, cluster_id, user)
     offered = await registration_organization.places(db, user.email)
 
     rows = (

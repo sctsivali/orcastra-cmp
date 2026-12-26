@@ -5,7 +5,8 @@ Provisioning binds each buyer organization to its partner's cluster, so a bindin
 "shared". The whole-cluster checks and key management (integrations._keys_the_caller_manages) ask
 here instead, so a buyer's founder cannot manage the seller's key. The caller's party is the
 organizations they run (created, or a partner row) plus every organization carrying a key they hold
-(side_keys), read from the database alone. A partner row lends a key only in the key's home
+(side_keys), read from the database alone. A buyer's organization joins that party for the clusters
+sold to it, never for one it registered itself (_side_of). A partner row lends a key only in the key's home
 organization: OrcaHub makes every founder a PARTNER, so a synced buyer carries its founder as a
 partner row beside the seller's key.
 
@@ -27,6 +28,7 @@ a teammate added from the dashboard is a member and does not run that organizati
 is created_by on every buyer it provisioned, so a minter who left the team still runs those buyers.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Set
 
@@ -68,6 +70,142 @@ async def run_orgs(db: AsyncSession, email: str) -> Dict[int, FrozenSet[str]]:
     return {org_id: frozenset(row.api_key_id for row in owners.get(org_id, [])) for org_id, _primary in rows}
 
 
+async def buyers_own_clusters(db: AsyncSession, email: str) -> Dict[int, Set[str]]:
+    """The clusters that belong to a buyer, in organizations this user only sold to.
+
+    important: provisioning makes the seller's key minter the creator of a new buyer's organization.
+    That stamp covers what was sold there and nothing else: a cluster the buyer registered, or an
+    Administrator gave it, is the buyer's alone. Everything that lets a creator run an organization
+    has to leave these out. A partner row of the user's own is somebody's decision, so that
+    organization is not listed, nor is a cluster the seller's side holds as well (_Side.has).
+    """
+    from app.models.db_models import Organization, OrganizationCluster
+
+    if not email:
+        return {}
+    rows = (await db.execute(
+        select(OrganizationCluster.organization_id, OrganizationCluster.cluster_id, OrganizationCluster.registered_by)
+        .join(Organization, Organization.id == OrganizationCluster.organization_id)
+        .where(
+            _only_sold_to(email),
+            or_(OrganizationCluster.registered_by.is_not(None), OrganizationCluster.granted_by.is_not(None)),
+        )
+    )).all()
+    if not rows:
+        return {}
+    side = await _side_of(db, email, {cluster for _org, cluster, _by in rows})
+    owned: Dict[int, Set[str]] = {}
+    for org_id, cluster_id, registrant in rows:
+        if not side.has(cluster_id, registrant):
+            owned.setdefault(org_id, set()).add(cluster_id)
+    return owned
+
+
+def _only_sold_to(email: str) -> Any:
+    """An OrcaHub organization this user created by selling to it, holding no partner row there."""
+    from app.models.db_models import Organization, OrganizationMember
+
+    # Whatever the case, since some readers of created_by ignore it.
+    return and_(
+        Organization.source == "orcahub",
+        func.lower(Organization.created_by) == email.lower(),
+        ~exists().where(
+            OrganizationMember.organization_id == Organization.id,
+            func.lower(OrganizationMember.user_email) == email.lower(),
+            OrganizationMember.role.in_(RUNNING_ROLES),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class _Side:
+    """Whose side holds some clusters, seen from one user."""
+
+    on_keys: FrozenSet[int]  # organizations carrying a key of this side
+    buyers: FrozenSet[int]  # organizations this side sold to, and that the user does not run
+    registered: FrozenSet[str]  # clusters this side registered
+    held: FrozenSet[str]  # those, and the ones an Administrator bound to this side
+
+    def has(self, cluster_id: str, buyers_registrant: Optional[str]) -> bool:
+        """Whether this side holds a cluster that is bound to a buyer beyond a sale.
+
+        A buyer that registered it keeps it unless this side registered it too: an Administrator who
+        also bound it to the seller let the seller in, and did not take it from the buyer.
+        """
+        return cluster_id in (self.registered if buyers_registrant is not None else self.held)
+
+
+async def _side_of(db: AsyncSession, email: str, cluster_ids: Iterable[str]) -> _Side:
+    """This user's side on these clusters: the organizations they run, and those their keys carry.
+
+    A key carries its buyers' organizations next to the seller's own. The seller's is the key's home, and
+    any local organization on the key. Every other synced one is a buyer's, whether or not a sale to it is
+    still running, unless the user runs it.
+
+    important: the home does not depend on this user holding a row there, nor on a sale having happened
+    yet. Otherwise the seller's own cluster reads as a stranger's for a key minter who is no partner of
+    the home, and each new purchase on it is refused by the audit for sharing with strangers.
+    """
+    from app.models.db_models import Organization, OrganizationCluster, OrganizationOwnerKey
+    from app.services.organization_owners import lends_party
+
+    wanted = sorted(set(cluster_ids))
+    buyers = set((await db.execute(select(Organization.id).where(_only_sold_to(email or "")))).scalars().all())
+    runs = set(await run_orgs(db, email)) - buyers
+    keys = await side_keys(db, email)
+    source_of = dict((await db.execute(
+        select(Organization.id, Organization.source)
+        .join(OrganizationOwnerKey, OrganizationOwnerKey.organization_id == Organization.id)
+        .where(OrganizationOwnerKey.api_key_id.in_(sorted(keys)), lends_party())
+    )).all()) if keys else {}
+    on_keys = set(source_of)
+    homes = await _homes_of(db, keys, on_keys | runs, email) if keys else set()
+    buyers |= {org for org, source in source_of.items() if source == "orcahub"} - homes - runs
+    people = await _partners_of(db, homes) | {(email or "").lower()}
+    side = (runs | on_keys) - buyers
+    rows = (await db.execute(
+        select(
+            OrganizationCluster.cluster_id,
+            OrganizationCluster.organization_id,
+            OrganizationCluster.registered_by,
+            OrganizationCluster.granted_by,
+        ).where(OrganizationCluster.cluster_id.in_(wanted))
+    )).all()
+    registered = {
+        cluster for cluster, org_id, by, _granted in rows
+        if by is not None and (org_id in side or by.lower() in people)
+    }
+    granted = {cluster for cluster, org_id, _by, by in rows if by is not None and org_id in side}
+    return _Side(frozenset(on_keys), frozenset(buyers), frozenset(registered), frozenset(registered | granted))
+
+
+async def orgs_run_on(db: AsyncSession, email: str, cluster_ids: Iterable[str]) -> Dict[str, Set[int]]:
+    """For each cluster, the organizations this user runs as far as that cluster is concerned: run_orgs
+    without a buyer's organization the cluster belongs to (buyers_own_clusters)."""
+    runs, owned = set(await run_orgs(db, email)), await buyers_own_clusters(db, email)
+    return {c: {org for org in runs if c not in owned.get(org, ())} for c in set(cluster_ids)}
+
+
+async def buyers_own_out_of_reach(db: AsyncSession, user: Any) -> Dict[int, Set[str]]:
+    """buyers_own_clusters without what this user reaches some other way, for a list that names clusters."""
+    from app.core.org_scope import get_owned_clusters_ignoring_admin
+
+    owned = await buyers_own_clusters(db, user.email or "")
+    if not owned:
+        return {}
+    reach = await get_owned_clusters_ignoring_admin(user, db)
+    return {org_id: clusters - reach for org_id, clusters in owned.items() if clusters - reach}
+
+
+async def run_rosters(db: AsyncSession, email: str) -> Set[int]:
+    """The organizations whose people this user decides about.
+
+    important: whoever joins an organization reaches its clusters, so a seller stops deciding who
+    joins a buyer's organization once the buyer has a cluster of its own there.
+    """
+    return set(await run_orgs(db, email)) - set(await buyers_own_clusters(db, email))
+
+
 async def side_keys(db: AsyncSession, email: str) -> Set[str]:
     """The integration keys that put every organization carrying them on this user's side.
 
@@ -106,7 +244,7 @@ async def home_partner_keys(db: AsyncSession, email: str, *, settled_before: Opt
     This is the half of side_keys that a current role decides: created_by is the key's minter on
     every buyer organization provisioning made, so it says nothing about who runs the seller today.
     """
-    from app.models.db_models import Organization, OrganizationCluster, OrganizationMember, OrganizationOwnerKey
+    from app.models.db_models import Organization, OrganizationMember, OrganizationOwnerKey
     from app.services.organization_owners import lends_party
 
     if not email:
@@ -129,17 +267,74 @@ async def home_partner_keys(db: AsyncSession, email: str, *, settled_before: Opt
     )).all()
     if not rows:
         return set()
-    homes = dict((await db.execute(
+    homes = await _proven_homes(db, await _first_synced(db, {key for key, _org in rows}))
+    return {key for key, org in rows if homes.get(key) == org}
+
+
+async def _homes_of(db: AsyncSession, keys: Iterable[str], sellers: Set[int], email: str) -> Set[int]:
+    """The seller's own synced organization on each key: proven by a sale, or the first one synced as long
+    as this side has not sold to it. For side_keys only the proof counts, because that hands out a key.
+
+    important: when the seller's own organization is deleted, or carries another key, the first one synced
+    is a buyer's, and taking it for the home would hand its clusters over and make its founder the
+    seller's colleague. A sale there was this side's when this side registered the cluster, or when no
+    other key owns the organization (the registration goes away together with the seller's organization).
+    """
+    from app.models.db_models import OrganizationCluster, OrganizationOwnerKey
+
+    first = await _first_synced(db, keys)
+    if not first:
+        return set()
+    sale, theirs = aliased(OrganizationCluster), aliased(OrganizationCluster)
+    registered_here = exists().where(
+        theirs.cluster_id == sale.cluster_id,
+        theirs.id != sale.id,
+        theirs.registered_by.is_not(None),
+        or_(
+            theirs.organization_id.in_(sorted(sellers)),
+            func.lower(theirs.registered_by) == (email or "").lower(),
+        ),
+    )
+    owned_elsewhere = exists().where(
+        OrganizationOwnerKey.organization_id == sale.organization_id,
+        OrganizationOwnerKey.api_key_id.not_in(sorted(set(keys))),
+    )
+    sold_to = set((await db.execute(
+        select(sale.organization_id).where(
+            sale.organization_id.in_(sorted(set(first.values()))),
+            sale.registered_by.is_(None),
+            sale.granted_by.is_(None),
+            or_(registered_here, ~owned_elsewhere),
+        )
+    )).scalars().all())
+    return set((await _proven_homes(db, first)).values()) | (set(first.values()) - sold_to)
+
+
+async def _first_synced(db: AsyncSession, keys: Iterable[str]) -> Dict[str, int]:
+    """The oldest organization the sync created on each key, which is the seller's own unless that is gone."""
+    from app.models.db_models import Organization, OrganizationOwnerKey
+    from app.services.organization_owners import lends_party
+
+    return dict((await db.execute(
         select(OrganizationOwnerKey.api_key_id, func.min(Organization.id))
         .join(Organization, Organization.id == OrganizationOwnerKey.organization_id)
         .where(
             Organization.is_active == True,  # noqa: E712 - SQLAlchemy column comparison
             Organization.created_by == "system",
-            OrganizationOwnerKey.api_key_id.in_(sorted({key for key, _org in rows})),
+            OrganizationOwnerKey.api_key_id.in_(sorted(set(keys))),
             lends_party(),
         )
         .group_by(OrganizationOwnerKey.api_key_id)
     )).all())
+
+
+async def _proven_homes(db: AsyncSession, homes: Dict[str, int]) -> Dict[str, int]:
+    """The homes among these (_first_synced) that a sale proves (side_keys)."""
+    from app.models.db_models import OrganizationCluster, OrganizationMember, OrganizationOwnerKey
+    from app.services.organization_owners import lends_party
+
+    if not homes:
+        return {}
     # important: the registered cluster must also carry another organization on the same key, a
     # cluster the key sold on, and the home's binding must be the first of that key's bindings there
     # (by row id, which a rebind renews and reconcile keeps). A buyer founder can register a cluster
@@ -185,7 +380,20 @@ async def home_partner_keys(db: AsyncSession, email: str, *, settled_before: Opt
             first,
         )
     )).all())
-    return {key for key, org in rows if homes.get(key) == org and (key, org) in registering}
+    return {key: org for key, org in homes.items() if (key, org) in registering}
+
+
+async def _partners_of(db: AsyncSession, org_ids: Iterable[int]) -> Set[str]:
+    from app.models.db_models import OrganizationMember
+
+    wanted = sorted(set(org_ids))
+    if not wanted:
+        return set()
+    return set((await db.execute(
+        select(func.lower(OrganizationMember.user_email)).where(
+            OrganizationMember.organization_id.in_(wanted), OrganizationMember.role.in_(RUNNING_ROLES)
+        )
+    )).scalars().all())
 
 
 async def run_org_keys(db: AsyncSession, email: str) -> Set[str]:
@@ -315,9 +523,11 @@ async def clusters_held_by_another_party(
     An unbound row registered by someone else counts as another holder, as it does in
     org_scope._clusters_with_several_orgs. `also_runs` adds organizations the caller's side holds
     for one rule only (org_scope._default_view_only's teammates).
+
+    important: a key of the caller's side carries its buyers' organizations for what was sold there.
+    A cluster such a buyer registered itself is the buyer's, whoever else its key carries (_Side).
     """
     from app.models.db_models import OrganizationCluster
-    from app.services.organization_owners import PARTY_ADDED_VIA, owners_of
 
     wanted = sorted(set(cluster_ids))
     if not wanted:
@@ -327,20 +537,24 @@ async def clusters_held_by_another_party(
             OrganizationCluster.cluster_id,
             OrganizationCluster.organization_id,
             OrganizationCluster.registered_by,
+            OrganizationCluster.granted_by,
         )
         .where(OrganizationCluster.cluster_id.in_(wanted))
     )).all()
-    owners = await owners_of(db, [org_id for _c, org_id, _r in rows if org_id is not None])
     runs = await run_orgs(db, email)
     extra = set(also_runs)
-    keys = await side_keys(db, email)
+    side = await _side_of(db, email, wanted)
     held_elsewhere: Set[str] = set()
-    for cluster_id, org_id, registered_by in rows:
+    for cluster_id, org_id, registered_by, granted_by in rows:
         if org_id is None:
             if (registered_by or "").lower() != (email or "").lower():
                 held_elsewhere.add(cluster_id)
-        elif org_id in runs or org_id in extra or {row.api_key_id for row in owners.get(org_id, []) if row.added_via in PARTY_ADDED_VIA} & keys:
+        elif org_id in extra:
             continue
-        else:
+        elif org_id in side.buyers:
+            sold = registered_by is None and granted_by is None
+            if not (sold or side.has(cluster_id, registered_by)):
+                held_elsewhere.add(cluster_id)
+        elif org_id not in runs and org_id not in side.on_keys:
             held_elsewhere.add(cluster_id)
     return held_elsewhere

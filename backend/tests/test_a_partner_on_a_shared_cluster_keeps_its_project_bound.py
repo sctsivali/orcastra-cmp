@@ -86,7 +86,11 @@ def _the_partner_runs_its_organizations(monkeypatch):
 
         return {org_id: frozenset() for org_id in await _query_user_org_ids(email, db)}
 
+    async def none_are_a_buyers_own(_db, _email):
+        return {}
+
     monkeypatch.setattr("app.services.cluster_parties.run_orgs", run_orgs)
+    monkeypatch.setattr("app.services.cluster_parties.buyers_own_clusters", none_are_a_buyers_own)
 
 
 class FakeUser:

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app.core import org_scope
 from app.routers import cluster_registration, integrations
+from app.services import cluster_parties
 from app.services import shared_cluster_audit as guard
 from app.services.organization_service import OrganizationService
 from app.models.db_models import OrganizationCluster
@@ -145,6 +146,10 @@ def test_clean_complete_inventory_allows_a_second_owner(monkeypatch):
     assert report.complete is True
 
 
+async def _none_are_a_buyers_own(_db, _email):
+    return {}
+
+
 async def _runs_two(_email, _db):
     return [org_scope.OrgRow(2, "Two", "local", True)]
 
@@ -158,6 +163,7 @@ def test_registration_refuses_a_foreign_existing_owner_before_daemon_io(monkeypa
 
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
     monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
+    monkeypatch.setattr(cluster_parties, "buyers_own_clusters", _none_are_a_buyers_own)
     monkeypatch.setattr(guard, "audit_shared_cluster", must_not_run)
     session = _Session([[[1, "first@example.test"]]])
     user = SimpleNamespace(
@@ -362,6 +368,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
     monkeypatch.setattr(guard, "audit_shared_cluster", safe)
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
     monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
+    monkeypatch.setattr(cluster_parties, "buyers_own_clusters", _none_are_a_buyers_own)
 
     async def exercise():
         # Manual bind: audit owner 1, then insert owner 2.
