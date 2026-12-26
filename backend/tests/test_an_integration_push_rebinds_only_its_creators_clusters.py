@@ -196,7 +196,7 @@ async def test_each_move_is_reported_and_a_dropped_duplicate_is_not(world: Dict[
 
     moved: List[Tuple[str, Optional[int], int]] = []
     rebound = await reconcile_personal_clusters(
-        db, CREATOR, on_rebind=lambda *move: moved.append(move)
+        db, CREATOR, on_rebind=lambda *move: moved.append(move), organization_id=1
     )
     assert rebound == 1
     assert moved == [("creator-cluster", None, 1)]

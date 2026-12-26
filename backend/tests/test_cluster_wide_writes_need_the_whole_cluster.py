@@ -217,5 +217,5 @@ async def test_a_new_cluster_and_an_admin_claim_still_register(monkeypatch) -> N
 
     monkeypatch.setattr(registry, "registered_cluster_ids", _registered)
     db = await _world()
-    await cluster_registration._guard_registration_binding(db, "brand-new", _user(SELLER))
+    await cluster_registration._guard_registration_binding(db, "brand-new", _user(SELLER), own_name=True)
     await cluster_registration._guard_registration_binding(db, "orphan", _user(ADMIN, "role_admin"))

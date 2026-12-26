@@ -1365,12 +1365,26 @@ class ClusterRegisterRequest(BaseModel):
         False,
         description="Register a server that looks like one already registered. Only an Administrator may",
     )
+    organization_id: Optional[int] = Field(
+        None,
+        description=(
+            "Organization the cluster belongs to, one of GET /clusters/registration-organizations. When neither "
+            "this nor own_name is sent, that list's default applies, and 409 answers when it has none"
+        ),
+    )
+    own_name: bool = Field(False, description="Register the cluster under your own name, in no organization")
 
     @field_validator("endpoint")
     @classmethod
     def validate_endpoint(cls, v: str) -> str:
         return cluster_endpoint(v)
-    
+
+    @model_validator(mode="after")
+    def one_place(self) -> "ClusterRegisterRequest":
+        if self.own_name and self.organization_id is not None:
+            raise ValueError("Send organization_id or own_name, not both")
+        return self
+
     class Config:
         json_schema_extra = {
             "example": {
@@ -1451,6 +1465,25 @@ class ClusterRegisterResponse(BaseModel):
     certificate_lifetime: Optional[CertificateLifetime] = Field(None, description="The lifetime the certificate was issued for")
     certificate_expires_at: Optional[datetime] = Field(None, description="When the issued certificate expires, read from it")
     lifetime_shortened: bool = Field(False, description="Vault issued a shorter certificate than the lifetime asked for")
+    # Registration only.
+    organization_id: Optional[int] = Field(None, description="Organization the cluster belongs to, after a registration")
+    organization_name: Optional[str] = Field(None, description="Name of that organization")
+    own_name: bool = Field(False, description="The cluster is registered under the caller's own name")
+
+
+class RegistrationPlace(BaseModel):
+    """An organization a cluster can be registered into, or the caller's own name when both are null."""
+    organization_id: Optional[int] = None
+    name: Optional[str] = None
+    runs: bool = Field(False, description="The caller runs it, so they keep deciding about the cluster")
+    added_by: Optional[str] = Field(None, description="Who added the caller, when they did not create it")
+
+
+class RegistrationOrganizations(BaseModel):
+    default: Optional[RegistrationPlace] = Field(
+        ..., description="Where the cluster goes when the request names nothing; null when the caller has to say"
+    )
+    options: List[RegistrationPlace]
 
 
 class CertificateRegenerateRequest(BaseModel):

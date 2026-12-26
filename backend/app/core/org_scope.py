@@ -16,7 +16,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select, or_, and_, func, cast, String
@@ -672,19 +672,32 @@ async def _resolve_user_org_names(
     return list(result.scalars().all())
 
 
-async def _ordered_org_ids_for_email(
-    user_email: str,
-    db: AsyncSession,
-) -> list[int]:
-    """Org IDs a user (by email) belongs to or created, owner (partner or admin) orgs first.
+class OrgRow(NamedTuple):
+    """An organization somebody belongs to or created."""
 
-    Shared by ``get_user_org_ids`` and ``reconcile_personal_clusters`` so the primary org that
-    owns a user's clusters is picked in one place.
-    """
+    id: int
+    name: str
+    source: str
+    created: bool
+    # The person's own member row; None when they only created the organization.
+    role: Optional[str] = None
+    invited_by: Optional[str] = None
+
+
+async def org_rows_for_email(user_email: str, db: AsyncSession) -> list[OrgRow]:
+    """Every active organization a user (by email) belongs to or created, lowest id first."""
     from app.models.db_models import Organization, OrganizationMember
 
     stmt = (
-        select(Organization.id, OrganizationMember.role, Organization.created_by)
+        select(
+            Organization.id,
+            Organization.name,
+            Organization.source,
+            Organization.created_by,
+            OrganizationMember.user_email,
+            OrganizationMember.role,
+            OrganizationMember.invited_by,
+        )
         .outerjoin(
             OrganizationMember,
             OrganizationMember.organization_id == Organization.id,
@@ -700,16 +713,25 @@ async def _ordered_org_ids_for_email(
     )
     result = await db.execute(stmt)
 
+    rows: dict[int, OrgRow] = {}
+    for org_id, name, source, created_by, member, role, invited_by in result.all():
+        # The creator's organization comes back once per member, so only their own row is read.
+        if member == user_email:
+            rows[org_id] = OrgRow(org_id, name, source, created_by == user_email, role, invited_by)
+        else:
+            rows.setdefault(org_id, OrgRow(org_id, name, source, True))
+    return [rows[org_id] for org_id in sorted(rows)]
+
+
+async def _ordered_org_ids_for_email(
+    user_email: str,
+    db: AsyncSession,
+) -> list[int]:
+    """Org IDs a user (by email) belongs to or created, owner (partner or admin) orgs first."""
     primary: list[int] = []
     secondary: list[int] = []
-    seen: set[int] = set()
-    for org_id, role, created_by in result.all():
-        if org_id in seen:
-            continue
-        seen.add(org_id)
-        is_owner = (role in ("partner", "admin")) or (created_by == user_email)
-        (primary if is_owner else secondary).append(org_id)
-
+    for row in await org_rows_for_email(user_email, db):
+        (primary if row.created or row.role in ("partner", "admin") else secondary).append(row.id)
     return primary + secondary
 
 
@@ -719,8 +741,8 @@ async def get_user_org_ids(
 ) -> list[int]:
     """The org IDs a user belongs to or created, owner (partner or admin) orgs first.
 
-    Uses the same role-agnostic membership predicate as ``get_user_allowed_clusters``, so the org
-    a cluster is bound to at registration cannot drift from cluster visibility and orphan it.
+    Uses the same role-agnostic membership predicate as ``get_user_allowed_clusters``. It says what
+    somebody belongs to, not who may receive their clusters (services/registration_organization.py).
     """
     return await _ordered_org_ids_for_email(user.email, db)
 
@@ -1163,13 +1185,16 @@ async def reconcile_personal_clusters(
     # consulted. An integration push passes the one org its key claimed.
     organization_id: Optional[int] = None,
 ) -> int:
-    """Bind a user's still-unbound (organization_id NULL) clusters to their primary org.
+    """Bind a user's still-unbound (organization_id NULL) clusters to an org they created.
+
+    important: only one they created (services/registration_organization.py). A row somebody else
+    wrote, a partner row included, would hand their clusters to whoever runs that org.
 
     Called once a partner is linked to an org (it creates an API key, or its org is synced from
     OrcaHub), so clusters it registered earlier become visible to org-mates and eligible for
     tenant policies and webhooks.
 
-    Idempotent: filtered on ``organization_id IS NULL``, and returns 0 when the user has no org
+    Idempotent: filtered on ``organization_id IS NULL``, and returns 0 when the user created no org
     or no unbound clusters. A row whose cluster is already bound to the primary org is deleted
     rather than duplicated (uq_org_cluster). The rebind is a plain UPDATE on a standalone row,
     never routed through ``Organization.clusters``, so the delete-orphan cascade cannot fire.
@@ -1179,14 +1204,6 @@ async def reconcile_personal_clusters(
         assert_cluster_safe_to_share,
         serialize_cluster_share,
     )
-
-    if organization_id is not None:
-        primary = organization_id
-    else:
-        org_ids = await _ordered_org_ids_for_email(user_email, db)
-        if not org_ids:
-            return 0
-        primary = org_ids[0]
 
     # PostgreSQL transaction advisory locks live until the commit below. Acquire several
     # cluster locks in one deterministic order so two concurrent reconciliations cannot form
@@ -1204,6 +1221,15 @@ async def reconcile_personal_clusters(
     )
     if not rows:
         return 0
+    if organization_id is not None:
+        primary = organization_id
+    else:
+        from app.services.registration_organization import created_organization
+
+        created = await created_organization(db, user_email)
+        if created is None:
+            return 0
+        primary = created
     # Read before the commit below expires the rows (and drops the deleted ones).
     touched = sorted({row.cluster_id for row in rows})
 

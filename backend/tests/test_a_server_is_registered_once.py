@@ -182,7 +182,7 @@ async def test_another_server_registers_as_before(register) -> None:
 
 @pytest.mark.parametrize("email", [RUNNER, MEMBER])
 async def test_someone_who_reaches_the_cluster_is_told_its_name(register, email) -> None:
-    detail = await _refused(register(await world(), user(email), "lab-new", LAB))
+    detail = await _refused(register(await world(), user(email), "lab-new", LAB, own_name=True))
     assert (detail["cluster_id"], detail["view_only"]) == ("lab", False)
 
 
@@ -251,8 +251,8 @@ async def test_a_renewed_public_certificate_keeps_the_trust(register, servers, v
 
 async def test_their_own_unfinished_registration_is_named(register) -> None:
     db = await world()
-    await register(db, user(RUNNER), "first-try", SQUATTED)
-    detail = await _refused(register(db, user(RUNNER), "second-try", SQUATTED))
+    await register(db, user(RUNNER), "first-try", SQUATTED, own_name=True)
+    detail = await _refused(register(db, user(RUNNER), "second-try", SQUATTED, own_name=True))
     assert (detail["cluster_id"], detail.get("unconfirmed")) == ("first-try", None)
 
 
@@ -285,7 +285,7 @@ async def test_an_administrator_is_told_an_address_from_a_certificate(register) 
 
 @pytest.mark.parametrize("email", [STRANGER, RUNNER])
 async def test_a_partner_cannot_confirm_it(register, vault, email) -> None:
-    await _refused(register(await world(), user(email), "lab-new", LAB, same_server_confirmed=True))
+    await _refused(register(await world(), user(email), "lab-new", LAB, own_name=True, same_server_confirmed=True))
     assert "lab-new" not in str(vault.records)
 
 

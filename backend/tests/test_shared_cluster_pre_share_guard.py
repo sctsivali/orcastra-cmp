@@ -145,6 +145,10 @@ def test_clean_complete_inventory_allows_a_second_owner(monkeypatch):
     assert report.complete is True
 
 
+async def _runs_two(_email, _db):
+    return [org_scope.OrgRow(2, "Two", "local", True)]
+
+
 def test_registration_refuses_a_foreign_existing_owner_before_daemon_io(monkeypatch):
     async def org_ids(_user, _db):
         return [2]
@@ -153,6 +157,7 @@ def test_registration_refuses_a_foreign_existing_owner_before_daemon_io(monkeypa
         raise AssertionError("an unauthorized registration must not read the daemon")
 
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
+    monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
     monkeypatch.setattr(guard, "audit_shared_cluster", must_not_run)
     session = _Session([[[1, "first@example.test"]]])
     user = SimpleNamespace(
@@ -354,12 +359,9 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
     async def org_ids(_user, _db):
         return [2]
 
-    async def ordered_org_ids(_email, _db):
-        return [2]
-
     monkeypatch.setattr(guard, "audit_shared_cluster", safe)
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
-    monkeypatch.setattr(org_scope, "_ordered_org_ids_for_email", ordered_org_ids)
+    monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
 
     async def exercise():
         # Manual bind: audit owner 1, then insert owner 2.
@@ -377,15 +379,16 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
         assert bound.organization_id == 2
         assert manual.commits == 1
 
-        # Registration of an existing cluster is pre-bound before Vault is touched.
+        # Registering their own-name cluster again moves it to their organization, audited before
+        # Vault is touched.
         registration = _Session(
             [
-                [[1, "second@example.test"]],
-                [[1, 1, "second@example.test"]],
+                [[None, "second@example.test", None, None]],
+                [[1, None, "second@example.test"]],
             ]
         )
         async with guard.serialize_cluster_share(registration, "cluster-a"):
-            ids = await cluster_registration._guard_registration_binding(
+            destination = await cluster_registration._guard_registration_binding(
                 registration,
                 "cluster-a",
                 SimpleNamespace(
@@ -394,7 +397,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
                     groups=["partner"],
                 ),
             )
-        assert ids == [2]
+        assert destination.place.organization_id == 2
         assert registration.commits == 0
 
         # External provisioning uses the same guard before its flush. A key with no known minter

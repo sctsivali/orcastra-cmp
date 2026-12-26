@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from app.core.auth import AuthenticatedUser
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL
-from app.models.db_models import TenantAccessPolicy, TenantPolicyRule
+from app.models.db_models import Organization, TenantAccessPolicy, TenantPolicyRule
 from app.routers import cluster_registration, organizations
 from app.services.organization_service import OrganizationService
 from tests.test_whole_cluster_state_needs_the_whole_cluster import ADMIN, MIXED, OWN, SELLER, SOLO, _world
@@ -84,8 +84,10 @@ async def test_an_admin_binding_a_cluster_it_does_not_own_stamps_no_registrant(b
     assert binding == [{"org": 9, "cluster": SOLO, "registered_by": None, "granted_by": ADMIN}]
 
 
-async def _register(cluster: str, user: AuthenticatedUser) -> Any:
+async def _register(cluster: str, user: AuthenticatedUser, *also: Any) -> Any:
     db = await _world(TenantAccessPolicy, TenantPolicyRule)
+    db.add_all(also)
+    await db.commit()
     return await cluster_registration._guard_registration_binding(db, cluster, user)
 
 
@@ -96,16 +98,19 @@ async def test_registering_a_cluster_another_party_holds_is_refused() -> None:
 
 
 async def test_the_seller_registers_its_own_cluster_again() -> None:
-    assert 1 in await _register(OWN, _user(SELLER))
+    assert (await _register(OWN, _user(SELLER))).place.organization_id == 1
 
 
 async def test_an_admin_registers_any_cluster_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The party is not asked of an admin; the share audit that follows still runs."""
+    """The party is not asked of an admin, and the cluster stays its holder's: no second one is
+    added, so there is no share to audit, whether or not the admin has an organization."""
     audited: List[str] = []
 
     async def _audit(_db: Any, cluster_id: str, **_k: Any) -> None:
         audited.append(cluster_id)
 
     monkeypatch.setattr(cluster_registration, "assert_cluster_safe_to_share", _audit)
-    await _register(SOLO, _user(ADMIN, "role_admin"))
-    assert audited == [SOLO]
+    ops = Organization(id=77, name="Ops", slug="ops", source="local", created_by=ADMIN)
+    for also in ((), (ops,)):
+        again = await _register(SOLO, _user(ADMIN, "role_admin"), *also)
+        assert audited == [] and again.place.organization_id == 4
