@@ -706,6 +706,15 @@ class SyncDataResponse(BaseModel):
             "already gone, an organization unknown here and a member added in Orcastra do not count."
         ),
     )
+    members_held: int = Field(
+        default=0,
+        description=(
+            "Members named in this push that were left out on purpose: they were removed in Orcastra and "
+            "the app has not taken that removal yet, or took it within the last minute. "
+            "members_synced and members_held add up to the members sent to be added, unless some could "
+            "not be written. Send the list again later: whether they come back is decided then."
+        ),
+    )
 
 
 def _public_location_data(location_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -2117,6 +2126,7 @@ class SyncedMembers(NamedTuple):
     synced: int
     removed: int
     remove_failed: int
+    held: int
 
 
 async def _upsert_synced_members(
@@ -2140,7 +2150,7 @@ async def _upsert_synced_members(
     sync_svc = get_authentik_sync()
     upserted_emails: set[str] = set()
     received_at = received_at or datetime.now(timezone.utc)
-    still_removed = 0
+    held = 0
 
     for m in members:
         try:
@@ -2200,7 +2210,7 @@ async def _upsert_synced_members(
             if await member_removals.kept_out(db, org.id, [m.email], since=received_at):
                 await member_removals.send_soon(db, org.id, m.email)
                 await db.commit()
-                still_removed += 1
+                held += 1
                 continue
 
             # Identity is (organization_id, user_email), so update-if-present / insert-else
@@ -2246,10 +2256,8 @@ async def _upsert_synced_members(
         logger.info(
             f"Member sync: {synced} upserted, {removed} removed (api_key={api_key_id})"
         )
-    if still_removed:
-        logger.info(
-            "Member sync: left out %d removed here and not yet in OrcaHub (api_key=%s)", still_removed, api_key_id
-        )
+    if held:
+        logger.info("Member sync: left out %d removed here and not yet in OrcaHub (api_key=%s)", held, api_key_id)
         sweeper.kick()
 
     # Backstop reconcile: now that these members are linked to their org, bind any
@@ -2266,7 +2274,7 @@ async def _upsert_synced_members(
         except Exception as e:
             logger.warning(f"reconcile_personal_clusters failed for {email}: {e}")
 
-    return SyncedMembers(synced, removed, remove_failed)
+    return SyncedMembers(synced, removed, remove_failed, held)
 
 
 # Circuit breaker: no legitimate single sync removes anywhere near this many members. If a push
@@ -3913,6 +3921,7 @@ async def sync_data(
             result.members_synced = written.synced
             result.members_removed = written.removed
             result.members_remove_failed = written.remove_failed
+            result.members_held = written.held
 
         # ── Offboarding reconcile (flag-gated, default off): drop members missing from the
         #    pushed roster of each synced org. See _reconcile_synced_members for the guards. ──

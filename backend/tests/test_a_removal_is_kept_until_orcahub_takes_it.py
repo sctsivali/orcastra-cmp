@@ -161,6 +161,65 @@ async def test_a_list_from_orcahub_does_not_bring_them_back(hub: Hub, authentik:
     assert not [change for change in authentik.changes if WHO.lower() in str(change).lower()], "no role comes back either"
 
 
+async def test_the_answer_counts_who_was_left_out_on_purpose(hub: Hub, authentik: Any, audits: Any) -> None:  # noqa: F811
+    """OrcaHub compares the counts with what it sent, and pauses its lists when somebody is missing."""
+    _down(hub)
+    db = await _world()
+    people = [_member(WHO.lower()), _member(STAYS), _member("new@example.test")]
+    whole = await _sync(db, people)
+    assert (whole.members_synced, whole.members_held) == (3, 0)
+
+    await _remove(db)
+    waiting = await _sync(db, people)
+    assert (waiting.members_synced, waiting.members_held) == (2, 1)
+
+    _down(hub, REMOVED)
+    await _sweep(db)
+    just_taken = await _sync(db, people)
+    assert (just_taken.members_synced, just_taken.members_held) == (2, 1), "this list may be older than the removal"
+
+    await _later(db)
+    invited_again = await _sync(db, people)
+    assert (invited_again.members_synced, invited_again.members_held) == (3, 0)
+
+
+async def test_nobody_is_held_once_orcahub_refused_for_good(hub: Hub, authentik: Any, audits: Any) -> None:  # noqa: F811
+    _down(hub, REFUSED_BY_RULE)
+    db = await _world()
+    await _remove(db)
+    during = await _sync(db, [_member(WHO)])
+    assert (during.members_synced, during.members_held) == (0, 1)
+    for _ in range(member_removals.REFUSALS_THAT_COUNT - 1):
+        await _sweep(db)
+    after = await _sync(db, [_member(WHO)])
+    assert (after.members_synced, after.members_held) == (1, 0)
+
+
+async def test_what_really_failed_is_not_counted_as_held(
+    hub: Hub, authentik: Any, audits: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Otherwise OrcaHub would take a list that did not arrive for a complete one."""
+    _down(hub)
+    db = await _world()
+    await _remove(db)
+    real = integrations.stored_member_role
+
+    def _broken(role: str) -> str:
+        if role == "PARTNER":
+            raise RuntimeError("the row could not be written")
+        return real(role)
+
+    monkeypatch.setattr(integrations, "stored_member_role", _broken)
+    result = await _sync(db, [
+        _member("broken@example.test", "PARTNER"),
+        _member(WHO, org="ext-unknown"),
+        _member(WHO, org="ext-second"),
+        _member(WHO, action="remove"),
+        _member(STAYS),
+    ])
+    assert (result.members_synced, result.members_held) == (1, 0), "another key's organization is not ours to answer for"
+
+
 async def test_the_next_answer_settles_it_and_then_the_list_decides(hub: Hub, authentik: Any, audits: Any) -> None:  # noqa: F811
     _down(hub)
     db = await _world()
