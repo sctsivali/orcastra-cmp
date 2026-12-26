@@ -13,8 +13,9 @@ writing.
 """
 
 import ast
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Set
+from typing import Dict, FrozenSet, Set, Tuple
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -84,30 +85,39 @@ def _public_callables(path: Path) -> Dict[str, Set[str]]:
     return defined
 
 
+@lru_cache(maxsize=None)
+def _names_read_in(file: Path) -> FrozenSet[str]:
+    """Every name `file` calls, or reads as an attribute."""
+    try:
+        tree = ast.parse(file.read_text())
+    except SyntaxError:  # pragma: no cover
+        return frozenset()
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            names.add(getattr(node.func, "id", None) or getattr(node.func, "attr", None) or "")
+        # A decorator or a bare reference passed as a value counts too.
+        if isinstance(node, ast.Attribute):
+            names.add(node.attr)
+    return frozenset(names)
+
+
+@lru_cache(maxsize=None)
+def _application_files() -> Tuple[Path, ...]:
+    return tuple(file for file in sorted(APP.rglob("*.py")) if file.name != "__init__.py")
+
+
 def _referenced(name: str, *, owner: str, include_owner: bool) -> bool:
     """Whether `name` is called or read as an attribute under app/.
 
     A re-export in a package `__init__` does not count: exported and never called is the shape
     this file refuses.
     """
-    for file in sorted(APP.rglob("*.py")):
-        if file.name == "__init__.py":
-            continue
-        if str(file) == owner and not include_owner:
-            continue
-        try:
-            tree = ast.parse(file.read_text())
-        except SyntaxError:  # pragma: no cover
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                if getattr(func, "id", None) == name or getattr(func, "attr", None) == name:
-                    return True
-            # A decorator or a bare reference passed as a value counts too.
-            if isinstance(node, ast.Attribute) and node.attr == name:
-                return True
-    return False
+    return any(
+        name in _names_read_in(file)
+        for file in _application_files()
+        if include_owner or str(file) != owner
+    )
 
 
 def _module_is_used(owner: str, names: Set[str]) -> bool:
