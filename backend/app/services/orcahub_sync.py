@@ -6,16 +6,18 @@ Calls go to OrcaHub's external API, authenticated with the organization's API ke
 import asyncio
 import json
 import logging
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.api_key_expiry import classify_key
 from app.core.safe_http import SafeHTTPError
 from app.services.orcahub_callbacks import post_to_app
-from app.models.db_models import Organization, OrganizationMember
+from app.models.db_models import Organization
 from app.services.integration_callback_url import bound_callback_url
+from app.services.organization_owners import owner_key_ids, owners_of
 
 logger = logging.getLogger(__name__)
 
@@ -111,81 +113,125 @@ def _credentials_of(org_id: int, key_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+@dataclass(frozen=True)
+class MemberPush:
+    """What became of a member change sent to OrcaHub.
+
+    `note` is one sentence for the person who made the change, or None when there is nothing to say.
+    It never repeats what the app answered: the address it came from belongs to whoever holds the key.
+    """
+
+    delivered: bool
+    note: Optional[str] = None
+
+
+NOT_MANAGED = MemberPush(delivered=False)
+NOT_DELIVERED = MemberPush(
+    delivered=False, note="OrcaHub did not take this change. Make it in OrcaHub as well."
+)
+
+# What OrcaHub reports about people it left out, in the order a reader needs it.
+_LEFT_OUT = (
+    ("errors", "OrcaHub refused this change. Check this person in OrcaHub."),
+    ("skippedBanned", "This organization blocks this person in OrcaHub, so they were not added there."),
+    ("skippedRole", "OrcaHub did not apply this role. Partners are invited in OrcaHub."),
+    ("skippedAdmins", "This person is a platform admin in OrcaHub, so nothing changed there."),
+    ("skippedForeignDomain", "OrcaHub did not add this person. Invite them in OrcaHub."),
+    ("skippedUnverified", "OrcaHub did not add this person. Invite them in OrcaHub."),
+)
+
+
+def _read_push(head: bytes) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The counts of an accepted push, and a note when OrcaHub left the person out."""
+    try:
+        body = json.loads(head) if head else {}
+    except ValueError:
+        body = {}
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        return {}, None
+    return data, next((note for field, note in _LEFT_OUT if data.get(field)), None)
+
+
+async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[Dict[str, Any]]) -> MemberPush:
+    """Send one organization's member changes, with the first owner key OrcaHub accepts for it."""
+    if org.source != "orcahub" or not org.api_key_id:
+        return NOT_MANAGED
+    if not org.external_id:
+        logger.error("OrcaHub member push skipped: organization %s has no OrcaHub id", org.id)
+        return NOT_DELIVERED
+    content = json.dumps({
+        # important: OrcaHub refuses a key that belongs to another organization by this id. Without it
+        # the change would land in whatever organization the key belongs to.
+        "organizationExternalId": org.external_id,
+        "members": [
+            {
+                "email": m["email"],
+                "name": m.get("name"),
+                "role": _ROLE_TO_ORCAHUB.get(m.get("role", "tenant"), "tenant"),
+                "action": m.get("action", "upsert"),
+            }
+            for m in members
+        ],
+    }).encode()
+
+    async for creds in orcahub_credentials_in_turn(org, owner_keys):
+        try:
+            _status, head = await post_to_app(
+                f"{creds['app_url'].rstrip('/')}/api/external/members/sync",
+                content=content,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-API-Key-ID": creds["api_key_id"],
+                    "X-API-Key-Secret": creds["api_key_secret"],
+                },
+            )
+        except SafeHTTPError as e:
+            logger.error("OrcaHub member push for org %s failed on key %s: %s", org.id, creds["api_key_id"], e)
+            # Only these say the key is the wrong one and nothing was written.
+            if e.status_code in (401, 409):
+                continue
+            return NOT_DELIVERED
+        except Exception as e:  # noqa: BLE001 - the change is already saved here
+            logger.error("OrcaHub member push for org %s failed: %s", org.id, type(e).__name__)
+            return NOT_DELIVERED
+        data, note = _read_push(head)
+        logger.log(
+            logging.WARNING if note else logging.INFO,
+            "Pushed %d member(s) of org %s to OrcaHub: synced=%s, removed=%s, left out=%s",
+            len(members), org.id, data.get("synced", 0), data.get("removed", 0),
+            [field for field, _note in _LEFT_OUT if data.get(field)],
+        )
+        return MemberPush(delivered=True, note=note)
+    return NOT_DELIVERED
+
+
 async def push_members_to_orcahub(
     db: AsyncSession,
     org_id: int,
     members: List[Dict[str, Any]],
-) -> bool:
-    """Push member changes to OrcaHub. False when the org is not synced or the call failed."""
-    result = await db.execute(select(Organization).where(Organization.id == org_id))
-    org = result.scalar_one_or_none()
+) -> MemberPush:
+    """Tell OrcaHub about member changes in one organization, when OrcaHub manages it."""
+    org = (await db.execute(select(Organization).where(Organization.id == org_id))).scalar_one_or_none()
     if not org:
         logger.warning(f"Org {org_id} not found for OrcaHub push")
-        return False
-
-    from app.services.organization_owners import owner_key_ids
-
-    creds = await _get_orcahub_credentials(org, await owner_key_ids(db, org.id))
-    if not creds:
-        logger.debug(f"Org {org_id} is not OrcaHub-synced or has no callback URL, skipping push")
-        return False
-
-    payload_members = []
-    for m in members:
-        orcahub_role = _ROLE_TO_ORCAHUB.get(m.get("role", "tenant"), "tenant")
-        payload_members.append({
-            "email": m["email"],
-            "name": m.get("name"),
-            "role": orcahub_role,
-            "action": m.get("action", "upsert"),
-        })
-
-    callback_url = f"{creds['app_url'].rstrip('/')}/api/external/members/sync"
-
-    try:
-        _status, head = await post_to_app(
-            callback_url,
-            content=json.dumps({"members": payload_members}).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "X-API-Key-ID": creds["api_key_id"],
-                "X-API-Key-Secret": creds["api_key_secret"],
-            },
-        )
-        try:
-            data = json.loads(head) if head else {}
-        except ValueError:
-            data = {}
-        counts = data.get("data", {}) if isinstance(data, dict) else {}
-        logger.info(
-            f"Pushed {len(payload_members)} member(s) to OrcaHub: "
-            f"synced={counts.get('synced', 0)}, removed={counts.get('removed', 0)}"
-        )
-        return True
-    except SafeHTTPError as e:
-        logger.error(f"OrcaHub member push failed: {e}")
-    except Exception as e:
-        logger.error(f"OrcaHub member push failed: {type(e).__name__}")
-
-    return False
+        return NOT_MANAGED
+    return await _push_to(org, await owner_key_ids(db, org.id), members)
 
 
 async def push_member_removal_to_orcahub(
     db: AsyncSession,
     user_email: str,
     org_ids: List[int],
-) -> bool:
-    """Tell OrcaHub a user left the given organizations, for those OrcaHub syncs with a key.
+) -> MemberPush:
+    """Tell OrcaHub a user left the given organizations, one call for each that it manages.
 
     important: only the organizations the removal left. A "remove" sent to every keyed OrcaHub
     organization would let a partner clearing a tenant from its own organization also drop that
     person from another partner's organization on the next sync.
-
-    The callback carries no organization id, so OrcaHub reads the key; two removed organizations
-    on one key get one call.
     """
     if not org_ids:
-        return True
+        return NOT_MANAGED
     result = await db.execute(
         select(Organization).where(
             and_(
@@ -196,31 +242,15 @@ async def push_member_removal_to_orcahub(
         ).order_by(Organization.id)
     )
     orgs = result.scalars().all()
-
-    # important: a key the person still sits under, in an organization this removal did not reach
-    # (another partner's, or a synced partner row it kept), hears nothing, since OrcaHub would read
-    # "remove" for the whole key.
-    still_held = set((await db.execute(
-        select(Organization.api_key_id)
-        .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
-        .where(
-            func.lower(OrganizationMember.user_email) == (user_email or "").strip().lower(),
-            Organization.api_key_id.in_([org.api_key_id for org in orgs]),
+    owners = await owners_of(db, [org.id for org in orgs])
+    # Side by side: one after another, an OrcaHub that does not answer would hold the request for its
+    # whole timeout once per organization.
+    pushes = await asyncio.gather(*(
+        _push_to(
+            org, [row.api_key_id for row in owners.get(org.id, [])], [{"email": user_email, "action": "remove"}]
         )
-    )).scalars().all())
-
-    success = True
-    pushed_keys: set = set(still_held)
-    for org in orgs:
-        if org.api_key_id in pushed_keys:
-            continue
-        pushed_keys.add(org.api_key_id)
-        result = await push_members_to_orcahub(
-            db,
-            org.id,
-            [{"email": user_email, "action": "remove"}],
-        )
-        if not result:
-            success = False
-
-    return success
+        for org in orgs
+    ))
+    return next((push for push in pushes if not push.delivered), None) or next(
+        (push for push in pushes if push.note), MemberPush(delivered=bool(pushes))
+    )

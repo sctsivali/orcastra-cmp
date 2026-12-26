@@ -26,6 +26,7 @@ CO = "copartner@example.test"
 T = "tenant@example.test"
 DASH = "dashboard-added@example.test"
 ADMIN = "ops@example.test"
+NOTE = "what OrcaHub did not do"
 
 
 def _user(email: str, group: str = "role_partner") -> AuthenticatedUser:
@@ -82,9 +83,9 @@ def fenced(monkeypatch: pytest.MonkeyPatch) -> List[int]:
 def pushes(monkeypatch: pytest.MonkeyPatch) -> List[str]:
     sent: List[str] = []
 
-    async def _push(_db: Any, email: str, _org_ids: List[int]) -> bool:
+    async def _push(_db: Any, email: str, _org_ids: List[int]) -> orcahub_sync.MemberPush:
         sent.append(email)
-        return True
+        return orcahub_sync.MemberPush(delivered=True, note=NOTE)
 
     class _Authentik:
         async def remove_user_from_all_roles(self, email: str) -> bool:
@@ -180,7 +181,7 @@ async def test_an_admin_still_changes_an_orcahub_roster() -> None:
 async def test_a_removal_keeps_only_the_orcahub_partner_rows_and_names_them(pushes: List[str]) -> None:
     db = await _db()
     answer = await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
-    assert answer["kept"] == ["synced"]
+    assert answer["kept"] == ["synced"] and answer["orcahub_note"] == NOTE
     assert "synced" in answer["detail"] and "Orcastra admin" in answer["detail"]
     assert CO not in await _members(db, 1) and CO not in await _members(db, 3)
     assert CO in await _members(db, 2)
@@ -210,7 +211,7 @@ async def test_a_removal_that_reaches_no_org_the_caller_runs_says_so(pushes: Lis
 async def test_a_legacy_member_row_in_a_synced_org_is_removed(pushes: List[str]) -> None:
     db = await _db()
     answer = await user_groups.remove_user_from_all(T, user=_user(RUNNER), db=db)
-    assert answer["kept"] == []
+    assert answer["kept"] == [] and answer["orcahub_note"] == NOTE
     assert T not in await _members(db, 1) and T not in await _members(db, 2)
 
 

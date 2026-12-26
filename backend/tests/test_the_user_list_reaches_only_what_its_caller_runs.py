@@ -99,11 +99,11 @@ def orcahub(monkeypatch: pytest.MonkeyPatch) -> List[Tuple[int, str, str]]:
     """Every member push the real removal service makes, as (org id, email, action)."""
     sent: List[Tuple[int, str, str]] = []
 
-    async def _push(_db: Any, org_id: int, members: List[Dict[str, Any]]) -> bool:
-        sent.extend((org_id, m["email"], m.get("action", "upsert")) for m in members)
-        return True
+    async def _push(org: Organization, _keys: Any, members: List[Dict[str, Any]]) -> orcahub_sync.MemberPush:
+        sent.extend((org.id, m["email"], m.get("action", "upsert")) for m in members)
+        return orcahub_sync.MemberPush(delivered=True)
 
-    monkeypatch.setattr(orcahub_sync, "push_members_to_orcahub", _push)
+    monkeypatch.setattr(orcahub_sync, "_push_to", _push)
     return sent
 
 
@@ -132,14 +132,14 @@ async def test_an_admin_removal_reaches_each_keyed_org_it_removed_from(authentik
     assert authentik.calls == [f"remove:{T}"]
 
 
-async def test_two_removed_orgs_on_one_key_are_pushed_once(authentik, orcahub) -> None:
+async def test_two_removed_orgs_on_one_key_are_each_pushed(authentik, orcahub) -> None:
     db = await _db()
     db.add(Organization(id=5, name="Same Key", slug="same-key", source="orcahub", external_id="e5",
                         api_key_id="oak_runner", created_by=RUNNER, is_active=True))
     db.add(OrganizationMember(organization_id=5, user_email=T, role="tenant"))
     await db.commit()
     await user_groups.remove_user_from_all(T, user=_user(RUNNER), db=db)
-    assert len(orcahub) == 1 and orcahub[0][0] in (2, 5), "the callback names no org, so one call per key"
+    assert sorted(orcahub) == [(2, T, "remove"), (5, T, "remove")], "each call names one organization"
 
 
 # ── the list shows a partner only the organizations it runs ───────────────────────────────────
@@ -205,9 +205,9 @@ async def test_a_removal_path_that_is_not_an_address_is_refused(authentik, orcah
     assert authentik.calls == [] and orcahub == []
 
 
-async def test_a_key_the_person_still_holds_a_row_on_is_not_told_to_remove_them(authentik, orcahub) -> None:
-    """The callback names no organization, so OrcaHub reads the key. A key the person still sits
-    under, in an organization the removal did not reach, hears nothing."""
+async def test_a_key_the_person_still_holds_a_row_on_names_only_the_org_they_left(authentik, orcahub) -> None:
+    """One key can serve several organizations. The call names the one the removal reached, and the
+    one it did not reach hears nothing."""
     db = await _db()
     db.add(Organization(id=6, name="Seller Other", slug="seller-other", source="orcahub", external_id="e6",
                         api_key_id="oak_runner", created_by="system", is_active=True))
@@ -215,7 +215,7 @@ async def test_a_key_the_person_still_holds_a_row_on_is_not_told_to_remove_them(
     await db.commit()
     await user_groups.remove_user_from_all(T, user=_user(RUNNER), db=db)
     assert await _orgs_of(db, T) == [4, 6]
-    assert orcahub == [], "oak_runner still carries the person in org 6"
+    assert orcahub == [(2, T, "remove")], "org 6 is on the same key and keeps the person"
 
 
 async def test_a_removal_matches_the_row_whatever_case_the_path_carries(authentik, orcahub) -> None:

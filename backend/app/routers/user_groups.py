@@ -110,6 +110,8 @@ class AssignRoleResponse(BaseModel):
     role: str
     organization_id: Optional[int] = None
     authentik_synced: bool = False
+    # What OrcaHub did not do with this change, for an organization it manages.
+    orcahub_note: Optional[str] = None
 
 
 class AuthentikSyncStatus(BaseModel):
@@ -292,15 +294,16 @@ async def assign_user_role(
     sync_svc = get_authentik_sync()
     synced = await sync_svc.sync_user_role(target_email, body.role)
 
-    # push to OrcaHub (non-blocking, best-effort)
+    # push to OrcaHub (best-effort: the change is saved here whatever OrcaHub answers)
+    orcahub_note = None
     if body.organization_id:
         try:
             from app.services.orcahub_sync import push_members_to_orcahub
-            await push_members_to_orcahub(
+            orcahub_note = (await push_members_to_orcahub(
                 db,
                 body.organization_id,
                 [{"email": target_email, "role": body.role, "action": "upsert"}],
-            )
+            )).note
         except Exception as e:
             logger.warning(f"OrcaHub push failed (non-blocking): {e}")
 
@@ -309,6 +312,7 @@ async def assign_user_role(
         role=body.role,
         organization_id=body.organization_id,
         authentik_synced=synced,
+        orcahub_note=orcahub_note,
     )
 
 
@@ -378,10 +382,11 @@ async def remove_user_from_all(
                 detail="Authentik role removal was not confirmed; retry this operation",
             )
 
-    # push removal to OrcaHub for the organizations just left (non-blocking, best-effort)
+    # push removal to OrcaHub for the organizations just left (best-effort, as above)
+    orcahub_note = None
     try:
         from app.services.orcahub_sync import push_member_removal_to_orcahub
-        await push_member_removal_to_orcahub(db, user_email, removed_org_ids)
+        orcahub_note = (await push_member_removal_to_orcahub(db, user_email, removed_org_ids)).note
     except Exception as e:
         logger.warning(f"OrcaHub removal push failed (non-blocking): {e}")
 
@@ -389,8 +394,9 @@ async def remove_user_from_all(
         return {
             "detail": f"Removed from the other organizations. {synced_partner_refusal(user_email, list(kept.values()))}",
             "kept": list(kept.values()),
+            "orcahub_note": orcahub_note,
         }
-    return {"detail": f"User {user_email} removed from organizations", "kept": []}
+    return {"detail": f"User {user_email} removed from organizations", "kept": [], "orcahub_note": orcahub_note}
 
 
 @router.get("/sync-status", response_model=AuthentikSyncStatus)

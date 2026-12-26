@@ -187,12 +187,13 @@ function AssignedUsersPanelContent() {
     onSuccess: (answer) => {
       void reconcileMutationImpact(queryClient, "user-group.write").catch(() => undefined);
       setAssignOpen(false);
-      // Two outcomes the list cannot show by itself. An administrator with no organization has
-      // no membership row, so it never appears here, and a role the identity provider did not
-      // confirm is saved here but not yet in force.
+      // Outcomes the list cannot show by itself. An administrator with no organization has no
+      // membership row, so it never appears here, a role the identity provider did not confirm is
+      // saved here but not yet in force, and OrcaHub may have left the person out.
       const notes: string[] = [];
       if (answer.organization_id == null) notes.push("An administrator with no organization is not listed here.");
       if (!answer.authentik_synced) notes.push("The identity provider did not confirm the role. The account may not exist there yet.");
+      if (answer.orcahub_note) notes.push(answer.orcahub_note);
       toast({
         title: `${formatLabel(answer.role)} role assigned to ${answer.user_email}`,
         description: notes.join(" ") || undefined,
@@ -205,9 +206,11 @@ function AssignedUsersPanelContent() {
     onSuccess: (answer, userEmail) => {
       void reconcileMutationImpact(queryClient, "user-group.write").catch(() => undefined);
       setRemoving(null);
-      toast(answer.kept.length > 0
-        ? { title: `${userEmail} partly removed`, description: answer.detail }
-        : { title: `${userEmail} removed` });
+      const notes = [answer.kept.length > 0 ? answer.detail : null, answer.orcahub_note].filter(Boolean);
+      toast({
+        title: answer.kept.length > 0 ? `${userEmail} partly removed` : `${userEmail} removed`,
+        description: notes.join(" ") || undefined,
+      });
     },
     // important: read the list again on a refusal too. An administrator's removal commits the
     // membership rows before it asks the identity provider, so a 502 can follow a removal that

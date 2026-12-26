@@ -215,7 +215,7 @@ READERS = {
     "services/integration_callback_url.py:bound_callback_url": "the binding itself",
     "routers/integrations.py:_validate_api_key_blocking": "presence only: whether to backfill the raw secret",
     "routers/integrations.py:_forget_callback_url_blocking": "presence only: whether there is a URL to clear",
-    "services/orcahub_sync.py:push_members_to_orcahub": "creds from _get_orcahub_credentials, which binds",
+    "services/orcahub_sync.py:_push_to": "creds from orcahub_credentials_in_turn, which binds",
     "services/orcahub_webhook.py:_post_signed": "creds from _get_orcahub_credentials, which binds",
 }
 
@@ -262,10 +262,10 @@ def test_the_callbacks_take_their_url_from_the_binding(where: str) -> None:
     assert "bound_callback_url" in _calls(where)
 
 
-@pytest.mark.parametrize("where", [
-    "services/orcahub_sync.py:push_members_to_orcahub",
-    "services/orcahub_webhook.py:emit_orcahub_event_durable",
-    "services/orcahub_webhook.py:_emit",
+@pytest.mark.parametrize("where, through", [
+    ("services/orcahub_sync.py:_push_to", "orcahub_credentials_in_turn"),
+    ("services/orcahub_webhook.py:emit_orcahub_event_durable", "_get_orcahub_credentials"),
+    ("services/orcahub_webhook.py:_emit", "_get_orcahub_credentials"),
 ])
-def test_the_pushes_and_the_webhook_get_their_url_through_the_credentials(where: str) -> None:
-    assert "_get_orcahub_credentials" in _calls(where)
+def test_the_pushes_and_the_webhook_get_their_url_through_the_credentials(where: str, through: str) -> None:
+    assert through in _calls(where)

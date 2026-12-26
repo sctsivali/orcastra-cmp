@@ -3020,12 +3020,15 @@ export interface UserGroupAssignResponse {
   role: UserGroupRole;
   organization_id: number | null;
   authentik_synced: boolean;
+  /** What OrcaHub did not do with this change, or null. */
+  orcahub_note: string | null;
 }
 
 /** `kept` names the OrcaHub-synced organizations whose partner row only an admin may remove. */
 export interface UserGroupRemoveResponse {
   detail: string;
   kept: string[];
+  orcahub_note: string | null;
 }
 
 export interface AuthentikSyncStatus {
