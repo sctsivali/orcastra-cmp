@@ -70,6 +70,36 @@ def _scan(service: Any, project: str = "buyer"):
     return asyncio.run(reach.audit_purchased_project("c1", project, lxd_service=service))
 
 
+def _not_connected_yet(service: Any, *, answers: bool = True) -> List[str]:
+    """This worker holds no client for the cluster: another worker registered it a moment ago."""
+    client, pool, dialled = service.connection_manager.get_client("c1"), {}, []
+
+    def ensure_connection(cluster_id: str) -> bool:
+        dialled.append(cluster_id)
+        if answers:
+            pool[cluster_id] = client
+        return answers
+
+    service.connection_manager.get_client = pool.get
+    service.ensure_connection = ensure_connection
+    return dialled
+
+
+def test_a_cluster_registered_a_moment_ago_is_connected_and_read() -> None:
+    service, _api = _service([{"name": "default", "config": {}}, OH_PROJECT], {"default": [STOCK_PROFILE]}, {"buyer": [PLAIN_INSTANCE]})
+    dialled = _not_connected_yet(service)
+    report = _scan(service)
+    assert report.complete, "a purchase right after the registration was refused as unverifiable"
+    assert dialled == ["c1"]
+
+
+def test_a_cluster_that_does_not_answer_still_refuses_the_purchase() -> None:
+    service, _api = _service([OH_PROJECT], {"default": [STOCK_PROFILE]}, {})
+    dialled = _not_connected_yet(service, answers=False)
+    report = _scan(service)
+    assert (report.complete, report.safe, dialled) == (False, False, ["c1"])
+
+
 def test_a_stock_cluster_sells_a_plain_purchase() -> None:
     service, api = _service([{"name": "default", "config": {}}, OH_PROJECT], {"default": [STOCK_PROFILE]}, {"buyer": [PLAIN_INSTANCE]})
     report = _scan(service)

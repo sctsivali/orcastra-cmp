@@ -325,6 +325,28 @@ def test_admin_audit_is_value_free_even_when_daemon_payload_contains_secrets():
         assert forbidden not in encoded
 
 
+def test_the_audit_connects_to_a_cluster_this_process_has_not_seen_yet():
+    """Another worker registered it a moment ago; the share that follows is still checked."""
+    client = SimpleNamespace(
+        api=_API(),
+        host_info={"api_extensions": ["profiles_all_projects", "instance_all_projects"]},
+    )
+    pool, dialled = {}, []
+
+    def ensure_connection(cluster_id):
+        dialled.append(cluster_id)
+        pool[cluster_id] = client
+        return True
+
+    service = SimpleNamespace(
+        connection_manager=SimpleNamespace(get_client=pool.get), ensure_connection=ensure_connection
+    )
+    report = asyncio.run(guard.audit_shared_cluster("cluster-a", lxd_service=service))
+
+    assert report.complete is True
+    assert dialled == ["cluster-a"]
+
+
 def test_partial_daemon_inventory_is_reported_incomplete_without_raw_error():
     api = _API()
     api.instances = _Endpoint(["/1.0/instances/customer-secret"])

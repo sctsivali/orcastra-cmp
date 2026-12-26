@@ -305,6 +305,17 @@ def _metadata(response: Any, collection: str) -> list[dict[str, Any]]:
     return raw
 
 
+def _connected_client(cluster_id: str, lxd_service: Any) -> Any:
+    """The client for an audit, connecting first when this process holds none: another worker may have
+    registered the cluster a moment ago, and a purchase can follow at once."""
+    from app.services.lxd.lazy_client import connect_or_get_client
+
+    client = connect_or_get_client(lxd_service, cluster_id)
+    if client is None:
+        raise _AuditUnavailable("Cluster connection is unavailable")
+    return client
+
+
 def _read_projects(client: Any) -> list[dict[str, Any]]:
     return _metadata(
         client.api.projects.get(
@@ -389,9 +400,7 @@ def _scan_cluster_sync(cluster_id: str, lxd_service: Any) -> SharedClusterAuditR
     if not lock.acquire(blocking=False):
         raise _AuditUnavailable("An audit is already running for this cluster")
     try:
-        client = lxd_service.connection_manager.get_client(cluster_id)
-        if client is None:
-            raise _AuditUnavailable("Cluster connection is unavailable")
+        client = _connected_client(cluster_id, lxd_service)
 
         deadline = time.monotonic() + (_WALL_TIMEOUT_SECONDS - 2.0)
         projects = _read_projects(client)
