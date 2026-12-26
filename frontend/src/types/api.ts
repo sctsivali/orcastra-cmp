@@ -1321,6 +1321,10 @@ export interface ClusterRegisterRequest {
   certificate_lifetime?: CertificateLifetime;
   /** Register a server that looks like one already registered. Only an Administrator may. */
   same_server_confirmed?: boolean;
+  /** One of the registration organizations. Absent, with no own_name, is the server's default. */
+  organization_id?: number;
+  /** Register it under the caller's own name, in no organization. */
+  own_name?: boolean;
   zone?: string;
   merchant_id?: string;
   location?: {
@@ -1463,6 +1467,27 @@ export interface ClusterRegisterResponse {
   certificate_expires_at?: string | null;
   /** Vault issued a shorter certificate than the lifetime chosen. */
   lifetime_shortened?: boolean;
+  /** Registration: the organization the cluster belongs to. */
+  organization_id?: number | null;
+  organization_name?: string | null;
+  /** Registration: the cluster is under the caller's own name. */
+  own_name?: boolean;
+}
+
+/** An organization a cluster can be registered into, or the caller's own name when there is no id. */
+export interface RegistrationPlace {
+  organization_id: number | null;
+  name: string | null;
+  /** The caller runs it, so they keep deciding about the cluster. */
+  runs: boolean;
+  /** Who added the caller, when they did not create it. */
+  added_by: string | null;
+}
+
+export interface RegistrationOrganizations {
+  /** Null when the caller has to say. */
+  default: RegistrationPlace | null;
+  options: RegistrationPlace[];
 }
 
 export interface ClusterAuthCheckRequest {

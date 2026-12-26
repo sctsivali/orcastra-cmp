@@ -2294,6 +2294,18 @@ export function useCertificateLifetimes(enabled = true) {
   });
 }
 
+/**
+ * Where a new cluster can belong. Read again each time the page opens: somebody else can add the
+ * caller to an organization, and the page names the destination before anything is registered.
+ */
+export function useRegistrationOrganizations() {
+  return useQuery({
+    queryKey: ["registration-organizations"],
+    queryFn: () => api.clusters.registrationOrganizations(),
+    staleTime: 0,
+  });
+}
+
 export function useCertificate(clusterId: string) {
   return useQuery({
     queryKey: ["certificate", clusterId],

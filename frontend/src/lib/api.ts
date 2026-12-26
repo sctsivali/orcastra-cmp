@@ -46,6 +46,7 @@ import {
   ClusterRegisterResponse,
   CertificateLifetime,
   CertificateLifetimeOptions,
+  RegistrationOrganizations,
   ClusterAuthCheckResponse,
   ClusterListResponse,
   ClusterInfo,
@@ -2421,6 +2422,11 @@ export const clusterAPI = {
   /** What the certificate lifetime picker offers, each with the date it reaches if issued now. */
   certificateLifetimes: async (): Promise<CertificateLifetimeOptions> => {
     return fetchAPI<CertificateLifetimeOptions>("/clusters/certificate-lifetimes");
+  },
+
+  /** Where the caller may register a cluster, and where it goes when nothing is picked. */
+  registrationOrganizations: async (): Promise<RegistrationOrganizations> => {
+    return fetchAPI<RegistrationOrganizations>("/clusters/registration-organizations");
   },
 
   updateLocation: async (clusterId: string, location: GeoLocation): Promise<ClusterLocationUpdateResponse> => {

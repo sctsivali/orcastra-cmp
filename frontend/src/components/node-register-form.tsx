@@ -22,6 +22,7 @@ import { toast } from "@/hooks/use-toast";
 import { formatDate, formatHypervisorType, generateIdentityName, hypervisorCli, isIncusType, trustPickupHint } from "@/lib/utils";
 import { ClusterStatus, APIError, type CertificateLifetime } from "@/types/api";
 import { CertificateLifetimeSelect } from "@/components/certificate-lifetime-select";
+import { RegistrationOrganizationSelect, useRegistrationOrganization } from "@/components/registration-organization-select";
 import { useRegisterCluster, useCheckClusterAuth, useFacilitySuggestions } from "@/hooks/use-lxd";
 import { loadRegionCatalog, resolveRegion, toGeoLocation } from "@/lib/regions/catalog";
 import { RegionPicker } from "@/components/regions/region-picker";
@@ -94,6 +95,7 @@ export function NodeRegisterForm() {
   // The values that were refused: "Register Anyway" confirms those, not what the form says since.
   const refusedDataRef = React.useRef<NodeRegisterFormData | null>(null);
   const [lifetime, setLifetime] = React.useState<CertificateLifetime | undefined>(undefined);
+  const organization = useRegistrationOrganization();
   
   const registerCluster = useRegisterCluster();
   const checkClusterAuth = useCheckClusterAuth();
@@ -108,6 +110,8 @@ export function NodeRegisterForm() {
     cluster_type?: string;  // Auto-detected: "LXD", "MicroCloud", or "Incus"
     certificate_expires_at?: string | null;
     lifetime_shortened?: boolean;
+    /** Who the cluster belongs to, as the server recorded it. */
+    belongsTo?: string;
   } | null>(null);
 
   const {
@@ -203,6 +207,7 @@ export function NodeRegisterForm() {
         location: locationData,
         // Nothing picked sends nothing, so the deployment's default applies exactly as before.
         ...(lifetime ? { certificate_lifetime: lifetime } : {}),
+        ...organization.fields,
         ...(sameServerConfirmed ? { same_server_confirmed: true } : {}),
       });
       setRefused(null);
@@ -219,6 +224,7 @@ export function NodeRegisterForm() {
         cluster_type: response.cluster_type ?? undefined,
         certificate_expires_at: response.certificate_expires_at,
         lifetime_shortened: response.lifetime_shortened,
+        belongsTo: response.organization_name ?? (response.own_name ? "your account only" : undefined),
       });
 
       if (response.success && response.certificate) {
@@ -311,6 +317,11 @@ export function NodeRegisterForm() {
                 <> The certificate is valid until {formatDate(registrationResult.certificate_expires_at)}.</>
               )}
             </CardDescription>
+            {registrationResult.belongsTo && (
+              <p className="break-words text-sm">
+                This cluster belongs to <span className="font-medium">{registrationResult.belongsTo}</span>.
+              </p>
+            )}
             {registrationResult.lifetime_shortened && (
               <p className="text-sm text-status-pending">
                 Vault issued a shorter certificate than the lifetime chosen: its PKI role caps how long a
@@ -415,7 +426,7 @@ export function NodeRegisterForm() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit((data) => submit(data))} className="space-y-6">
+          <form onSubmit={handleSubmit((data) => { if (organization.ready()) void submit(data); })} className="space-y-6">
             <div className="space-y-2">
               <Label htmlFor="cluster_id">
                 Cluster ID <span className="text-destructive">*</span>
@@ -544,6 +555,12 @@ export function NodeRegisterForm() {
                 </p>
               </div>
             </div>
+
+            <RegistrationOrganizationSelect
+              id="registration_organization"
+              {...organization.field}
+              disabled={isSubmitting}
+            />
 
             <CertificateLifetimeSelect
               id="certificate_lifetime"
