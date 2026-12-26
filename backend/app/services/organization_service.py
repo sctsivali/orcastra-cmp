@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.db_models import Organization, OrganizationMember, OrganizationCluster
+from app.services import member_removals
 from app.services.shared_cluster_audit import (
     assert_cluster_safe_to_share,
     serialize_cluster_share,
@@ -166,6 +167,9 @@ class OrganizationService:
         if not org:
             return False
         bound_clusters = sorted({binding.cluster_id for binding in org.clusters})
+        # important: its own row first, as member_removals.hold_rosters does. The cascade deletes the
+        # member rows before it, and a removal holding the one and waiting for the other would deadlock.
+        await self.db.execute(select(Organization.id).where(Organization.id == org_id).with_for_update())
         await self.db.delete(org)
         await self.db.commit()
         # Its bindings went with it, which moves who holds those clusters for every key's cached
@@ -191,6 +195,7 @@ class OrganizationService:
         self, org_id: int, user_email: str, role: str, invited_by: str
     ) -> OrganizationMember:
         """Add a member to an organization."""
+        await member_removals.hold_rosters(self.db, [org_id])
         # check for existing membership
         existing = await self.db.execute(
             select(OrganizationMember)
@@ -202,6 +207,7 @@ class OrganizationService:
         if existing.scalar_one_or_none():
             raise ValueError(f"User {user_email} is already a member of this organization")
 
+        await member_removals.cancel(self.db, org_id, user_email)
         member = OrganizationMember(
             organization_id=org_id,
             user_email=user_email,
@@ -231,16 +237,21 @@ class OrganizationService:
         await self.db.refresh(member)
         return member
 
-    async def remove_member(self, org_id: int, user_email: str) -> bool:
-        """Remove a member from an organization."""
+    async def remove_member(self, org_id: int, user_email: str, removed_by: str) -> bool:
+        """Remove a member from an organization, and from OrcaHub when it manages the organization."""
+        await member_removals.hold_rosters(self.db, [org_id])
         result = await self.db.execute(
             delete(OrganizationMember).where(
                 OrganizationMember.organization_id == org_id,
-                OrganizationMember.user_email == user_email,
-            )
+                func.lower(OrganizationMember.user_email) == user_email.strip().lower(),
+            ).returning(OrganizationMember.organization_id, OrganizationMember.user_email)
         )
+        removed = result.tuples().all()
+        await member_removals.record(self.db, removed, by=removed_by)
         await self.db.commit()
-        return result.rowcount > 0
+        if removed:
+            member_removals.log_removed(user_email, [org_id])
+        return bool(removed)
 
     # ------------------------------------------------------------------
     # Cluster binding

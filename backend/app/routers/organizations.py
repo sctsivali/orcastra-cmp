@@ -434,7 +434,7 @@ async def remove_member(
         if role != "admin":
             await refuse_a_synced_partner(db, member_email, org_id)
 
-        if not await svc.remove_member(org_id, member_email):
+        if not await svc.remove_member(org_id, member_email, removed_by=user.email):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
 
 

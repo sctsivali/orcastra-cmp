@@ -2,7 +2,7 @@
 
 OrcaHub used to pick the organization from the signing key, so a key that belongs to another one would
 have written there. The body carries the id, a key OrcaHub refuses for that organization is replaced by
-the next owner key, and a removal is sent once for every organization it left.
+the next owner key. When a removal is sent, and sent again, is services/member_removals.py.
 """
 
 import json
@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 import pytest
 
 from app.core.safe_http import SafeHTTPError
-from app.models.db_models import Organization, OrganizationMember, OrganizationOwnerKey
+from app.models.db_models import Organization, OrganizationOwnerKey
 from app.services import orcahub_sync
 from tests._sqlite_session import org_tables, sqlite_session
 
@@ -153,34 +153,26 @@ async def test_an_addition_that_put_nobody_in_place_is_not_a_success(hub: Hub) -
     hub.by_key["oak_one"] = {"data": {"synced": 0, "created": 0, "removed": 0, "skippedForSomeNewReason": [WHO]}}
     db = await _db(_org(1, "oak_one"))
     assert (await _add(db)).note
-    assert (await orcahub_sync.push_member_removal_to_orcahub(db, WHO, [1])).note is None, "nobody to remove there is an answer"
+    assert (await orcahub_sync.push_removal(_org(1, "oak_one"), [], WHO)).note is None, "nobody to remove there is an answer"
 
 
 # ── removals ───────────────────────────────────────────────────────────────────────────────────
 
-async def test_a_removal_is_sent_for_every_organization_it_left(hub: Hub) -> None:
-    """Two on one key, and one the person still sits in on the same key: each removal has its own id."""
-    db = await _db(_org(1, "oak_one"), _org(2, "oak_one"), _org(3, "oak_one"), _org(4, None),
-                   _org(5, "oak_five", source="local"),
-                   OrganizationMember(organization_id=3, user_email=WHO, role="partner"))
-    push = await orcahub_sync.push_member_removal_to_orcahub(db, WHO, [2, 1, 2, 4, 5])
-    assert push.delivered and push.note is None
-    assert sorted(hub.organizations) == ["ext-1", "ext-2"], "the organization they stay in hears nothing"
-    assert all(body["members"] == [{"email": WHO, "name": None, "role": "tenant", "action": "remove"}]
-               and set(body) == {"organizationExternalId", "members"} for _k, _u, body in hub.sent)
+async def test_a_removal_names_its_organization(hub: Hub) -> None:
+    push = await orcahub_sync.push_removal(_org(1, "oak_one"), [], WHO)
+    assert push == orcahub_sync.MemberPush(delivered=True)
+    assert [body for _key, _url, body in hub.sent] == [{
+        "organizationExternalId": "ext-1",
+        "members": [{"email": WHO, "name": None, "role": "tenant", "action": "remove"}],
+    }]
 
 
-async def test_one_failed_removal_does_not_stop_the_others(hub: Hub) -> None:
-    hub.by_key["oak_one"] = 500
-    db = await _db(_org(1, "oak_one"), _org(2, "oak_two"))
-    push = await orcahub_sync.push_member_removal_to_orcahub(db, WHO, [1, 2])
-    assert not push.delivered and push.note
-    assert sorted(hub.organizations) == ["ext-1", "ext-2"]
-
-
-async def test_a_removal_from_nothing_orcahub_manages_says_nothing(hub: Hub) -> None:
-    db = await _db(_org(1, None), _org(2, "oak_two", source="local"))
-    for org_ids in ([], [1, 2]):
-        push = await orcahub_sync.push_member_removal_to_orcahub(db, WHO, org_ids)
-        assert push.note is None
-    assert hub.sent == []
+@pytest.mark.parametrize("answer, refused", [
+    ({"data": {"synced": 0, "removed": 0, "errors": ["x"]}}, True),
+    ({"data": {"synced": 0, "removed": 0, "skippedAdmins": ["x"]}}, True),
+    (409, True), (401, True), (503, False), (b"", False),
+], ids=["rule", "platform-admin", "wrong-key", "unknown-key", "down", "unreadable"])
+async def test_a_refusal_is_told_apart_from_no_answer(hub: Hub, answer: Any, refused: bool) -> None:
+    hub.by_key["oak_one"] = answer
+    push = await orcahub_sync.push_removal(_org(1, "oak_one"), [], WHO)
+    assert push.refused is refused and push.note

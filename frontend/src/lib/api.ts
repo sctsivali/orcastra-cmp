@@ -67,6 +67,7 @@ import {
   OrganizationMember,
   OrganizationCluster,
   ClusterBindPreview,
+  MemberRemovalEntry,
   UserGroupEntry,
   UserGroupAssignRequest,
   UserGroupAssignResponse,
@@ -3140,6 +3141,7 @@ export const api = {
   // ── User Groups (Admin) ──
   userGroups: {
     list: () => fetchAPI<UserGroupEntry[]>("/user-groups"),
+    listRemovals: () => fetchAPI<MemberRemovalEntry[]>("/user-groups/removals"),
     assign: (data: UserGroupAssignRequest) =>
       fetchAPI<UserGroupAssignResponse>("/user-groups/assign", {
         method: "POST",

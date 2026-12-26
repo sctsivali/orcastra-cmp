@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.core.safe_http import SafeHTTPError
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.db_models import IdentityBinding, OrganizationMember
+from app.models.member_removal_models import TAKEN, MemberRemoval
 from app.services.cluster_access import delivery, requests, sweeper
 from tests._cluster_access_world import ASKER, ISSUER, SYNCED, SYNCED_RUNNER, maker, user, world
 
@@ -271,6 +272,51 @@ async def test_an_address_taken_by_another_account_is_not_sent(hub) -> None:
     await db.commit()
     await _tick(db, row)
     assert hub.sent == [] and (row.state, row.reason) == ("failed", "identity_changed")
+
+
+async def test_somebody_removed_after_the_approval_is_not_added_until_a_partner_asks_again(hub) -> None:
+    hub.default = 503
+    db, row = await _approved()
+    await _tick(db, row)
+    db.add(MemberRemoval(organization_id=row.organization_id, user_email=ASKER.upper(), requested_by="x",
+                         requested_at=datetime.now(timezone.utc)))
+    await db.commit()
+    hub.sent.clear()
+    await _tick(db, row)
+    assert (row.state, row.reason, hub.sent) == ("failed", "removed", [])
+
+    hub.default = OrcaHub().default
+    await requests.retry(db, user(SYNCED_RUNNER), row.id)
+    assert await db.scalar(select(MemberRemoval.id)) is None, "the partner wants them in the organization"
+    await _tick(db, row)
+    assert row.state == "waiting" and len(hub.sent) == 1
+
+
+async def test_retrying_after_a_removal_is_a_new_event_even_when_orcahub_had_added_them(hub) -> None:
+    """OrcaHub stored "added", so the same event would only repeat that and add nobody."""
+    db, row = await _approved()
+    await _tick(db, row)
+    before, moment = row.round, datetime.now(timezone.utc)
+    db.add(MemberRemoval(organization_id=row.organization_id, user_email=ASKER, requested_by="x", state=TAKEN,
+                         requested_at=moment, settled_at=moment))
+    await db.commit()
+    await _tick(db, row)
+    assert (row.outcome, row.reason) == ("added", "removed")
+    await requests.retry(db, user(SYNCED_RUNNER), row.id)
+    assert row.round == before + 1
+
+
+async def test_an_approval_after_the_removal_ends_its_wait(hub) -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "synced")
+    org_id = await db.scalar(select(OrganizationMember.organization_id).where(OrganizationMember.user_email == SYNCED_RUNNER))
+    db.add(MemberRemoval(organization_id=org_id, user_email=ASKER, requested_by="x",
+                         requested_at=datetime.now(timezone.utc)))
+    await db.commit()
+    await requests.approve(db, user(SYNCED_RUNNER), row.id, "full")
+    assert await db.scalar(select(MemberRemoval.id)) is None
+    await _tick(db, row)
+    assert row.state == "waiting"
 
 
 async def test_a_row_another_worker_holds_is_left_alone(hub) -> None:

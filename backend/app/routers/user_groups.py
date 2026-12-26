@@ -11,14 +11,15 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, check_read_only_mode, require_partner
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.models.db_models import OrganizationMember, Organization
-from app.services import account_sign_ins
+from app.models.member_removal_models import TAKEN, MemberRemoval
+from app.services import account_sign_ins, member_removals
 from app.services.authentik_role_reading import ENDED_REASONS
 from app.services.authentik_sync import get_authentik_sync
 from app.services.cluster_parties import run_rosters
@@ -114,6 +115,16 @@ class AssignRoleResponse(BaseModel):
     orcahub_note: Optional[str] = None
 
 
+class MemberRemovalEntry(BaseModel):
+    """A removal OrcaHub has not taken yet, or refused."""
+
+    user_email: str
+    organization_id: int
+    organization_name: str
+    state: str  # waiting | refused
+    requested_at: datetime
+
+
 class AuthentikSyncStatus(BaseModel):
     authentik_configured: bool
     authentik_reachable: bool
@@ -193,6 +204,29 @@ async def list_user_groups(
     return entries
 
 
+@router.get("/removals", response_model=list[MemberRemovalEntry])
+async def list_member_removals(
+    user: AuthenticatedUser = Depends(require_partner()),
+    db: AsyncSession = Depends(get_db),
+):
+    """List people removed here whom OrcaHub has not removed yet or refused to, newest first.
+
+    An Admin sees every organization; a Partner the ones it runs.
+    """
+    query = (
+        select(
+            MemberRemoval.user_email, MemberRemoval.organization_id, Organization.name.label("organization_name"),
+            MemberRemoval.state, MemberRemoval.requested_at,
+        )
+        .join(Organization, Organization.id == MemberRemoval.organization_id)
+        .where(MemberRemoval.state != TAKEN)
+        .order_by(MemberRemoval.requested_at.desc(), MemberRemoval.id)
+    )
+    if get_highest_role(resolve_roles(user)) != Role.ADMIN:
+        query = query.where(MemberRemoval.organization_id.in_(sorted(await run_rosters(db, user.email))))
+    return [MemberRemovalEntry(**row._mapping) for row in (await db.execute(query)).all()]
+
+
 @router.post("/assign", response_model=AssignRoleResponse, dependencies=[Depends(check_read_only_mode)])
 async def assign_user_role(
     body: AssignRoleRequest,
@@ -254,6 +288,7 @@ async def assign_user_role(
             )
 
         # add/update org membership
+        await member_removals.hold_rosters(db, [body.organization_id])
         existing = await db.execute(
             select(OrganizationMember).where(
                 OrganizationMember.organization_id == body.organization_id,
@@ -262,6 +297,7 @@ async def assign_user_role(
         )
         member = existing.scalars().first()
         member_role = body.role
+        await member_removals.cancel(db, body.organization_id, target_email)
         if member:
             member.role = member_role
         else:
@@ -323,29 +359,25 @@ async def remove_user_from_all(
     from sqlalchemy import delete
 
     kept: dict[int, str] = {}
-    if highest == Role.ADMIN:
-        # An admin removes the user from every organization.
-        removed = await db.execute(
-            delete(OrganizationMember)
-            .where(same_person)
-            .returning(OrganizationMember.organization_id)
-        )
-    else:
+    # An admin removes the user from every organization.
+    leaving = same_person
+    if highest != Role.ADMIN:
         # A partner removes only from the organizations it runs (created, or a partner row there).
         # important: OrcaHub owns the roster of an organization it synced and lets only a platform
         # admin remove a partner there, so the next sync would bring such a row back. Those rows
         # are kept and named, and the rest of the caller's organizations are still cleared.
         caller_orgs = await run_rosters(db, user.email)
         kept = await synced_partner_orgs(db, user_email, sorted(caller_orgs))
-        removed = await db.execute(
-            delete(OrganizationMember)
-            .where(
-                same_person,
-                OrganizationMember.organization_id.in_(sorted(caller_orgs - set(kept))),
-            )
-            .returning(OrganizationMember.organization_id)
-        )
-    removed_org_ids = sorted({row[0] for row in removed.all()})
+        leaving = and_(same_person, OrganizationMember.organization_id.in_(sorted(caller_orgs - set(kept))))
+    held = (await db.execute(select(OrganizationMember.organization_id).where(leaving))).scalars().all()
+    await member_removals.hold_rosters(db, held)
+    removed = await db.execute(
+        delete(OrganizationMember)
+        .where(same_person, OrganizationMember.organization_id.in_(sorted(held)))
+        .returning(OrganizationMember.organization_id, OrganizationMember.user_email)
+    )
+    removed_rows = [(row[0], row[1]) for row in removed.all()]
+    removed_org_ids = sorted({organization_id for organization_id, _address in removed_rows})
     if kept and not removed_org_ids:
         raise HTTPException(status_code=409, detail=synced_partner_refusal(user_email, list(kept.values())))
     # A removal reaches only the orgs the caller runs, which is also all its list shows; an
@@ -354,7 +386,11 @@ async def remove_user_from_all(
         raise HTTPException(
             status_code=404, detail=f"{user_email} is not a member of any organization you run"
         )
+    # important: in the same commit as the removal. It is sent below, and again by the sweep when this
+    # request ends first or OrcaHub does not answer.
+    removal_ids = await member_removals.record(db, removed_rows, by=user.email)
     await db.commit()
+    member_removals.log_removed(user_email, removed_org_ids)
 
     # remove from Authentik (only admin should do this globally)
     if highest == Role.ADMIN:
@@ -365,13 +401,11 @@ async def remove_user_from_all(
                 detail="Authentik role removal was not confirmed; retry this operation",
             )
 
-    # push removal to OrcaHub for the organizations just left (best-effort, as above)
-    orcahub_note = None
     try:
-        from app.services.orcahub_sync import push_member_removal_to_orcahub
-        orcahub_note = (await push_member_removal_to_orcahub(db, user_email, removed_org_ids)).note
+        orcahub_note = await member_removals.send_now(db, removal_ids)
     except Exception as e:
-        logger.warning(f"OrcaHub removal push failed (non-blocking): {e}")
+        logger.warning(f"OrcaHub removal push failed, the sweep sends it again: {e}")
+        orcahub_note = member_removals.NOT_TAKEN_YET
 
     if kept:
         return {

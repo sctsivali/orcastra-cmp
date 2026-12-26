@@ -6,10 +6,10 @@ Calls go to OrcaHub's external API, authenticated with the organization's API ke
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.api_key_expiry import classify_key
@@ -17,7 +17,7 @@ from app.core.safe_http import SafeHTTPError
 from app.services.orcahub_callbacks import post_to_app
 from app.models.db_models import Organization
 from app.services.integration_callback_url import bound_callback_url
-from app.services.organization_owners import owner_key_ids, owners_of
+from app.services.organization_owners import owner_key_ids
 
 logger = logging.getLogger(__name__)
 
@@ -123,12 +123,16 @@ class MemberPush:
 
     delivered: bool
     note: Optional[str] = None
+    # OrcaHub answered and will not do it, or knows none of the keys for this organization.
+    refused: bool = False
 
 
 NOT_MANAGED = MemberPush(delivered=False)
 NOT_DELIVERED = MemberPush(
     delivered=False, note="OrcaHub did not take this change. Make it in OrcaHub as well."
 )
+
+NO_KEY_FITS = replace(NOT_DELIVERED, refused=True)
 
 UNCONFIRMED = "OrcaHub did not confirm this change. Check this person in OrcaHub."
 
@@ -179,6 +183,7 @@ async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[D
         ],
     }).encode()
 
+    wrong_keys = 0
     async for creds in orcahub_credentials_in_turn(org, owner_keys):
         try:
             _status, head = await post_to_app(
@@ -194,6 +199,7 @@ async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[D
             logger.error("OrcaHub member push for org %s failed on key %s: %s", org.id, creds["api_key_id"], e)
             # Only these say the key is the wrong one and nothing was written.
             if e.status_code in (401, 409):
+                wrong_keys += 1
                 continue
             return NOT_DELIVERED
         except Exception as e:  # noqa: BLE001 - the change is already saved here
@@ -206,8 +212,9 @@ async def _push_to(org: Organization, owner_keys: Sequence[str], members: List[D
             len(members), org.id, data.get("synced", 0), data.get("removed", 0),
             [field for field, _note in _LEFT_OUT if data.get(field)],
         )
-        return MemberPush(delivered=True, note=note)
-    return NOT_DELIVERED
+        return MemberPush(delivered=True, note=note, refused=any(data.get(field) for field, _note in _LEFT_OUT))
+    # A key that could not be read may be the right one, so only a full round of refusals is an answer.
+    return NO_KEY_FITS if wrong_keys == len({org.api_key_id, *filter(None, owner_keys)}) else NOT_DELIVERED
 
 
 async def push_members_to_orcahub(
@@ -223,38 +230,6 @@ async def push_members_to_orcahub(
     return await _push_to(org, await owner_key_ids(db, org.id), members)
 
 
-async def push_member_removal_to_orcahub(
-    db: AsyncSession,
-    user_email: str,
-    org_ids: List[int],
-) -> MemberPush:
-    """Tell OrcaHub a user left the given organizations, one call for each that it manages.
-
-    important: only the organizations the removal left. A "remove" sent to every keyed OrcaHub
-    organization would let a partner clearing a tenant from its own organization also drop that
-    person from another partner's organization on the next sync.
-    """
-    if not org_ids:
-        return NOT_MANAGED
-    result = await db.execute(
-        select(Organization).where(
-            and_(
-                Organization.id.in_(sorted(set(org_ids))),
-                Organization.source == "orcahub",
-                Organization.api_key_id.isnot(None),
-            )
-        ).order_by(Organization.id)
-    )
-    orgs = result.scalars().all()
-    owners = await owners_of(db, [org.id for org in orgs])
-    # Side by side: one after another, an OrcaHub that does not answer would hold the request for its
-    # whole timeout once per organization.
-    pushes = await asyncio.gather(*(
-        _push_to(
-            org, [row.api_key_id for row in owners.get(org.id, [])], [{"email": user_email, "action": "remove"}]
-        )
-        for org in orgs
-    ))
-    return next((push for push in pushes if not push.delivered), None) or next(
-        (push for push in pushes if push.note), MemberPush(delivered=bool(pushes))
-    )
+async def push_removal(org: Organization, owner_keys: Sequence[str], user_email: str) -> MemberPush:
+    """Tell OrcaHub that a person left one organization (services/member_removals.py decides when)."""
+    return await _push_to(org, owner_keys, [{"email": user_email, "action": "remove"}])

@@ -29,6 +29,8 @@ const REASONS: Record<string, string> = {
   email_case:
     "OrcaHub spells their email address with different capital letters, so the two accounts do not match. Ask an OrcaHub administrator.",
   identity_changed: "This email address now belongs to another account than the one that asked. Close the request.",
+  removed:
+    "They were removed from this organization after the approval. Press Retry only if they should be in it again.",
   cluster_changed: "The cluster was registered again after this request. Close it; they can ask again.",
 };
 

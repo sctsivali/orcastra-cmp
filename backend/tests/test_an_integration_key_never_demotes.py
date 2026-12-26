@@ -239,10 +239,22 @@ async def test_admin_removal_route_reports_unconfirmed_authentik_revoke(
     class Deleted:
         @staticmethod
         def all() -> list:
-            return [(1,)]
+            return [(1, "tenant@example.test")]
+
+    class Ids:
+        def __init__(self, *ids: int) -> None:
+            self.ids = list(ids)
+
+        def scalars(self) -> "Ids":
+            return self
+
+        def all(self) -> list:
+            return self.ids
 
     class FakeDb:
-        execute = AsyncMock(return_value=Deleted())
+        # The organizations they are in, the rows removed, and which of those OrcaHub manages: none.
+        execute = AsyncMock(side_effect=[Ids(1), Deleted(), Ids()])
+        flush = AsyncMock()
         commit = AsyncMock()
 
     monkeypatch.setattr(user_groups, "resolve_roles", lambda _user: [Role.ADMIN])

@@ -3024,6 +3024,15 @@ export interface UserGroupAssignResponse {
   orcahub_note: string | null;
 }
 
+/** A person removed here: OrcaHub has not taken the removal yet (`waiting`), or will not (`refused`). */
+export interface MemberRemovalEntry {
+  user_email: string;
+  organization_id: number;
+  organization_name: string;
+  state: "waiting" | "refused";
+  requested_at: string;
+}
+
 /** `kept` names the OrcaHub-synced organizations whose partner row only an admin may remove. */
 export interface UserGroupRemoveResponse {
   detail: string;

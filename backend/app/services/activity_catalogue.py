@@ -300,6 +300,9 @@ ACTION_CATEGORIES = {
     "project.access.revoke": EventCategory.ADMIN,
     "tenant.rule.orphan_detected": EventCategory.ADMIN,
     "tenant.rule.remove": EventCategory.ADMIN,
+    # Who left an organization, and what OrcaHub answered (services/member_removals.py).
+    "organization.member.remove": EventCategory.ADMIN,
+    "organization.member.remove_delivered": EventCategory.ADMIN,
     # Branding (services/branding/store.py, provider_link.py)
     "organization.branding.update": EventCategory.SETTINGS,
     "organization.branding.reset": EventCategory.SETTINGS,

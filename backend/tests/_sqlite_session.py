@@ -171,7 +171,8 @@ def installation_rows(db: "AsyncSessionFacade", *claims: tuple) -> "AsyncSession
 
 def org_tables() -> tuple:
     """Organization, the two tables its relationships load eagerly, the assignment table a member
-    delete cascades to through the ORM, and the owner set every claimed organization has."""
+    delete cascades to through the ORM, the owner set every claimed organization has, and the removals
+    OrcaHub has not taken yet."""
     from app.models.db_models import (
         Organization,
         OrganizationCluster,
@@ -179,5 +180,9 @@ def org_tables() -> tuple:
         OrganizationOwnerKey,
         TenantPolicyAssignment,
     )
+    from app.models.member_removal_models import MemberRemoval
 
-    return (Organization, OrganizationMember, OrganizationCluster, TenantPolicyAssignment, OrganizationOwnerKey)
+    return (
+        Organization, OrganizationMember, OrganizationCluster, TenantPolicyAssignment, OrganizationOwnerKey,
+        MemberRemoval,
+    )

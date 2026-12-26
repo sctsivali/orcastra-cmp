@@ -144,6 +144,8 @@ AUDIT_ACTION_WORDING: Dict[str, str] = {
     "organization.branding.provider.set": "Setting the branding provider of organization",
     "organization.branding.reset": "Resetting the branding of organization",
     "organization.branding.update": "Updating the branding of organization",
+    "organization.member.remove": "Removing a member from organization",
+    "organization.member.remove_delivered": "Sending a member removal to OrcaHub for organization",
     "project.access.grant": "Granting access to project",
     "project.access.revoke": "Revoking access to project",
     "rbac.access_denied": "Access refused",

@@ -1,5 +1,7 @@
 """Carry approved requests to OrcaHub, wait for the member row, and end what nobody answered.
 
+The same loop sends removals OrcaHub has not taken yet (services/member_removals.py).
+
 Every worker runs this loop. A row is leased with FOR UPDATE SKIP LOCKED, so one worker sends it, and a
 lease a dead worker left runs out. Nothing is held open while OrcaHub is called: the answer is applied
 only when the row is still the one that was sent, because a person may have closed it meanwhile.
@@ -22,6 +24,7 @@ from app.models.cluster_access_models import VIEW, ClusterAccessRequest, Cluster
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import Organization, OrganizationCluster
 from app.services.activity_logger import get_activity_logger
+from app.services import member_removals
 from app.services.cluster_access import delivery
 from app.services.cluster_access.common import aware, identity_changed, member_role, now
 from app.services.cluster_generations import active_registration
@@ -139,6 +142,10 @@ async def _advance(session_maker: Callable[[], Any], request_id: str) -> None:
             return await _fail(db, row, "identity_changed")
         if await member_role(db, organization.id, row.requester_email) in RUNNING_ROLES:
             return await _complete(db, row)
+        if row.decided_at and await member_removals.removed_after(
+            db, organization.id, row.requester_email, aware(row.decided_at)
+        ):
+            return await _fail(db, row, "removed")
         reason = _gave_up(row, now())
         if reason is not None:
             return await _fail(db, row, reason)
@@ -246,6 +253,10 @@ async def expire_and_prune(session_maker: Callable[[], Any]) -> None:
         await db.commit()
 
 
+_STEPS = (sweep_once, member_removals.sweep)
+_HOUSEKEEPING = (expire_and_prune, member_removals.prune)
+
+
 async def _loop(session_maker: Callable[[], Any], interval: float) -> None:
     assert _wake is not None
     # Jittered so workers started together do not claim in lockstep.
@@ -253,15 +264,14 @@ async def _loop(session_maker: Callable[[], Any], interval: float) -> None:
     ticks = 0
     while True:
         _wake.clear()
-        try:
-            await sweep_once(session_maker)
-            if ticks % HOUSEKEEPING_EVERY_TICKS == 0:
-                await expire_and_prune(session_maker)
-            ticks += 1
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - a database blip must not end the loop
-            logger.warning("Cluster access sweep failed", exc_info=True)
+        for step in _STEPS + (_HOUSEKEEPING if ticks % HOUSEKEEPING_EVERY_TICKS == 0 else ()):
+            try:
+                await step(session_maker)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a database blip must not end the loop
+                logger.warning("Cluster access sweep failed in %s", step.__name__, exc_info=True)
+        ticks += 1
         try:
             await asyncio.wait_for(_wake.wait(), timeout=interval)
         except asyncio.TimeoutError:

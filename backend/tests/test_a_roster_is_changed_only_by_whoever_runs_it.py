@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app.core.auth import AuthenticatedUser
 from app.models.db_models import Organization, OrganizationMember
 from app.routers import organizations, user_groups
-from app.services import orcahub_sync, organization_roster
+from app.services import member_removals, orcahub_sync, organization_roster
 from app.services.organization_service import OrganizationService
 from tests._sqlite_session import org_tables, sqlite_session
 
@@ -83,16 +83,16 @@ def fenced(monkeypatch: pytest.MonkeyPatch) -> List[int]:
 def pushes(monkeypatch: pytest.MonkeyPatch) -> List[str]:
     sent: List[str] = []
 
-    async def _push(_db: Any, email: str, _org_ids: List[int]) -> orcahub_sync.MemberPush:
+    async def _push(_org: Any, _owner_keys: Any, email: str) -> orcahub_sync.MemberPush:
         sent.append(email)
-        return orcahub_sync.MemberPush(delivered=True, note=NOTE)
+        return orcahub_sync.MemberPush(delivered=True, note=NOTE, refused=True)
 
     class _Authentik:
         async def remove_user_from_all_roles(self, email: str) -> bool:
             sent.append(f"authentik:{email}")
             return True
 
-    monkeypatch.setattr(orcahub_sync, "push_member_removal_to_orcahub", _push)
+    monkeypatch.setattr(member_removals, "push_removal", _push)
     monkeypatch.setattr(user_groups, "get_authentik_sync", lambda: _Authentik())
     return sent
 
@@ -181,11 +181,12 @@ async def test_an_admin_still_changes_an_orcahub_roster() -> None:
 async def test_a_removal_keeps_only_the_orcahub_partner_rows_and_names_them(pushes: List[str]) -> None:
     db = await _db()
     answer = await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
-    assert answer["kept"] == ["synced"] and answer["orcahub_note"] == NOTE
+    assert answer["kept"] == ["synced"]
+    assert answer["orcahub_note"] is None, "nobody left an organization OrcaHub holds a key for"
     assert "synced" in answer["detail"] and "Orcastra admin" in answer["detail"]
     assert CO not in await _members(db, 1) and CO not in await _members(db, 3)
     assert CO in await _members(db, 2)
-    assert pushes == [CO]
+    assert pushes == []
 
 
 async def test_a_removal_that_only_meets_orcahub_partner_rows_is_refused(pushes: List[str]) -> None:

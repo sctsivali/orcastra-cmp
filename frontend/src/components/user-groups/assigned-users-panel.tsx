@@ -31,6 +31,7 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { TenantAccessDialog } from "@/components/tenant-access-dialog";
+import { MemberRemovalsNotice } from "@/components/user-groups/member-removals-notice";
 import { ResetIdentityDialog } from "@/components/user-groups/reset-identity-dialog";
 import { api, integrationsAPI } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
@@ -285,6 +286,7 @@ function AssignedUsersPanelContent() {
         </div>
       </CardHeader>
       <CardContent>
+        <MemberRemovalsNotice />
         {usersLoading ? (
           <div className="flex items-center justify-center py-12" role="status">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />

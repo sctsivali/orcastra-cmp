@@ -22,7 +22,7 @@ from app.models.cluster_access_models import (
     FULL, OPEN_STATES, VIEW, ClusterAccessRequest, ClusterViewer,
 )
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
-from app.services import same_server
+from app.services import member_removals, same_server
 from app.services.activity_logger import get_activity_logger
 from app.services.cluster_access import sweeper
 from app.services.cluster_access.common import (
@@ -350,6 +350,8 @@ async def _give_full(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest
                 409, "not_connected",
                 f"{holder.organization_name} is no longer connected to OrcaHub, so nobody can be added to it.",
             )
+        await member_removals.hold_rosters(db, [organization_id])
+        await member_removals.cancel(db, organization_id, row.requester_email)
         _decide(row, user, holder, FULL)
         await _send(db, row)
         return
@@ -418,6 +420,8 @@ async def decline(db: Any, user: AuthenticatedUser, request_id: str) -> ClusterA
 
 def starts_a_new_round(row: ClusterAccessRequest) -> bool:
     """Whether OrcaHub stored an answer that the same event would only repeat."""
+    if row.reason == "removed":
+        return True
     if row.outcome == "refused":
         return row.reason != "organization_mismatch"
     return row.outcome == "invited" or (row.outcome == "already_member" and row.reason == "lower_role")
@@ -448,6 +452,8 @@ async def retry(db: Any, user: AuthenticatedUser, request_id: str) -> ClusterAcc
             403, "needs_partner",
             f"OrcaHub manages {holder.organization_name}, so only one of its partners can give Full Access.",
         )
+    await member_removals.hold_rosters(db, [holder.organization_id])
+    await member_removals.cancel(db, holder.organization_id, row.requester_email)
     new_round = starts_a_new_round(row)
     row.round += 1 if new_round else 0
     _decide(row, user, holder, FULL)

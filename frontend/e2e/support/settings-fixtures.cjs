@@ -22,6 +22,7 @@ async function installSettingsFixtures(page, role, options = {}) {
     "/integrations/capabilities": { capabilities: [], application_types: [] },
     "/integrations/organizations": [],
     "/user-groups": [],
+    "/user-groups/removals": [],
     "/user-groups/sync-status": { authentik_configured: false, authentik_reachable: false, groups_exist: false, details: "Fixture identity provider is disabled" },
     "/tenant-access/policies": { policies: [], total: 0 },
     "/clusters": { clusters: [], total: 0 },
