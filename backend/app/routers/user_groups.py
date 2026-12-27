@@ -297,7 +297,8 @@ async def assign_user_role(
         )
         member = existing.scalars().first()
         member_role = body.role
-        await member_removals.cancel(db, body.organization_id, target_email)
+        cancelled = await member_removals.cancel(db, body.organization_id, target_email)
+        previous_role = member.role if member else None
         if member:
             member.role = member_role
         else:
@@ -308,6 +309,10 @@ async def assign_user_role(
                 invited_by=user.email,
             ))
         await db.commit()
+        if previous_role != member_role or cancelled:
+            member_removals.log_let_in(
+                target_email, body.organization_id, member_role, was=previous_role, removal_cancelled=cancelled,
+            )
 
     # push to Authentik
     sync_svc = get_authentik_sync()

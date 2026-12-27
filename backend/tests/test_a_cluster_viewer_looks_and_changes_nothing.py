@@ -14,7 +14,15 @@ from app.core import org_scope
 from app.core.request_context import RequestContext, set_request_context
 from app.models.cluster_access_models import ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
-from app.models.db_models import Organization, OrganizationCluster, TenantAccessPolicy, TenantPolicyRule
+from app.models.db_models import (
+    Organization,
+    OrganizationCluster,
+    TenantAccessPolicy,
+    TenantPolicyRule,
+)
+from app.models.task_journal_models import ClusterLog
+from app.routers import tasks
+from app.services.task_journal import present
 from tests._cluster_access_world import ASKER, LOCAL, LONER, RUNNER, SECOND, STRANGER, user, world
 
 
@@ -343,3 +351,105 @@ async def test_who_opened_a_session_or_broke_the_glass_is_not_a_viewers_to_read(
         for c in console._session_audit_org_conditions()
     )
     assert "'own'" in written and "'lab'" not in written
+
+
+@pytest.mark.parametrize("kind", ["vms", "volumes", "profiles"])
+async def test_a_list_cuts_the_config_of_the_viewed_cluster_only(kind) -> None:
+    """A list goes through its own function, so the cut of one row says nothing about a page of them."""
+    from app.core import host_detail
+    from app.models.schemas import VMInfo, VMListResponse
+    from app.routers.profiles import ProfileInfo, ProfileListResponse
+    from app.routers.storage_volumes import StorageVolumeInfo, StorageVolumeListResponse
+
+    row, listing, cut, place = {
+        "vms": (VMInfo, VMListResponse, host_detail.vm_list_for_tier, "host"),
+        "volumes": (StorageVolumeInfo, StorageVolumeListResponse, host_detail.volume_list_for_tier, "node"),
+        "profiles": (ProfileInfo, ProfileListResponse, host_detail.profile_list_for_tier, "node"),
+    }[kind]
+    await _scope(await _world(), user(ASKER))
+    secret = {"user.token": "hunter2", "cloud-init.user-data": "password: hunter2"}
+    rows = [row.model_construct(name="one", config=dict(secret), devices={"eth0": {"user.note": "hunter2"}},
+                                expanded_devices=None, **{place: cluster}) for cluster in ("lab", "mine")]
+    page = listing.model_construct(total=2, **{kind: rows})
+    viewed, own = getattr(cut(page, "partner"), kind)
+    assert "hunter2" not in repr(viewed.model_dump(warnings=False))
+    assert own.config == secret
+
+
+async def test_a_viewer_let_in_by_the_seller_sees_its_sales_and_nobody_elses() -> None:
+    """On a shared cluster a sale belongs to the side of the key that made it."""
+    db = await _world("shared")
+    db.add_all([
+        Organization(id=20, name="Ours sold", slug="ours-sold", source="orcahub", external_id="b-1",
+                     api_key_id="oak_ours", created_by=RUNNER),
+        Organization(id=21, name="Theirs sold", slug="theirs-sold", source="orcahub", external_id="b-2",
+                     api_key_id="oak_theirs", created_by="other-minter@example.test"),
+    ])
+    await db.commit()
+    db.add_all([
+        OrganizationCluster(organization_id=20, cluster_id="shared"),
+        OrganizationCluster(organization_id=21, cluster_id="shared"),
+        TenantAccessPolicy(id=30, organization_id=20, name="ours-sold", created_by="system"),
+        TenantAccessPolicy(id=31, organization_id=21, name="theirs-sold", created_by="system"),
+        TenantPolicyRule(policy_id=30, cluster_id="shared", project_name="our-customer", permissions=["view"]),
+        TenantPolicyRule(policy_id=31, cluster_id="shared", project_name="their-customer", permissions=["view"]),
+    ])
+    await db.commit()
+    await _scope(db, user(ASKER))
+    assert org_scope.visible_projects_for("shared") == {"default", "our-customer"}
+
+
+# ── who did what there ─────────────────────────────────────────────────────────────────────────
+
+
+def _log(cluster, actor="customer@buyer.example", kind="user", **fields):
+    return {"id": 1, "ts": datetime.now(timezone.utc), "kind": "audit", "severity": "info", "cluster_id": cluster,
+            "project": "customer-1", "resource_type": "instance", "resource_name": "vm",
+            "action": "integration.instance.console_open", "message": "Opened", "actor_email": actor,
+            "actor_role": "partner", "actor_kind": kind, "api_key_id": "oak_1", "result": "success",
+            "request_id": "r-1", "target_organization_id": 1,
+            "details": {"claimed_user_email": "customer@buyer.example", "image": "ubuntu"}, **fields}
+
+
+@pytest.mark.parametrize("kind,label", [("user", "Another user"), ("external", "Another user"),
+                                        ("api_key", "An integration"), ("system", None)])
+async def test_the_activity_of_a_viewed_cluster_names_nobody(kind, label) -> None:
+    db = await _world()
+    await _scope(db, user(ASKER))
+    row = present.log_row(_log("lab", kind=kind), tier="partner", caller_email=ASKER)
+    assert (row["actor_email"], row["api_key_id"], row["actor_label"]) == (None, None, label)
+    assert row["details"] == {"image": "ubuntu"} and "buyer.example" not in str(row)
+    assert row["message"] and row["resource_name"] == "vm", "what happened stays readable"
+
+
+async def test_a_task_there_names_nobody_either() -> None:
+    db = await _world()
+    await _scope(db, user(ASKER))
+    moment = datetime.now(timezone.utc)
+    task = {**_log("lab"), "seq": 1, "status": "success", "created_at": moment, "updated_at": moment,
+            "metadata": {"requestor": {"username": "staff@example.test", "protocol": "oidc"}, "note": "x", "image": "a"}}
+    row = present.task_row(task, tier="partner", caller_email=ASKER)
+    assert (row["actor_email"], row["requestor"], row["metadata"]) == (None, None, {"image": "a"})
+    own = present.task_row({**task, "actor_email": ASKER}, tier="partner", caller_email=ASKER)
+    assert own["actor_email"] == ASKER
+
+
+async def test_a_cluster_they_hold_keeps_its_names() -> None:
+    db = await _world()
+    await _scope(db, user(RUNNER))
+    row = present.log_row(_log("lab"), tier="partner", caller_email=RUNNER)
+    assert row["actor_email"] == "customer@buyer.example" and row["details"]["claimed_user_email"]
+
+
+async def test_the_actor_filter_does_not_confirm_a_name_there() -> None:
+    db = await _world()
+    await _scope(db, user(ASKER))
+
+    def where(actor):
+        return " AND ".join(str(term.compile(compile_kwargs={"literal_binds": True}))
+                            for term in tasks.by_actor(ClusterLog, actor, user(ASKER)))
+
+    assert "NOT IN ('lab')" in where("customer@buyer.example")
+    assert "NOT IN" not in where("me") and "NOT IN" not in where(ASKER) and where(None) == ""
+    await _scope(db, user(RUNNER))
+    assert "NOT IN" not in where("customer@buyer.example")

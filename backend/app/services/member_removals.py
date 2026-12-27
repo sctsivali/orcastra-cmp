@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 from fastapi import HTTPException
 from sqlalchemy import and_, delete, func, or_, select
 
+from app.models.cluster_access_models import ClusterViewer
 from app.models.db_models import Organization
 from app.models.member_removal_models import REFUSED, TAKEN, WAITING, MemberRemoval
 from app.services.activity_logger import get_activity_logger
@@ -76,12 +77,14 @@ async def hold_rosters(db: Any, organization_ids: Iterable[int]) -> None:
 
 
 async def record(db: Any, removed: Iterable[Tuple[int, str]], *, by: Optional[str]) -> List[int]:
-    """Store the removal of these member rows, by organization and address, where OrcaHub manages the
-    organization. The caller commits it with the removal.
+    """End what these members had, by organization and address, and store the removal where OrcaHub
+    manages the organization. The caller commits it with the removal.
 
     important: the address as the row spelled it, not as somebody typed it. OrcaHub compares letter
     case, and answers a spelling it does not know as if the person were gone.
     """
+    removed = list(removed)
+    await end_view_only(db, removed)
     spelled: Dict[int, str] = {}
     for organization_id, address in sorted(removed, key=lambda row: row[1] == row[1].lower()):
         spelled[organization_id] = address
@@ -109,6 +112,19 @@ async def record(db: Any, removed: Iterable[Tuple[int, str]], *, by: Optional[st
         rows.append(row)
     await db.flush()
     return [row.id for row in rows]
+
+
+async def end_view_only(db: Any, removed: Iterable[Tuple[int, str]]) -> None:
+    """End the View Only these organizations gave the people who leave them.
+
+    important: a grant sleeps while its holder is a member, so it would open the cluster again right
+    after the removal.
+    """
+    for organization_id, address in removed:
+        await db.execute(delete(ClusterViewer).where(
+            ClusterViewer.organization_id == organization_id,
+            func.lower(ClusterViewer.user_email) == address.strip().lower(),
+        ))
 
 
 async def _row(db: Any, organization_id: int, user_email: str) -> Optional[MemberRemoval]:
@@ -173,11 +189,14 @@ async def removed_after(db: Any, organization_id: int, user_email: str, moment: 
     return row is not None and row.state != REFUSED and aware(row.requested_at) > moment
 
 
-async def cancel(db: Any, organization_id: int, user_email: str) -> None:
-    """Somebody lets the person in again. Refused while the removal is on its way to OrcaHub."""
+async def cancel(db: Any, organization_id: int, user_email: str) -> bool:
+    """Somebody lets the person in again. Refused while the removal is on its way to OrcaHub.
+
+    Returns whether a removal was still waiting.
+    """
     row = await _row(db, organization_id, user_email)
     if row is None:
-        return
+        return False
     lease = aware(row.lease_until)
     if lease is not None and lease > now():
         # important: OrcaHub could apply the removal after the addition that follows this.
@@ -185,7 +204,9 @@ async def cancel(db: Any, organization_id: int, user_email: str) -> None:
             "error": "member_removal_in_progress",
             "message": "OrcaHub is being told right now that this person was removed. Try again in a minute.",
         })
+    waiting = row.state == WAITING
     await db.delete(row)
+    return waiting
 
 
 async def _claim(db: Any, limit: int, *criteria: Any) -> List[MemberRemoval]:
@@ -288,6 +309,24 @@ def log_removed(user_email: str, organization_ids: Iterable[int]) -> None:
             target_organization_id=organization_id,
             details={"member": user_email},
         )
+
+
+def log_let_in(
+    user_email: str, organization_id: int, role: str, *, was: Optional[str] = None, removal_cancelled: bool = False
+) -> None:
+    """One record of who gave somebody a place in an organization, or another role there."""
+    details = {"member": user_email, "role": role}
+    if was is not None:
+        details["previous_role"] = was
+    if removal_cancelled:
+        details["removal_cancelled"] = True
+    activity_logger.log_activity(
+        action="organization.member.add" if was is None else "organization.member.role",
+        target_type="organization",
+        target_id=str(organization_id),
+        target_organization_id=organization_id,
+        details=details,
+    )
 
 
 async def send_now(db: Any, removal_ids: Sequence[int]) -> Optional[str]:

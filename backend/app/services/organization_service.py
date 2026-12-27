@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.models.cluster_access_models import ClusterAccessRequest
 from app.models.db_models import Organization, OrganizationMember, OrganizationCluster
 from app.services import member_removals
 from app.services.shared_cluster_audit import (
@@ -167,8 +168,13 @@ class OrganizationService:
         if not org:
             return False
         bound_clusters = sorted({binding.cluster_id for binding in org.clusters})
-        # important: its own row first, as member_removals.hold_rosters does. The cascade deletes the
-        # member rows before it, and a removal holding the one and waiting for the other would deadlock.
+        # important: its access requests, then its own row, in the order an answer takes them
+        # (cluster_access/requests.py). The cascade reaches requests and members before that row, and
+        # somebody holding the one while waiting for the other would deadlock.
+        await self.db.execute(
+            select(ClusterAccessRequest.id).where(ClusterAccessRequest.organization_id == org_id)
+            .order_by(ClusterAccessRequest.id).with_for_update()
+        )
         await self.db.execute(select(Organization.id).where(Organization.id == org_id).with_for_update())
         await self.db.delete(org)
         await self.db.commit()
@@ -207,7 +213,7 @@ class OrganizationService:
         if existing.scalar_one_or_none():
             raise ValueError(f"User {user_email} is already a member of this organization")
 
-        await member_removals.cancel(self.db, org_id, user_email)
+        cancelled = await member_removals.cancel(self.db, org_id, user_email)
         member = OrganizationMember(
             organization_id=org_id,
             user_email=user_email,
@@ -217,6 +223,7 @@ class OrganizationService:
         self.db.add(member)
         await self.db.commit()
         await self.db.refresh(member)
+        member_removals.log_let_in(user_email, org_id, role, removal_cancelled=cancelled)
         return member
 
     async def update_member_role(
@@ -232,9 +239,11 @@ class OrganizationService:
         member = result.scalar_one_or_none()
         if not member:
             return None
-        member.role = new_role
+        previous_role, member.role = member.role, new_role
         await self.db.commit()
         await self.db.refresh(member)
+        if previous_role != new_role:
+            member_removals.log_let_in(user_email, org_id, new_role, was=previous_role)
         return member
 
     async def remove_member(self, org_id: int, user_email: str, removed_by: str) -> bool:

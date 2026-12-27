@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator, Optional
 
 from app.core.auth import AuthenticatedUser
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
-from app.models.cluster_registration_models import ClusterRegistration
+from app.models.cluster_registration_models import ClusterRegistration, ClusterRegistrationAdoption
 from app.models.db_models import (
     IdentityBinding,
     Organization,
@@ -43,7 +43,9 @@ def admin() -> AuthenticatedUser:
 
 async def world() -> Any:
     db = with_json_tables(
-        sqlite_session(*org_tables(), ClusterRegistration, ClusterAccessRequest, ClusterViewer, IdentityBinding),
+        sqlite_session(
+            *org_tables(), ClusterRegistration, ClusterRegistrationAdoption, IdentityBinding,
+        ),
         TenantAccessPolicy, TenantPolicyRule,
     )
     db.add_all([
@@ -70,6 +72,7 @@ async def world() -> Any:
     ])
     # The first request a token makes binds its address to its account (services/identity_binding.py).
     db.add(IdentityBinding(issuer=ISSUER, email=ASKER.lower(), subject=f"sub-{ASKER.lower()}"))
+    db.add(ClusterRegistrationAdoption(id=1, adopted=0))
     for cluster in ("lab", "synced", "alone", "shared", "sold"):
         db.add(ClusterRegistration(cluster_id=cluster, registration_id=f"reg-{cluster}"))
     await db.commit()

@@ -5,6 +5,8 @@ Whoever is refused is not told the other cluster's name unless they already reac
 Administrator may register the server anyway.
 """
 
+import asyncio
+import threading
 import types
 
 import pytest
@@ -15,6 +17,7 @@ from app.models.schemas import ClusterRegisterRequest
 from app.routers import cluster_registration
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
 from app.services import same_server
+from app.services.lxd_cert_manager import LXDCertificateManager
 from app.services.lxd_certs import pinning
 from app.services.task_journal.vocabulary import LOG_SUPPRESSED_ACTIONS
 from tests._cluster_access_world import (
@@ -408,3 +411,22 @@ def test_the_trust_check_records_which_server_trusted_it(vault, monkeypatch, bef
     )
     assert cluster_registration._authenticate_cluster("fresh", certs).authenticated
     assert vault.metadata("fresh")[pinning.CONFIRMED_FIELD] == OTHER_CERT
+
+
+async def test_a_registration_that_died_halfway_does_not_block_the_server(register, vault) -> None:
+    """Vault kept the record, the database rolled back, and nobody holds the cluster."""
+    vault.add("half", ELSEWHERE, trusted=False, **{pinning.SEEN_FIELD: OTHER_CERT})
+    assert (await register(await world(), user(STRANGER), "second-try", ELSEWHERE)).success
+
+
+async def test_reading_the_registered_servers_has_one_deadline(register, vault, monkeypatch) -> None:
+    """A slow Vault would otherwise hold the lock on this server for every record in turn."""
+    monkeypatch.setattr(same_server, "READ_SECONDS", 0.05)
+    release = threading.Event()
+    monkeypatch.setattr(LXDCertificateManager, "stored_metadata", lambda *_a: release.wait(5) and {})
+    try:
+        with pytest.raises(HTTPException) as caught:
+            await asyncio.wait_for(register(await world(), user(STRANGER), "new", ELSEWHERE), 2)
+    finally:
+        release.set()
+    assert caught.value.status_code == 503

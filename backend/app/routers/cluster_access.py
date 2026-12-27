@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import AuthenticatedUser, check_read_only_mode, require_partner
-from app.models.schemas import cluster_endpoint
+from app.models.schemas import CLUSTER_ID_MAX, CLUSTER_ID_PATTERN, cluster_endpoint
 from app.routers.cluster_registration import get_cert_manager
 from app.services.cluster_access import listing, requests
 from app.services.registration_budget import spend_registration_budget
@@ -25,7 +25,8 @@ RequestId = Annotated[str, Path(min_length=36, max_length=36, pattern=r"^[0-9a-f
 
 class AskForAccess(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    cluster_id: str = Field(..., min_length=1, max_length=255)
+    # What a registration accepts: the id asked for is one a registration was refused for.
+    cluster_id: str = Field(..., min_length=1, max_length=CLUSTER_ID_MAX, pattern=CLUSTER_ID_PATTERN)
     endpoint: Optional[Annotated[str, AfterValidator(cluster_endpoint)]] = Field(
         None,
         max_length=2048,

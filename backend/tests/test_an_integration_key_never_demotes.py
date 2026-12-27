@@ -252,8 +252,9 @@ async def test_admin_removal_route_reports_unconfirmed_authentik_revoke(
             return self.ids
 
     class FakeDb:
-        # The organizations they are in, the rows removed, and which of those OrcaHub manages: none.
-        execute = AsyncMock(side_effect=[Ids(1), Deleted(), Ids()])
+        # The organizations they are in, the rows removed, their View Only, and which organizations
+        # OrcaHub manages: none.
+        execute = AsyncMock(side_effect=[Ids(1), Deleted(), None, Ids()])
         flush = AsyncMock()
         commit = AsyncMock()
 

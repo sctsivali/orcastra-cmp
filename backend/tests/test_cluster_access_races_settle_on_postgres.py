@@ -22,6 +22,8 @@ from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember
 from app.services.cluster_access import delivery, listing, requests, sweeper
+from app.services.migration_fence import guard_organization_mutation
+from app.services.organization_service import OrganizationService
 from tests._cluster_access_world import ISSUER, user
 
 URL = os.environ.get("JOURNAL_TEST_DATABASE_URL")
@@ -184,3 +186,53 @@ async def test_a_slow_app_holds_up_one_row_and_no_lease(monkeypatch) -> None:
         assert sorted(started) == sorted([one["cluster"], two["cluster"]])
         answered.set()
         await slow
+
+
+async def _delete(maker: Any, org: int) -> str:
+    """As the route does it: under the fence every write of an organization takes."""
+    async with maker() as db:
+        async with guard_organization_mutation(db, organization_id=org):
+            return "deleted" if await OrganizationService(db).delete_organization(org) else "gone"
+
+
+@pytest.mark.parametrize("answer", ["view", "full", "raise", "decline"])
+@pytest.mark.parametrize("synced", [False, True], ids=["local", "synced"])
+async def test_an_answer_and_the_deletion_of_the_organization_both_end(monkeypatch, answer, synced) -> None:
+    """Whichever is first, nobody gets a server error and nothing is left half given."""
+    real = requests._refuse_a_stale_request
+
+    async def paused(*args: Any) -> None:
+        # The request is locked by now, and the deletion gets the time to take the organization.
+        await real(*args)
+        await asyncio.sleep(0.15)
+
+    for head_start in (0.0, 0.05, 0.25):
+        async with cluster(synced=synced) as w:
+            runner = user(w["people"][0])
+            async with w["maker"]() as db:
+                row = await requests.create(db, user(w["asker"]), w["cluster"])
+                if answer == "raise":
+                    await requests.approve(db, runner, row.id, "view")
+            monkeypatch.setattr(requests, "_refuse_a_stale_request", paused)
+
+            def reply(db: Any) -> Any:
+                if answer == "decline":
+                    return requests.decline(db, runner, row.id)
+                return requests.approve(db, runner, row.id, "view" if answer == "view" else "full")
+
+            async def later() -> str:
+                await asyncio.sleep(head_start)
+                return await _delete(w["maker"], w["org"])
+
+            answered, deleted = await asyncio.gather(_in_own_session(w["maker"], reply), later())
+            monkeypatch.setattr(requests, "_refuse_a_stale_request", real)
+            assert deleted == "deleted" and answered in (row.id, "cluster_changed", "request_not_found", "needs_partner"), answered
+            async with w["maker"]() as db:
+                left = await db.get(ClusterAccessRequest, row.id)
+                assert left.organization_id is None
+                assert await db.scalar(select(func.count()).select_from(ClusterViewer).where(
+                    ClusterViewer.cluster_id == w["cluster"])) == 0
+            await sweeper.expire_and_prune(w["maker"])
+            async with w["maker"]() as db:
+                left = await db.get(ClusterAccessRequest, row.id)
+                assert left is None or left.state in ("pending", "approved", "declined", "expired")

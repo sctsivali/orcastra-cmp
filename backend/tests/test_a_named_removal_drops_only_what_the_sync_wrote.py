@@ -66,3 +66,14 @@ async def test_a_removal_the_database_refused_is_failed(authentik, monkeypatch) 
     result = await _sync(db, [_leaver(GONE)])
     assert (result.members_removed, result.members_remove_failed) == (0, 1)
     assert (await db.execute(select(OrganizationMember.user_email))).scalars().all() == [GONE]
+
+
+async def test_a_buyer_a_purchase_added_leaves_when_orcahub_says_so(authentik) -> None:  # noqa: F811
+    """Provisioning is OrcaHub's own word too, and it writes no inviter."""
+    db = await _legacy_org(KEY, {})
+    db.add(OrganizationMember(organization_id=1, user_email=GONE, role="tenant"))
+    await db.commit()
+    await _sync(db, [_member(GONE), _member(STAYS)])
+    result = await _sync(db, [_leaver(GONE)])
+    assert (result.members_removed, result.members_remove_failed) == (1, 0)
+    assert await _members(db) == [STAYS]

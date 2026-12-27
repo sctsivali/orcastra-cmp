@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.models.db_models import Organization, OrganizationMember, TenantPolicyAssignment, TenantPolicyRule
 from app.models.member_removal_models import REFUSED, TAKEN, MemberRemoval
+from app.routers import integrations
 from app.services.cluster_access.common import now
 from tests.test_provision_records_the_term_dates_it_is_sent import (  # noqa: F401
     BUYER1, BUYER_LOGIN, hub, provision, provision_body, sale, world, world_db,
@@ -85,3 +86,20 @@ async def test_once_orcahub_refused_the_removal_the_grant_goes_in(sale) -> None:
     answer = await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))
     assert answer.status_code == 200, answer.text
     assert await _emails(db) == [BUYER_LOGIN]
+
+
+async def test_a_removal_that_lands_while_the_cluster_is_checked_still_wins(sale, monkeypatch) -> None:  # noqa: F811
+    """The check reads the cluster and takes seconds, so who was removed is read again after it."""
+    db = world_db()
+    assert (await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))).status_code == 200
+    org_id = await db.scalar(select(Organization.id).where(Organization.external_id == BUYER1))
+    before = await _emails(db)
+
+    async def _checked(*_a: Any, **_k: Any) -> None:
+        db.add(MemberRemoval(organization_id=org_id, user_email=SECOND, requested_by="x", requested_at=now()))
+        await db.commit()
+
+    monkeypatch.setattr(integrations, "assert_purchase_reach_safe", _checked)
+    answer = await provision(db, {**provision_body(BUYER1, [SECOND]), "project_name": "another-project"})
+    assert answer.status_code == 409 and answer.json()["detail"]["error"] == "member_removal_pending"
+    assert await _emails(db) == before

@@ -69,6 +69,8 @@ class Answer:
 
 
 RETRY = Answer("retry")
+# Every key OrcaHub would take is ended, has no address to call back, or could not be read just now.
+NO_USABLE_KEY = Answer("retry", reason="no_usable_key")
 
 
 def _moment(value: Any) -> Optional[datetime]:
@@ -114,6 +116,7 @@ async def send(event: Event) -> Answer:
     """Deliver the event once. Another owner key is tried only when this one is the wrong one."""
     payload = event.payload()
     refused: Optional[Answer] = None
+    wrong_keys = 0
     async for creds in orcahub_credentials_in_turn(event.organization, event.owner_keys):
         try:
             answer = read_answer(await _post_signed(creds, payload), event.requester_email)
@@ -130,4 +133,7 @@ async def send(event: Event) -> Answer:
         if answer.reason not in ("organization_mismatch", "signature_refused"):
             return answer
         refused = answer
-    return refused or RETRY
+        wrong_keys += 1
+    # A key that could not be read may be the right one, so only a full round of refusals is an answer.
+    owned = {event.organization.api_key_id, *filter(None, event.owner_keys)}
+    return refused if refused is not None and wrong_keys == len(owned) else NO_USABLE_KEY

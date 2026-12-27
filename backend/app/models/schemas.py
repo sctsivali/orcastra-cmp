@@ -1346,12 +1346,16 @@ def cluster_endpoint(v: str) -> str:
     return normalize_endpoint(v)
 
 
+CLUSTER_ID_MAX = 63
+CLUSTER_ID_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+
+
 class ClusterRegisterRequest(BaseModel):
     """Request to register a new LXD cluster."""
-    cluster_id: str = Field(..., min_length=1, max_length=63,
+    cluster_id: str = Field(..., min_length=1, max_length=CLUSTER_ID_MAX,
         # important: the id is interpolated into Vault paths and into a Redis glob,
         # so "*" here would wipe every org's cached cluster-member list.
-        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", description="Unique cluster identifier")
+        pattern=CLUSTER_ID_PATTERN, description="Unique cluster identifier")
     display_name: str = Field(..., min_length=1, description="Human-readable display name for the Cluster")
     endpoint: str = Field(..., min_length=1, description="LXD API endpoint (for example, https://192.0.2.10:8443)")
     zone: Optional[str] = Field(None, description="Geographical or logical zone (legacy, use location instead)")

@@ -21,9 +21,10 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Literal, Mapping, NoReturn, Optional
+from typing import Any, Dict, Iterable, List, Literal, Mapping, NoReturn, Optional, Set
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import AuthenticatedUser
@@ -47,6 +48,9 @@ WAIT_SECONDS = 30.0
 # not take a thread from the clusters that are registered.
 _POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="registration-server")
 _PER_PERSON = 2
+# Other registrations of the same server wait while the records are read, so all of them share one deadline.
+READ_SECONDS = 15.0
+_READERS = 4
 
 
 @dataclass(frozen=True)
@@ -150,17 +154,40 @@ async def registered_clusters(cert_manager: Any) -> List[str]:
     return list(read.cluster_ids)
 
 
+async def _still_somebodys(db: AsyncSession, cluster_ids: Iterable[str]) -> Set[str]:
+    """The ids with a live registration or a holder.
+
+    A registration that failed after its record was written leaves only the record. Nobody can see or
+    remove that cluster, so it must not keep its owner's server from being registered.
+    """
+    from app.models.cluster_registration_models import ClusterRegistration, ClusterRegistrationAdoption
+    from app.models.db_models import OrganizationCluster
+
+    wanted = sorted(cluster_ids)
+    if await db.get(ClusterRegistrationAdoption, 1) is None:
+        # Clusters from before registrations were recorded may still be without one.
+        return set(wanted)
+    live = select(ClusterRegistration.cluster_id).where(
+        ClusterRegistration.cluster_id.in_(wanted), ClusterRegistration.ended_at.is_(None)
+    )
+    held = select(OrganizationCluster.cluster_id).where(OrganizationCluster.cluster_id.in_(wanted))
+    return set((await db.execute(live.union(held))).scalars().all())
+
+
 async def _servers(cert_manager: Any, cluster_ids: Iterable[str]) -> Dict[str, Server]:
-    def _read() -> Dict[str, Server]:
-        found = {cluster_id: _stored(cert_manager.stored_metadata(cluster_id)) for cluster_id in sorted(cluster_ids)}
-        return {cluster_id: server for cluster_id, server in found.items() if server is not None}
+    gate = asyncio.Semaphore(_READERS)
+
+    async def _read(cluster_id: str) -> tuple[str, Optional[Server]]:
+        async with gate:
+            return cluster_id, _stored(await asyncio.to_thread(cert_manager.stored_metadata, cluster_id))
 
     try:
-        return await asyncio.to_thread(_read)
-    except VaultClientError as exc:
+        found = await asyncio.wait_for(asyncio.gather(*map(_read, sorted(cluster_ids))), READ_SECONDS)
+    except (VaultClientError, asyncio.TimeoutError) as exc:
         # A record nobody could read may be this very server, so it cannot count as another one.
-        logger.error("Could not compare a server with the registered ones: %s", exc)
+        logger.error("Could not compare a server with the registered ones: %s", exc or "Vault took too long")
         _unreadable()
+    return {cluster_id: server for cluster_id, server in found if server is not None}
 
 
 async def hold(db: AsyncSession, server: Server) -> None:
@@ -200,7 +227,8 @@ async def refuse_a_second_registration(
     from app.core.rbac import Role, get_highest_role, resolve_roles
     from app.core.view_only import viewer_projects
 
-    servers = await _servers(cert_manager, registered)
+    somebodys = await _still_somebodys(db, registered)
+    servers = await _servers(cert_manager, somebodys | ({cluster_id} & set(registered)))
     before = servers.pop(cluster_id, None)
     kept = _record_of(server, before)
     matches = [

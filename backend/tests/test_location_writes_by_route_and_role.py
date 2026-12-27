@@ -84,6 +84,9 @@ class _Db:
     async def execute(self, *args, **kwargs):
         return _Result()
 
+    async def get(self, *args):
+        return None
+
     def add(self, obj):
         self.added.append(obj)
 

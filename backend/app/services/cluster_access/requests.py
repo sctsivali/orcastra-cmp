@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any, AsyncIterator, List, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.auth import AuthenticatedUser
@@ -65,14 +65,30 @@ def _audit(action: str, row: ClusterAccessRequest, **details: Any) -> None:
 
 # ── asking ─────────────────────────────────────────────────────────────────────────────────────
 
-async def _open_request(db: Any, cluster_id: str, email: str) -> Optional[ClusterAccessRequest]:
-    return await db.scalar(
+async def _open_request(
+    db: Any, cluster_id: str, email: str, registration_id: str, holders: List[Holder]
+) -> Optional[ClusterAccessRequest]:
+    """This person's open request for the cluster. One that nobody can answer any more is ended here."""
+    row = await db.scalar(
         select(ClusterAccessRequest).where(
             ClusterAccessRequest.cluster_id == cluster_id,
             func.lower(ClusterAccessRequest.requester_email) == email.lower(),
             ClusterAccessRequest.state.in_(OPEN_STATES),
         )
     )
+    if row is None:
+        return None
+    expired = row.state == "pending" and (aware(row.expires_at) or now()) <= now()
+    # Approved by an organization that has lost the cluster since, or that is gone.
+    abandoned = row.level is not None and (
+        row.organization_id is None or row.organization_id not in {h.organization_id for h in holders}
+    )
+    if not expired and not abandoned and row.registration_id == registration_id:
+        return row
+    row.state, row.next_attempt_at = "expired", None
+    # Flushed, not committed: a commit here would let this person's next request past the lock.
+    await db.flush()
+    return None
 
 
 async def _refuse_someone_already_inside(db: Any, user: AuthenticatedUser, holders: List[Holder]) -> None:
@@ -156,28 +172,24 @@ async def create(
             409, "cluster_has_no_runner",
             "Nobody who could answer runs this cluster. Ask an Administrator for access.",
         )
+    registration_id = registration.registration_id
     await _refuse_someone_already_inside(db, user, holders)
 
     await _one_ask_at_a_time(db, user.email)
-    existing = await _open_request(db, cluster_id, user.email)
+    existing = await _open_request(db, cluster_id, user.email, registration_id, holders)
     if existing is not None:
-        ended = existing.state == "pending" and (aware(existing.expires_at) or now()) <= now()
-        if not ended and existing.registration_id == registration.registration_id:
-            if existing.asked_as != asked_as:
-                # The page offering the request goes by the id typed there.
-                existing.asked_as = asked_as
-                await db.commit()
-            return existing
-        existing.state, existing.next_attempt_at = "expired", None
-        # Flushed, not committed: a commit here would let this person's next request past the lock.
-        await db.flush()
+        if existing.asked_as != asked_as:
+            # The page offering the request goes by the id typed there.
+            existing.asked_as = asked_as
+            await db.commit()
+        return existing
     await _refuse_too_soon(db, cluster_id, user.email)
 
     claims = user.raw_claims or {}
     row = ClusterAccessRequest(
         id=str(uuid.uuid4()),
         cluster_id=cluster_id,
-        registration_id=registration.registration_id,
+        registration_id=registration_id,
         asked_as=asked_as,
         requester_email=user.email,
         requester_issuer=str(claims.get("iss") or "") or None,
@@ -196,7 +208,7 @@ async def create(
     except IntegrityError:
         # Two clicks raced; the other one's row is the request.
         await db.rollback()
-        existing = await _open_request(db, cluster_id, user.email)
+        existing = await _open_request(db, cluster_id, user.email, registration_id, holders)
         if existing is None:
             raise
         return existing
@@ -230,6 +242,17 @@ async def _for_answer(db: Any, user: AuthenticatedUser, request_id: str) -> tupl
     return row, mine
 
 
+async def _commit_answer(db: Any, code: str, message: str) -> None:
+    """Commit what was given, or 409 `code` when somebody gave the same at that moment."""
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if "foreign key" in str(exc.orig).lower():
+            refuse(409, "cluster_changed", "The organization was deleted at the same moment. Refresh the list.")
+        refuse(409, code, message)
+
+
 async def _end(db: Any, row: ClusterAccessRequest, state: str, reason: Optional[str] = None) -> None:
     row.state, row.reason = state, reason
     row.next_attempt_at = row.locked_by = row.lease_until = None
@@ -245,11 +268,19 @@ async def _refuse_a_stale_request(db: Any, row: ClusterAccessRequest) -> None:
         await _end(db, row, "expired", "cluster_changed")
         refuse(409, "cluster_changed", "This cluster was registered again after the request. They can ask again.")
     if await identity_changed(db, row):
+        viewer = await viewer_of(db, row.cluster_id, row.requester_email)
+        looked = viewer is not None and viewer.request_id == row.id
+        if looked:
+            await db.delete(viewer)
         await _end(db, row, "expired", "identity_changed")
         refuse(
             409, "identity_changed",
-            "This email address now belongs to another account than the one that asked, so nothing was given.",
+            "This email address now belongs to another account than the one that asked, so "
+            + ("its View Only access has ended." if looked else "nothing was given."),
         )
+
+
+_ASKED_AGAIN = "They have asked again since. Answer that request instead. Refresh the list to see it."
 
 
 def _chosen(mine: List[Holder], organization_id: Optional[int], decided: Optional[int]) -> Holder:
@@ -279,6 +310,10 @@ async def approve(
     if row.state != "pending" and not upgrade:
         refuse(409, "already_answered", "This request has already been answered. Refresh the list.")
     await _refuse_a_stale_request(db, row)
+    if upgrade:
+        holders = (await holders_of(db, [row.cluster_id])).get(row.cluster_id, [])
+        if await _open_request(db, row.cluster_id, row.requester_email, row.registration_id, holders):
+            refuse(409, "asked_again", _ASKED_AGAIN)
     holder = _chosen(mine, organization_id, row.organization_id if upgrade else None)
     if level == VIEW:
         await _give_view(db, user, row, holder)
@@ -330,7 +365,7 @@ async def _give_view(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest
     ))
     _decide(row, user, holder, VIEW)
     row.state = "approved"
-    await db.commit()
+    await _commit_answer(db, "already_answered", "This request has already been answered. Refresh the list.")
 
 
 async def _give_full(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest, holder: Holder) -> None:
@@ -358,6 +393,9 @@ async def _give_full(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest
 
     # The fence takes its own locks and reads the bindings; the request is locked and judged again
     # inside it, so an answer or a removal that landed in between is seen.
+    # important: let go of the request first. A deletion of the organization takes the fence and then
+    # its requests, so holding one while waiting for the other would deadlock.
+    await db.commit()
     async with _roster_write(db, organization_id):
         locked, mine = await _for_answer(db, user, row.id)
         if organization_id not in {h.organization_id for h in mine}:
@@ -375,7 +413,8 @@ async def _give_full(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest
 async def _send(db: Any, row: ClusterAccessRequest) -> None:
     row.state, row.attempts, row.next_attempt_at = "delivering", 0, now()
     row.delivered_at = row.invitation_expires_at = row.locked_by = row.lease_until = None
-    await db.commit()
+    # View Only may be raised at the moment the same person asks again.
+    await _commit_answer(db, "asked_again", _ASKED_AGAIN)
     sweeper.kick()
 
 
@@ -390,11 +429,9 @@ async def finish_full(
         await db.delete(viewer)
     row.state, row.reason = "approved", None
     row.next_attempt_at = row.locked_by = row.lease_until = None
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        refuse(409, "already_member", "They were added to the organization at the same moment. Refresh the list.")
+    await _commit_answer(
+        db, "already_member", "They were added to the organization at the same moment. Refresh the list.",
+    )
 
 
 async def decline(db: Any, user: AuthenticatedUser, request_id: str) -> ClusterAccessRequest:
@@ -405,6 +442,9 @@ async def decline(db: Any, user: AuthenticatedUser, request_id: str) -> ClusterA
     row, _mine = await _for_answer(db, user, request_id)
     if row.state not in OPEN_STATES:
         refuse(409, "already_answered", "This request has already been answered. Refresh the list.")
+    if row.state == "delivering" and row.lease_until is not None and aware(row.lease_until) > now():
+        # OrcaHub may add them while this is closed, and nobody would learn that it did.
+        refuse(409, "being_sent", "OrcaHub is being asked to add them right now. Try again in a moment.")
     was = row.state
     viewer = await viewer_of(db, row.cluster_id, row.requester_email) if was != "pending" else None
     row.decided_by, row.decided_at = user.email, now()
@@ -482,7 +522,11 @@ async def remove_viewer(db: Any, user: AuthenticatedUser, viewer_id: int) -> Non
         # They can ask again at once: being removed is not the same answer as being declined.
         row.state, row.reason = "expired", "removed"
     cluster_id, email, organization_id = viewer.cluster_id, viewer.user_email, viewer.organization_id
-    await db.delete(viewer)
+    # Read again under the lock: a second click, or another partner, may have ended it already.
+    ended = await db.execute(delete(ClusterViewer).where(ClusterViewer.id == viewer_id).returning(ClusterViewer.id))
+    if ended.scalar_one_or_none() is None:
+        await db.rollback()
+        refuse(404, "viewer_not_found", "This access does not exist any more, or it is not yours to remove.")
     await db.commit()
     activity_logger.log_activity(
         action="cluster.access.remove",

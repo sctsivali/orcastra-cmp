@@ -223,6 +223,11 @@ async def to_answer(db: Any, user: AuthenticatedUser) -> AccessToAnswer:
             can_retry=can_retry(row, moment) and not any(o.full_access_blocked for o in held),
         ))
     being_raised = {r.id for r in requests if r.level is not None}
+    # Someone who asked again is answered on that request, which offers Full Access too.
+    asked_again = {
+        (row.cluster_id, row.requester_email.lower()) for row in rows
+        if row.state != "pending" or (aware(row.expires_at) or moment) > moment
+    }
     raisable = set((await db.execute(
         select(ClusterAccessRequest.id).where(
             ClusterAccessRequest.id.in_([v.request_id for v in viewers if v.request_id]),
@@ -244,7 +249,8 @@ async def to_answer(db: Any, user: AuthenticatedUser) -> AccessToAnswer:
             granted_by=viewer.granted_by,
             created_at=aware(viewer.created_at),
             organization=option,
-            request_id=viewer.request_id if viewer.request_id in raisable else None,
+            request_id=viewer.request_id if viewer.request_id in raisable
+            and (viewer.cluster_id, viewer.user_email.lower()) not in asked_again else None,
         ))
     return AccessToAnswer(requests=requests, viewers=shown)
 

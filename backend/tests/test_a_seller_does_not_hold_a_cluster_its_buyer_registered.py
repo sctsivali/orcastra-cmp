@@ -17,9 +17,10 @@ from app.models.db_models import (
     OrganizationCluster,
     OrganizationMember,
     TenantAccessPolicy,
+    TenantPolicyAssignment,
     TenantPolicyRule,
 )
-from app.routers import organizations, tenant_access, user_groups
+from app.routers import integrations, organizations, tenant_access, user_groups
 from app.services import cluster_parties
 from app.services.cluster_access import holders
 from app.services.snapshots.schedule_authority import _affiliated_organizations
@@ -286,3 +287,86 @@ async def test_a_buyer_of_two_sellers_is_no_different(register) -> None:
     db.add(OrganizationCluster(organization_id=SECOND, cluster_id=OWN, registered_by=None))
     await db.commit()
     assert not await _reaches(db, SELLER, OWN) and not await _whole(db, SELLER, OWN)
+
+
+async def test_the_seller_neither_reads_nor_revokes_who_uses_the_buyers_own_cluster(monkeypatch) -> None:
+    @asynccontextmanager
+    async def _open(*_a, **_k):
+        yield
+
+    monkeypatch.setattr(tenant_access, "_guard_rules_mutation", _open)
+    monkeypatch.setattr(tenant_access, "_invalidate_acl_caches", lambda: None)
+    db = await world()
+    member = await db.scalar(select(OrganizationMember.id).where(OrganizationMember.organization_id == BUYERS))
+    given = {}
+    for name, cluster in (("sold", SOLD), ("own", OWN)):
+        row = TenantPolicyAssignment(policy_id=await _policy(db, name, cluster), org_member_id=member, assigned_by=BUYER)
+        db.add(row)
+        await db.commit()
+        given[name] = row.id
+
+    async def _listed(who):
+        shown = await tenant_access.list_assignments(BUYERS, None, user(who), db)
+        return {row.id for row in getattr(shown, "assignments", shown)}
+
+    assert await _listed(SELLER) == {given["sold"]}
+    assert await _listed(BUYER) == set(given.values())
+    await _refused(tenant_access.delete_assignment(given["own"], user(SELLER), db), 404)
+    await tenant_access.delete_assignment(given["sold"], user(SELLER), db)
+    assert await _listed(BUYER) == {given["own"]}
+
+
+async def test_the_integrations_page_does_not_name_the_buyers_own_cluster(monkeypatch) -> None:
+    async def _keys(ids):
+        return {key: (None, None) for key in ids}
+
+    async def _homes(*_a, **_k):
+        return set()
+
+    monkeypatch.setattr(integrations, "_owner_keys", _keys)
+    monkeypatch.setattr(integrations, "keys_whose_home_the_user_partners", _homes)
+    db = await world()
+
+    async def _named(who):
+        shown = await integrations.list_synced_organizations(None, who, db)
+        rows = getattr(shown, "organizations", shown)
+        return next(row.cluster_ids for row in rows if row.id == BUYERS)
+
+    assert await _named(user(SELLER)) == [SOLD]
+    assert await _named(user(BUYER)) == await _named(admin()) == sorted([SOLD, OWN])
+
+
+async def test_the_seller_cannot_make_a_partner_of_the_buyers_organization() -> None:
+    """Even on the cluster it sold: whoever joins there reaches what the buyer registered."""
+    db = await world()
+    row = (await db.execute(select(OrganizationCluster).where(
+        OrganizationCluster.organization_id == BUYERS, OrganizationCluster.cluster_id == SOLD))).scalar_one()
+    row.registered_by = SELLER
+    await db.commit()
+    held = [h for h in (await holders.answerable(db, user(SELLER), [SOLD]))[SOLD] if h.organization_id == BUYERS]
+    assert len(held) == 1
+    assert holders.full_access_blocked(held[0], await holders.runs(db, user(SELLER))) == "needs_partner"
+    assert holders.full_access_blocked(held[0], await holders.runs(db, user(BUYER))) is None
+
+
+async def test_the_key_that_made_the_sale_does_not_read_the_buyers_own_policies() -> None:
+    db = await world()
+    db.add_all([
+        TenantAccessPolicy(id=501, organization_id=BUYERS, name="internal", created_by=BUYER, source="local"),
+        TenantAccessPolicy(id=502, organization_id=BUYERS, name="both", created_by=BUYER, source="local"),
+    ])
+    await db.commit()
+    db.add_all([
+        TenantPolicyRule(policy_id=501, cluster_id=OWN, project_name="payroll", permissions=["view"]),
+        TenantPolicyRule(policy_id=502, cluster_id=OWN, project_name="payroll", permissions=["view"]),
+        TenantPolicyRule(policy_id=502, cluster_id=SOLD, project_name="bought", permissions=["view"]),
+    ])
+    await db.commit()
+    from app.routers.integrations import get_policies_for_external
+
+    async def rules(creator):
+        answer = await get_policies_for_external(None, {"id": "oak_seller", "created_by": creator}, db)
+        return {p["id"]: [r["cluster_id"] for r in p["rules"]] for p in answer["policies"] if p["id"] in (501, 502)}
+
+    assert await rules(SELLER) == {502: [SOLD]}
+    assert await rules(BUYER) == {501: [OWN], 502: [OWN, SOLD]}

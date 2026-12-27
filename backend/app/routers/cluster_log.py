@@ -20,7 +20,7 @@ from app.core.org_scope import org_scope_dependency, verify_cluster_access
 from app.core.task_scope import caller_tier, log_conditions, log_is_visible, log_text_match
 from app.models.task_journal_models import LOG_KINDS, LOG_SEVERITIES, ClusterLog
 from app.models.task_schemas import ClusterLogResponse
-from app.routers.tasks import actor_email_filter, csv_filter, task_uuid, utc_bound
+from app.routers.tasks import by_actor, csv_filter, task_uuid, utc_bound
 from app.services.activity_catalogue import PLUMBING_ACTIONS
 from app.services.task_journal import present, reads
 
@@ -52,11 +52,11 @@ async def list_cluster_log(
         verify_cluster_access(cluster_id)
     kinds = csv_filter(kind, LOG_KINDS, "kind")
     severities = csv_filter(severity, LOG_SEVERITIES, "severity")
-    actor_email = actor_email_filter(actor, _rbac)
+    by = by_actor(ClusterLog, actor, _rbac)
 
     # The window is always bounded so a scan never walks the whole table.
     window_start = utc_bound(since) if since else datetime.now(timezone.utc) - DEFAULT_WINDOW
-    filters: List[Any] = [ClusterLog.ts >= window_start]
+    filters: List[Any] = [ClusterLog.ts >= window_start, *by]
     if kinds:
         filters.append(ClusterLog.kind.in_(kinds))
     if severities:
@@ -65,8 +65,6 @@ async def list_cluster_log(
         filters.append(ClusterLog.cluster_id == cluster_id)
     if project:
         filters.append(ClusterLog.project == project)
-    if actor_email:
-        filters.append(ClusterLog.actor_email == actor_email)
     if actor == "me":
         # What the dashboard did underneath a request is not something the caller did.
         filters.append(ClusterLog.action.notin_(sorted(PLUMBING_ACTIONS)))

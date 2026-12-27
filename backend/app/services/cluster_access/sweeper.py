@@ -20,13 +20,14 @@ from typing import Any, Callable, Optional
 
 from sqlalchemy import and_, delete, exists, or_, select, update
 
-from app.models.cluster_access_models import VIEW, ClusterAccessRequest, ClusterViewer
+from app.models.cluster_access_models import FULL, VIEW, ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
-from app.models.db_models import Organization, OrganizationCluster
+from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
 from app.services.activity_logger import get_activity_logger
 from app.services import member_removals
 from app.services.cluster_access import delivery
 from app.services.cluster_access.common import aware, identity_changed, member_role, now
+from app.services.cluster_access.holders import holders_of
 from app.services.cluster_generations import active_registration
 from app.services.cluster_parties import RUNNING_ROLES
 from app.services.organization_owners import owner_key_ids
@@ -122,7 +123,8 @@ async def _fail(db: Any, row: ClusterAccessRequest, reason: str) -> None:
 def _gave_up(row: ClusterAccessRequest, moment: datetime) -> Optional[str]:
     if row.state == "delivering":
         started = aware(row.decided_at) or moment
-        return "not_delivered" if started + GIVE_UP_AFTER <= moment else None
+        # The last attempt may have said more than that nobody answered.
+        return row.reason or "not_delivered" if started + GIVE_UP_AFTER <= moment else None
     delivered = aware(row.delivered_at) or moment
     if row.outcome == "invited":
         ends = aware(row.invitation_expires_at) or delivered + INVITATION_VALID_FOR
@@ -154,7 +156,11 @@ async def _advance(session_maker: Callable[[], Any], request_id: str) -> None:
                 db, row, check_again=INVITATION_CHECK if row.outcome == "invited" else WAIT_CHECK
             )
         registration = await active_registration(db, row.cluster_id)
-        if registration is None or registration.registration_id != row.registration_id:
+        holders = (await holders_of(db, [row.cluster_id])).get(row.cluster_id, [])
+        if (
+            registration is None or registration.registration_id != row.registration_id
+            or organization.id not in {h.organization_id for h in holders}
+        ):
             return await _fail(db, row, "cluster_changed")
         row.attempts += 1
         sent_round = row.round
@@ -172,6 +178,7 @@ async def _advance(session_maker: Callable[[], Any], request_id: str) -> None:
         if row is None or row.state != "delivering" or row.round != sent_round:
             return
         if answer.state == "retry":
+            row.reason = answer.reason
             wait = BACKOFF[min(row.attempts, len(BACKOFF)) - 1]
             return await _release(db, row, check_again=timedelta(seconds=wait))
         row.outcome, row.roster_push = answer.outcome, answer.roster_push
@@ -210,6 +217,41 @@ async def sweep_once(session_maker: Callable[[], Any]) -> int:
     return BATCH
 
 
+async def settle_arrivals(session_maker: Callable[[], Any]) -> None:
+    """Settle requests of people who became partners another way: added by hand, or by OrcaHub after
+    this side had given up. Both sides would otherwise go on reading that something is missing."""
+    async with session_maker() as db:
+        arrived = (await db.execute(
+            select(ClusterAccessRequest.id, Organization.id)
+            .join(OrganizationCluster, and_(
+                OrganizationCluster.cluster_id == ClusterAccessRequest.cluster_id,
+                OrganizationCluster.registered_by.is_not(None),
+            ))
+            .join(Organization, and_(
+                Organization.id == OrganizationCluster.organization_id, Organization.is_active.is_(True),
+            ))
+            .join(OrganizationMember, and_(
+                OrganizationMember.organization_id == Organization.id,
+                OrganizationMember.user_email == ClusterAccessRequest.requester_email,
+                OrganizationMember.role.in_(RUNNING_ROLES),
+            ))
+            .where(ClusterAccessRequest.state.in_(("pending", "failed")))
+            .order_by(Organization.id)
+            .limit(BATCH)
+        )).all()
+        for request_id, organization_id in arrived:
+            row = (await db.execute(
+                select(ClusterAccessRequest)
+                .where(ClusterAccessRequest.id == request_id, ClusterAccessRequest.state.in_(("pending", "failed")))
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            )).scalar_one_or_none()
+            if row is not None:
+                row.level, row.organization_id = FULL, organization_id
+                row.decided_at = row.decided_at or now()
+                await _complete(db, row)
+
+
 async def expire_and_prune(session_maker: Callable[[], Any]) -> None:
     """End requests nobody answered or repaired, and drop grants and rows that lead nowhere."""
     moment = now()
@@ -226,16 +268,33 @@ async def expire_and_prune(session_maker: Callable[[], Any]) -> None:
             and_(ClusterViewer.organization_id.is_(None), OrganizationCluster.registered_by == ClusterViewer.registrant),
         ),
     )
-    asked_again = exists().where(ClusterViewer.request_id == ClusterAccessRequest.id)
+    still_looking = exists().where(ClusterViewer.request_id == ClusterAccessRequest.id)
+    still_held = exists().where(
+        OrganizationCluster.cluster_id == ClusterAccessRequest.cluster_id,
+        OrganizationCluster.organization_id == ClusterAccessRequest.organization_id,
+        OrganizationCluster.registered_by.is_not(None),
+    )
+    unrepaired = and_(
+        ClusterAccessRequest.state == "failed", ClusterAccessRequest.updated_at <= moment - FAILED_CLOSES_AFTER
+    )
     async with session_maker() as db:
         # A grant whose cluster was unbound must not come back if the cluster is bound again.
         await db.execute(delete(ClusterViewer).where(~and_(live, bound)))
+        # Closed the way a person closes it (requests.decline): the grant it would have raised stays.
+        await db.execute(
+            update(ClusterAccessRequest)
+            .where(unrepaired, still_looking)
+            .values(state="approved", level=VIEW, outcome=None, reason=None,
+                    round=ClusterAccessRequest.round + 1, next_attempt_at=None, updated_at=moment)
+            .execution_options(synchronize_session=False)
+        )
         await db.execute(
             update(ClusterAccessRequest)
             .where(or_(
                 and_(ClusterAccessRequest.state == "pending", ClusterAccessRequest.expires_at <= moment),
-                and_(ClusterAccessRequest.state == "failed",
-                     ClusterAccessRequest.updated_at <= moment - FAILED_CLOSES_AFTER),
+                unrepaired,
+                # Whoever approved it no longer has the cluster, so nobody could finish or close it.
+                and_(ClusterAccessRequest.state.in_(("delivering", "waiting", "failed")), ~still_held),
             ))
             .values(state="expired", next_attempt_at=None, updated_at=moment)
             .execution_options(synchronize_session=False)
@@ -246,14 +305,14 @@ async def expire_and_prune(session_maker: Callable[[], Any]) -> None:
                 ClusterAccessRequest.state.in_(("approved", "declined", "expired")),
                 ClusterAccessRequest.created_at < moment - KEEP_FINISHED,
                 # A View Only grant is raised to Full Access through the request it came from.
-                or_(ClusterAccessRequest.level.is_(None), ClusterAccessRequest.level != VIEW, ~asked_again),
+                or_(ClusterAccessRequest.level.is_(None), ClusterAccessRequest.level != VIEW, ~still_looking),
             )
             .execution_options(synchronize_session=False)
         )
         await db.commit()
 
 
-_STEPS = (sweep_once, member_removals.sweep)
+_STEPS = (sweep_once, settle_arrivals, member_removals.sweep)
 _HOUSEKEEPING = (expire_and_prune, member_removals.prune)
 
 

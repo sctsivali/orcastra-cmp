@@ -2192,14 +2192,17 @@ async def _upsert_synced_members(
                         )
                     )
                 )).scalar_one_or_none()
-                # important: only a row the sync wrote. The app names whoever left by the address it
-                # last sent, so someone there could take the address of a member who was added here
-                # and drop it again, and the removal would hit the wrong person.
-                if existing and existing.invited_by != SYNC_INVITER:
+                # important: only a row the app's own calls wrote. The app names whoever left by the
+                # address it last sent, so someone there could take the address of a member who was
+                # added here and drop it again, and the removal would hit the wrong person. A row
+                # without an inviter is a purchase's: everybody who adds a member here is named.
+                if existing and existing.invited_by not in (None, SYNC_INVITER):
                     logger.warning("Keeping a member of %s that was added in Orcastra, not by the sync", org.slug)
                 elif existing:
+                    await member_removals.end_view_only(db, [(org.id, m.email)])
                     await db.delete(existing)
                     await db.commit()
+                    member_removals.log_removed(m.email, [org.id])
                     removed += 1
                     # Membership removal cuts organization access. The baseline Authentik
                     # role belongs to the account, even after its last organization is gone.
@@ -2370,8 +2373,11 @@ async def _reconcile_synced_members(
             member = await db.get(OrganizationMember, mid)
             if member is None:
                 continue  # already gone (concurrent sync); idempotent
+            organization_id = member.organization_id
+            await member_removals.end_view_only(db, [(organization_id, email)])
             await db.delete(member)
             await db.commit()
+            member_removals.log_removed(email, [organization_id])
             removed += 1
             logger.info(f"Reconcile: removed member {email} from org {slug} (api_key={api_key_id})")
         except Exception as e:
@@ -8129,11 +8135,19 @@ async def get_policies_for_external(
     result = await db.execute(stmt)
     policies = result.scalars().unique().all()
 
+    from app.services.cluster_parties import buyers_own_clusters
+
+    # The key that made a sale owns the buyer's organization too, and its policies may name a cluster
+    # the buyer registered itself.
+    buyers_own = await buyers_own_clusters(db, str(api_key.get("created_by") or ""))
     response_policies = []
     for policy in policies:
         rules_stmt = select(TenantPolicyRule).where(TenantPolicyRule.policy_id == policy.id)
         rules_result = await db.execute(rules_stmt)
-        rules = rules_result.scalars().all()
+        stored = rules_result.scalars().all()
+        rules = [r for r in stored if r.cluster_id not in buyers_own.get(policy.organization_id, ())]
+        if stored and not rules:
+            continue
 
         org = await db.get(Organization, policy.organization_id)
 
@@ -8679,6 +8693,7 @@ async def provision_tenant_access(
                 organization_id=org.id,
                 user_email=email,
                 role="tenant",
+                invited_by=SYNC_INVITER,
             ))
             members_created += 1
             logger.info(f"Auto-created tenant member {email} in org {org.slug}")
