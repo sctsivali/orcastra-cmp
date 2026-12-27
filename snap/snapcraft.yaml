@@ -14,7 +14,7 @@ description: |
     orcastra.url                                           # the dashboard address
 
   Data lives in /var/snap/orcastra/common.
-grade: devel
+grade: stable
 confinement: strict
 license: GPL-3.0-only
 
