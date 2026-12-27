@@ -119,8 +119,10 @@ type Open =
   | { kind: "decline"; request: AccessRequestToAnswer }
   | { kind: "remove"; viewer: ClusterViewer };
 
-/** Settings > User Groups > Access Requests: who asked for a cluster, and who may look at one. */
-/** Carries the Suspense boundary the filter hook needs: it reads the query string. */
+/**
+ * Settings > User Groups > Access Requests: who asked for a cluster, and who may look at one.
+ * Carries the Suspense boundary the filter hook needs: it reads the query string.
+ */
 export function AccessRequestsPanel() {
   return (
     <React.Suspense fallback={<Skeleton className="h-64 rounded-xl" />}>
@@ -135,6 +137,7 @@ function AccessRequestsList() {
   const retry = useRetryAccess();
   const [open, setOpen] = React.useState<Open | null>(null);
   const close = () => setOpen(null);
+  const titleRef = React.useRef<HTMLHeadingElement>(null);
   const blocked = isReadOnly ? "Disabled in read-only mode" : undefined;
 
   // Memoised: a fresh array every render would re-run the filter pass over unchanged rows.
@@ -169,6 +172,10 @@ function AccessRequestsList() {
       });
     } finally {
       retrying.current = false;
+      // The button leaves with the state it was for, and focus would fall back to the page.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) titleRef.current?.focus({ preventScroll: true });
+      });
     }
   };
 
@@ -251,7 +258,7 @@ function AccessRequestsList() {
   // do about it would otherwise sit past the edge of a sideways scroll.
   const clusterOf = (row: AccessRow) => (
     <>
-      <NodeLink clusterId={row.cluster} />
+      <NodeLink clusterId={row.cluster} wrap />
       <TableSubText wrap>{holderNames(row.holders).join(", ")}</TableSubText>
     </>
   );
@@ -259,7 +266,7 @@ function AccessRequestsList() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Access Requests</CardTitle>
+        <CardTitle ref={titleRef} tabIndex={-1} className="focus:outline-none">Access Requests</CardTitle>
         <CardDescription className="mt-1.5">
           People who asked for a cluster you run, and who may view one without changing it.
         </CardDescription>
@@ -348,9 +355,9 @@ function AccessRequestsList() {
           </>
         )}
       </CardContent>
-      {open?.kind === "approve" && <ApproveAccessDialog target={open.target} onClose={close} />}
-      {open?.kind === "decline" && <DeclineAccessDialog request={open.request} onClose={close} />}
-      {open?.kind === "remove" && <RemoveViewerDialog viewer={open.viewer} onClose={close} />}
+      {open?.kind === "approve" && <ApproveAccessDialog target={open.target} onClose={close} fallbackFocus={titleRef} />}
+      {open?.kind === "decline" && <DeclineAccessDialog request={open.request} onClose={close} fallbackFocus={titleRef} />}
+      {open?.kind === "remove" && <RemoveViewerDialog viewer={open.viewer} onClose={close} fallbackFocus={titleRef} />}
     </Card>
   );
 }

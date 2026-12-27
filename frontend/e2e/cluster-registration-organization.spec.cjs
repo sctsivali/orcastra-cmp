@@ -46,6 +46,8 @@ async function fillAndSubmit(page) {
   await page.getByRole("combobox", { name: /Region/ }).click();
   await page.getByPlaceholder(/Search/).fill("Aceh Selatan");
   await page.getByRole("option", { name: /Aceh Selatan/ }).first().click();
+  // The list hands the keyboard back once it has closed, which a click sent sooner would lose to.
+  await expect(page.getByPlaceholder(/Search/)).toHaveCount(0);
   await page.getByRole("button", { name: /Register Cluster/ }).click();
 }
 
@@ -121,4 +123,31 @@ test("a list that does not load still registers, and the answer names the holder
   await fillAndSubmit(page);
   await expect(page.getByText("This cluster belongs to Lab Team.")).toBeVisible();
   expect(registrations[0]).not.toHaveProperty("organization_id");
+});
+
+test("Register Anyway keeps the organization that was refused, whatever is picked since", async ({ page, context }) => {
+  const registrations = await openRegister(page, context, { default: OWN, options: [OWN, MEMBER_OF_LAB, NORTH] });
+  await page.route(/\/api\/v1\/clusters\/register$/, (route) => {
+    const body = route.request().postDataJSON();
+    if (body.same_server_confirmed) return route.fallback();
+    return route.fulfill({
+      status: 409,
+      json: { detail: {
+        error: "server_already_registered", message: "This server is already registered under another Cluster ID.",
+        same_as: [{ cluster_id: "prod-main", by: "address", trusted: true }],
+      } },
+    });
+  });
+  await picker(page).click();
+  await page.getByRole("option", { name: NORTH.name }).click();
+  await fillAndSubmit(page);
+  const anyway = page.getByRole("button", { name: "Register Anyway as qa-owner" });
+  await expect(anyway).toBeVisible();
+  await picker(page).click();
+  await page.getByRole("option", { name: "Your account only" }).click();
+  await anyway.click();
+  await expect(page.getByText(`This cluster belongs to ${NORTH.name}.`)).toBeVisible();
+  expect(registrations).toHaveLength(1);
+  expect(registrations[0].organization_id).toBe(9);
+  expect(registrations[0]).not.toHaveProperty("own_name");
 });

@@ -2,9 +2,10 @@
 
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, Clock, Info, Mail, XCircle } from "lucide-react";
-import { useClusterArrival, useMyClusterAccess } from "@/hooks/use-cluster-access";
+import { Button } from "@/components/ui/button";
+import { useAskForAccess, useClusterArrival, useMyClusterAccess } from "@/hooks/use-cluster-access";
 import type { MyAccessRequest, RefusedRegistration } from "@/lib/cluster-access";
-import { formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 import {
   AccessMessage, Aside, ClusterId, MatchCode, OpenCluster, type AccessMessageProps,
 } from "./access-message";
@@ -76,7 +77,7 @@ function describe(request: MyAccessRequest): Message {
           body: (
             <p>
               Your request for {cluster} was approved, but OrcaHub has no account for your email address.
-              Create one with the same address, then ask the person who approved it to try again.
+              Create one with the same address, then ask the people who run it to try again.
             </p>
           ),
         };
@@ -86,8 +87,8 @@ function describe(request: MyAccessRequest): Message {
         body: (
           <>
             <p>
-              Your request for {cluster} was approved, but you could not be added yet. The person who
-              approved it can see the reason and try again.
+              Your request for {cluster} was approved, but you could not be added yet. The people who
+              run it can see the reason and try again.
             </p>
             <Aside>You do not need to send a new request.</Aside>
           </>
@@ -137,7 +138,12 @@ function describe(request: MyAccessRequest): Message {
     default:
       return {
         icon: Info, tone: "neutral", title: "Request Closed",
-        body: <p>Your request for {cluster} is no longer open. If you still need access, ask again.</p>,
+        body: (
+          <p>
+            Your request for {cluster} is no longer open. If you still need access,{" "}
+            {isUnnamed(request) ? "register the server again and ask from there." : "ask again."}
+          </p>
+        ),
       };
   }
 }
@@ -146,6 +152,53 @@ const mayAskAgain = (request: MyAccessRequest): boolean =>
   request.state === "expired" ||
   (request.state === "declined" &&
     (!request.can_ask_again_at || Date.parse(request.can_ask_again_at) <= Date.now()));
+
+/** Ask once more for a cluster whose id this person knows. */
+function AskAgain({ clusterId }: { clusterId: string }) {
+  const ask = useAskForAccess();
+  // important: claimed synchronously. isPending reaches the button only on the next render.
+  const inFlight = React.useRef(false);
+  const send = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await ask.mutateAsync({ clusterId });
+    } catch {
+      // Shown beside the button, from ask.error.
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  return (
+    <>
+      <Button type="button" size="sm" variant="outline" onClick={() => void send()} disabled={ask.isPending}>
+        {ask.isPending ? "Sending…" : <>Ask Again<span className="sr-only"> for {clusterId}</span></>}
+      </Button>
+      {ask.error && <p role="alert" className="w-full break-words text-sm text-destructive">{ask.error.message}</p>}
+    </>
+  );
+}
+
+/** One line for a screen reader when an answer arrives while the page is open. */
+function useAnswerAnnouncement(requests: MyAccessRequest[]): string {
+  const seen = React.useRef<Map<string, string> | null>(null);
+  const [line, setLine] = React.useState("");
+  React.useEffect(() => {
+    const before = seen.current;
+    seen.current = new Map(requests.map((r) => [r.id, r.state]));
+    if (!before) return;
+    const changed = requests.filter((r) => before.has(r.id) && before.get(r.id) !== r.state);
+    if (changed.length > 0) setLine(changed.map((r) => `${r.cluster_id}: ${describe(r).title}`).join(". "));
+  }, [requests]);
+  return line;
+}
+
+function actionsFor(request: MyAccessRequest): React.ReactNode {
+  if (request.state === "approved") return <OpenCluster clusterId={request.cluster_id} />;
+  return mayAskAgain(request) && !isUnnamed(request) ? <AskAgain clusterId={request.cluster_id} /> : undefined;
+}
+
+const NO_REQUESTS: MyAccessRequest[] = [];
 
 /** Whether this request asks for what the refused registration was about. */
 function isAbout(request: MyAccessRequest, refused: RefusedRegistration): boolean {
@@ -172,7 +225,9 @@ export function MyAccessRequests({
   useClusterArrival(data);
   const { dismissed, dismiss } = useDismissedRequests();
 
-  const requests = data?.requests ?? [];
+  const requests = data?.requests ?? NO_REQUESTS;
+  const announcement = useAnswerAnnouncement(requests);
+  const sectionRef = React.useRef<HTMLElement>(null);
   const about = refused ? requests.find((r) => isAbout(r, refused)) : undefined;
   // An approval answers this refusal only when it came after it: the request was open on this page.
   // One from earlier leaves the refusal standing, with the way to ask for more.
@@ -191,10 +246,18 @@ export function MyAccessRequests({
     return !(SETTLED.has(r.state) && dismissed.has(r.id));
   });
   const offer = refused && !answered ? refused : null;
-  if (!offer && shown.length === 0) return null;
+  const empty = !offer && shown.length === 0;
 
   return (
-    <section aria-label="Cluster access requests" className={className}>
+    // Stays when it is empty: the announcement needs a region that was there before, and putting the
+    // last message away needs somewhere to leave the keyboard.
+    <section
+      ref={sectionRef}
+      tabIndex={-1}
+      aria-label={empty ? undefined : "Cluster access requests"}
+      className={cn("focus:outline-none", !empty && className)}
+    >
+      <p role="status" className="sr-only">{announcement}</p>
       <div className="space-y-3">
         {offer && (
           <RegistrationRefused
@@ -205,23 +268,26 @@ export function MyAccessRequests({
             registering={registering}
           />
         )}
-        <div role="status" className="space-y-3 empty:hidden">
-          {shown.map((request) => {
-            const { body, ...message } = describe(request);
-            return (
-              <AccessMessage
-                key={request.id}
-                {...message}
-                announce={request === answered ? `${request.id}:${request.state}` : undefined}
-                testId={`cluster-access-${request.state}`}
-                onDismiss={SETTLED.has(request.state) && request !== answered ? () => dismiss(request.id) : undefined}
-                actions={request.state === "approved" ? <OpenCluster clusterId={request.cluster_id} /> : undefined}
-              >
-                {body}
-              </AccessMessage>
-            );
-          })}
-        </div>
+        {shown.map((request) => {
+          const { body, ...message } = describe(request);
+          return (
+            <AccessMessage
+              key={request.id}
+              {...message}
+              // important: by id, so it takes focus once, after the click that sent it. An answer
+              // that arrives later must not pull the person out of the form.
+              announce={request === answered ? request.id : undefined}
+              testId={`cluster-access-${request.state}`}
+              onDismiss={SETTLED.has(request.state) && request !== answered ? () => {
+                sectionRef.current?.focus({ preventScroll: true });
+                dismiss(request.id);
+              } : undefined}
+              actions={actionsFor(request)}
+            >
+              {body}
+            </AccessMessage>
+          );
+        })}
       </div>
     </section>
   );

@@ -469,6 +469,7 @@ function ClustersContent() {
                             onClick={() => setLocationModal({ open: true, cluster })}
                             disabled={Boolean(lookOnly)}
                             title={lookOnly ?? (cluster.location ? `Location: ${placeShort(cluster.location)}` : "Set Location")}
+                            aria-label={lookOnly && "Set Location"}
                             className={cluster.location ? "text-status-online" : "text-muted-foreground"}
                           >
                             <MapPin className="h-4 w-4" />
@@ -484,6 +485,7 @@ function ClustersContent() {
                                 ? "Check Authentication after adding trust on the cluster"
                                 : "Check Authentication")
                             }
+                            aria-label={lookOnly && "Check Authentication"}
                           >
                             {checkingAuth === cluster.cluster_id ? (
                               <RefreshCw className="h-4 w-4 animate-spin" />
@@ -496,6 +498,7 @@ function ClustersContent() {
                             size="sm"
                             onClick={() => handleDeleteClick(cluster)}
                             title={lookOnly ?? (isReadOnly ? "Disabled in read-only mode" : "Remove Cluster")}
+                            aria-label={lookOnly && "Remove Cluster"}
                             disabled={isReadOnly || Boolean(lookOnly)}
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />

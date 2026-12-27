@@ -18,6 +18,8 @@ const REASONS: Record<string, string> = {
   signature_refused: "OrcaHub refused the signature on this approval. Check the connection under Settings, Integrations.",
   not_supported: "OrcaHub could not read this approval. It may run an older version.",
   invalid_role: "OrcaHub could not read this approval. It may run an older version.",
+  no_usable_key:
+    "None of this organization's OrcaHub connections could be used for 24 hours. Check them under Settings, Integrations, then press Retry.",
   not_delivered: "OrcaHub did not answer for 24 hours. Press Retry once it is back.",
   member_not_arrived:
     "OrcaHub confirmed this, but the member did not arrive here within 24 hours. Check the connection, then press Retry.",
@@ -31,7 +33,8 @@ const REASONS: Record<string, string> = {
   identity_changed: "This email address now belongs to another account than the one that asked. Close the request.",
   removed:
     "They were removed from this organization after the approval. Press Retry only if they should be in it again.",
-  cluster_changed: "The cluster was registered again after this request. Close it; they can ask again.",
+  cluster_changed:
+    "The cluster was registered again, or left the organization, after this request. Close it; they can ask again.",
 };
 
 export interface RequestStatus {
@@ -50,6 +53,13 @@ export function requestStatus(request: AccessRequestToAnswer): RequestStatus {
         note: `${request.has_view_only ? "Has View Only now. " : ""}Expires on ${formatDate(request.expires_at)}.`,
       };
     case "delivering":
+      if (request.reason === "no_usable_key") {
+        return {
+          label: "Sending to OrcaHub",
+          tone: "caution",
+          note: "None of this organization's OrcaHub connections can be used right now. Check them under Settings, Integrations. It is sent again on its own.",
+        };
+      }
       return { label: "Sending to OrcaHub", tone: "neutral", note: "Approved. OrcaHub has not answered yet." };
     case "waiting":
       if (request.outcome === "invited") {

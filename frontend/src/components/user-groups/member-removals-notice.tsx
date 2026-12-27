@@ -9,7 +9,7 @@ import type { MemberRemovalEntry } from "@/types/api";
 
 /** People removed here whom OrcaHub has not removed yet, or refused to (services/member_removals.py). */
 export function MemberRemovalsNotice() {
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: ["user-groups", "removals"],
     queryFn: () => api.userGroups.listRemovals(),
     // Read again only while something is still on its way.
@@ -17,6 +17,13 @@ export function MemberRemovalsNotice() {
   });
   const waiting = data?.filter((entry) => entry.state === "waiting") ?? [];
   const refused = data?.filter((entry) => entry.state === "refused") ?? [];
+  if (isError && !data) {
+    return (
+      <p role="status" className="mb-4 text-sm text-muted-foreground">
+        Could not read which removals still wait for OrcaHub. Refresh the page to try again.
+      </p>
+    );
+  }
   if (waiting.length + refused.length === 0) return null;
 
   return (

@@ -27,16 +27,21 @@ function AskForAccess({ refused, viewOnly }: { refused: Askable; viewOnly: boole
   const ask = useAskForAccess();
   // important: claimed synchronously. isPending reaches the button only on the next render.
   const inFlight = React.useRef(false);
-  const { code, retryAt } = refusalOf(ask.error);
-  const refusal = ask.error ? (code && REFUSAL_TITLES[code]) || "Could Not Send the Request" : null;
+  // Kept while Try Again runs: the mutation forgets its error at once, and the first offer would
+  // flash in between.
+  const [failed, setFailed] = React.useState<{ error: Error; attempt: number } | null>(null);
+  const { code, retryAt } = refusalOf(failed?.error);
+  const refusal = failed ? (code && REFUSAL_TITLES[code]) || "Could Not Send the Request" : null;
 
   const send = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
     try {
       await ask.mutateAsync({ clusterId, endpoint: refused.kind === "server" ? refused.endpoint : undefined });
-    } catch {
-      // Shown in place of the message, from ask.error.
+      setFailed(null);
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error("Try again.");
+      setFailed((before) => ({ error, attempt: (before?.attempt ?? 0) + 1 }));
     } finally {
       inFlight.current = false;
     }
@@ -57,11 +62,11 @@ function AskForAccess({ refused, viewOnly }: { refused: Askable; viewOnly: boole
         icon={final ? Info : AlertTriangle}
         tone={final ? "neutral" : "bad"}
         title={refusal}
-        announce={refusal}
+        announce={`${refusal}:${failed?.attempt}`}
         testId="cluster-access-refused"
         actions={opens ? <OpenCluster clusterId={clusterId} /> : final ? undefined : button("Try Again")}
       >
-        <p className="break-words">{ask.error?.message}</p>
+        <p className="break-words">{failed?.error.message}</p>
         {retryAt && <Aside>You can ask again after {formatDateTime(retryAt)}.</Aside>}
       </AccessMessage>
     );
@@ -119,8 +124,8 @@ function AskForAccess({ refused, viewOnly }: { refused: Askable; viewOnly: boole
 
 /** For an Administrator: which cluster it looks like, and the way to register it all the same. */
 function ConfirmAnotherServer({
-  sameAs, onRegisterAnyway, registering,
-}: { sameAs: SameServer[]; onRegisterAnyway?: () => void; registering: boolean }) {
+  clusterId, endpoint, sameAs, onRegisterAnyway, registering,
+}: { clusterId: string; endpoint: string; sameAs: SameServer[]; onRegisterAnyway?: () => void; registering: boolean }) {
   return (
     <AccessMessage
       icon={AlertTriangle} tone="waiting" title="This Server Looks Already Registered"
@@ -129,11 +134,14 @@ function ConfirmAnotherServer({
         <>
           <OpenCluster clusterId={sameAs[0].cluster_id} />
           <Button type="button" size="sm" variant="outline" onClick={onRegisterAnyway} disabled={registering}>
-            {registering ? "Registering…" : "Register Anyway"}
+            {registering ? "Registering…" : <>Register Anyway<span className="sr-only"> as {clusterId}</span></>}
           </Button>
         </>
       }
     >
+      <p>
+        You are registering <ClusterId>{endpoint}</ClusterId> as <ClusterId>{clusterId}</ClusterId>.
+      </p>
       {sameAs.map(({ cluster_id, by, trusted }) => (
         <p key={cluster_id}>
           {by === "address" ? "It has the same address as " : "It presents the same certificate as "}
@@ -161,7 +169,8 @@ export function RegistrationRefused({
   if (refused.kind === "confirm") {
     return (
       <ConfirmAnotherServer
-        sameAs={refused.sameAs} onRegisterAnyway={onRegisterAnyway} registering={registering}
+        clusterId={refused.clusterId} endpoint={refused.endpoint} sameAs={refused.sameAs}
+        onRegisterAnyway={onRegisterAnyway} registering={registering}
       />
     );
   }

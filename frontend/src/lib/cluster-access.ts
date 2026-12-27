@@ -131,7 +131,7 @@ export type RefusedRegistration =
   /** The server is a cluster the caller already has. */
   | { kind: "held"; clusterId: string }
   /** An Administrator decides whether it is really another server. */
-  | { kind: "confirm"; sameAs: SameServer[] };
+  | { kind: "confirm"; clusterId: string; endpoint: string; sameAs: SameServer[] };
 
 /** What stood in the way of a registration, or null when it failed for any other reason. */
 export function refusedRegistration(
@@ -146,7 +146,7 @@ export function refusedRegistration(
   const { cluster_id: known, view_only: viewOnly, same_as: sameAs, unconfirmed } = error.detail as {
     cluster_id?: string; view_only?: boolean; same_as?: SameServer[]; unconfirmed?: boolean;
   };
-  if (sameAs?.length) return { kind: "confirm", sameAs };
+  if (sameAs?.length) return { kind: "confirm", clusterId: typed.cluster_id, endpoint: typed.endpoint, sameAs };
   if (known) return { kind: viewOnly ? "cluster" : "held", clusterId: known };
   if (unconfirmed) return { kind: "unconfirmed" };
   return { kind: "server", clusterId: typed.cluster_id, endpoint: typed.endpoint };

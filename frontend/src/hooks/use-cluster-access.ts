@@ -6,7 +6,7 @@ import { usePermissions } from "@/hooks/use-permissions";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import {
   clusterAccessAPI, VIEW_ONLY_REASON,
-  type AccessLevel, type ClusterAccessToAnswer, type MyClusterAccess,
+  type AccessLevel, type ClusterAccessToAnswer, type MyAccessRequest, type MyClusterAccess,
 } from "@/lib/cluster-access";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 
@@ -96,10 +96,21 @@ export function useClusterArrival(data: MyClusterAccess | undefined): void {
   }, [queryClient, reach, scopeKey]);
 }
 
+/** The list keeps one request for a cluster, the newest (services/cluster_access/listing.py). */
+const isReplacedBy = (before: MyAccessRequest, sent: MyAccessRequest): boolean =>
+  before.cluster_id === sent.cluster_id && before.asked_as === sent.asked_as;
+
 export function useAskForAccess() {
   const queryClient = useQueryClient();
+  const { scopeKey } = useActorQueryScope();
   return useMutation({
     mutationFn: clusterAccessAPI.ask,
+    // Shown from the answer itself, so a list that cannot be read next does not hide a request sent.
+    onSuccess: (sent) =>
+      queryClient.setQueryData<MyClusterAccess>(["cluster-access", "mine", scopeKey], (before) => ({
+        view_only_clusters: before?.view_only_clusters ?? [],
+        requests: [sent, ...(before?.requests ?? []).filter((r) => r.id !== sent.id && !isReplacedBy(r, sent))],
+      })),
     onSettled: () => reconcileMutationImpact(queryClient, "cluster-access.ask").catch(() => undefined),
   });
 }

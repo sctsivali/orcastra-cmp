@@ -54,6 +54,14 @@ test("the notice shows when nobody is left in the list, and goes once OrcaHub to
   await expectCleanSettingsHarness(api);
 });
 
+test("a list that cannot be read is not taken for an empty one", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installSettingsFixtures(page, "admin", { reads: { "/user-groups": USERS } });
+  await page.route(/\/api\/v1\/user-groups\/removals$/, (route) => route.fulfill({ status: 503, json: { detail: "down" } }));
+  await page.goto("/settings/user-groups");
+  await expect(page.getByText("Could not read which removals still wait for OrcaHub.")).toBeVisible({ timeout: 20_000 });
+});
+
 test("nothing is said when nothing waits", async ({ page }) => {
   const api = await open(page, "admin", { "/user-groups": USERS });
   await expect(page.getByRole("cell", { name: "alice@example.com", exact: true })).toBeVisible();

@@ -83,6 +83,12 @@ function LevelOption({
   );
 }
 
+interface AnswerDialogProps {
+  onClose: () => void;
+  /** Where focus goes when the answer removed the row it came from. */
+  fallbackFocus: React.RefObject<HTMLElement | null>;
+}
+
 export interface ApproveTarget {
   requestId: string;
   clusterId: string;
@@ -95,7 +101,7 @@ export interface ApproveTarget {
 }
 
 /** Let someone look at a cluster, or make them a partner of the organization that runs it. */
-export function ApproveAccessDialog({ target, onClose }: { target: ApproveTarget; onClose: () => void }) {
+export function ApproveAccessDialog({ target, onClose, fallbackFocus }: AnswerDialogProps & { target: ApproveTarget }) {
   const approve = useApproveAccess();
   const once = useOnce();
   const fieldId = React.useId();
@@ -128,7 +134,7 @@ export function ApproveAccessDialog({ target, onClose }: { target: ApproveTarget
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !approve.isPending) onClose(); }}>
-      <DialogContent>
+      <DialogContent fallbackFocus={fallbackFocus}>
         <DialogHeader className="pb-4">
           <DialogTitle className="break-words pr-8">
             {raising ? `Give ${target.email} Full Access?` : `Give ${target.email} Access?`}
@@ -151,7 +157,10 @@ export function ApproveAccessDialog({ target, onClose }: { target: ApproveTarget
                 }))}
                 placeholder="Choose an organization"
               />
-              <p className="text-xs text-muted-foreground">Several organizations registered this cluster.</p>
+              <p id={`${fieldId}-why`} className="text-xs text-muted-foreground">
+                Several organizations registered this cluster.
+                {!holder && " Choose the one you answer for to go on."}
+              </p>
             </div>
           )}
           {raising ? (
@@ -193,7 +202,10 @@ export function ApproveAccessDialog({ target, onClose }: { target: ApproveTarget
           <Button type="button" variant="outline" onClick={onClose} disabled={approve.isPending}>
             Cancel
           </Button>
-          <Button type="button" onClick={() => void submit()} disabled={!ready || approve.isPending}>
+          <Button
+            type="button" onClick={() => void submit()} disabled={!ready || approve.isPending}
+            aria-describedby={holder ? undefined : `${fieldId}-why`}
+          >
             {approve.isPending ? "Approving…" : raising ? "Give Full Access" : "Approve Access"}
           </Button>
         </DialogFooter>
@@ -204,8 +216,8 @@ export function ApproveAccessDialog({ target, onClose }: { target: ApproveTarget
 
 /** Decline a request, or close one OrcaHub did not finish. */
 export function DeclineAccessDialog({
-  request, onClose,
-}: { request: AccessRequestToAnswer; onClose: () => void }) {
+  request, onClose, fallbackFocus,
+}: AnswerDialogProps & { request: AccessRequestToAnswer }) {
   const decline = useDeclineAccess();
   const once = useOnce();
   const closing = request.state !== "pending";
@@ -218,14 +230,15 @@ export function DeclineAccessDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !decline.isPending) onClose(); }}>
-      <DialogContent>
+      <DialogContent fallbackFocus={fallbackFocus}>
         <DialogHeader>
           <DialogTitle>{closing ? "Close This Request?" : "Decline This Request?"}</DialogTitle>
           <DialogDescription className="break-words">
+            For cluster <ClusterId>{request.cluster_id}</ClusterId>.{" "}
             {!closing
               ? `${request.requester_email} gets no access and sees that the request was declined, not who declined it. They can ask again after 24 hours.`
               : request.has_view_only
-                ? `${request.requester_email} keeps View Only on this cluster. If OrcaHub already added them or sent an invitation, that stays: undo it in OrcaHub.`
+                ? `${request.requester_email} keeps View Only on it. If OrcaHub already added them or sent an invitation, that stays: undo it in OrcaHub.`
                 : `${request.requester_email} sees that the request was declined. If OrcaHub already added them or sent an invitation, that stays: undo it in OrcaHub.`}
           </DialogDescription>
         </DialogHeader>
@@ -246,7 +259,7 @@ export function DeclineAccessDialog({
 }
 
 /** End someone's View Only access. */
-export function RemoveViewerDialog({ viewer, onClose }: { viewer: ClusterViewer; onClose: () => void }) {
+export function RemoveViewerDialog({ viewer, onClose, fallbackFocus }: AnswerDialogProps & { viewer: ClusterViewer }) {
   const remove = useRemoveViewer();
   const once = useOnce();
   const submit = () =>
@@ -258,7 +271,7 @@ export function RemoveViewerDialog({ viewer, onClose }: { viewer: ClusterViewer;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !remove.isPending) onClose(); }}>
-      <DialogContent>
+      <DialogContent fallbackFocus={fallbackFocus}>
         <DialogHeader>
           <DialogTitle>Remove View Only Access?</DialogTitle>
           <DialogDescription className="break-words">

@@ -117,12 +117,59 @@ test("a request that could not be sent can be sent again", async ({ page }) => {
   await expect(refused.getByRole("heading", { name: "Could Not Send the Request" })).toBeVisible();
   await refused.getByRole("button", { name: "Try Again" }).click();
   await expect.poll(() => state.asks.length).toBe(2);
+  // The failure stays in place while it is sent again: the first offer does not come back.
+  await expect(refused.getByRole("heading", { name: "Could Not Send the Request" })).toBeFocused();
+  await expect(page.getByTestId("cluster-access-already-registered")).toHaveCount(0);
+});
+
+test("a request that was sent shows even when the list cannot be read", async ({ page }) => {
+  await openRegister(page);
+  await page.unroute(/\/api\/v1\/cluster-access\/mine$/);
+  await page.route(/\/api\/v1\/cluster-access\/mine$/, (route) => route.fulfill({ status: 503, json: { detail: "down" } }));
+  await register(page);
+  await page.getByRole("button", { name: "Request Access" }).click();
+  await expect(page.getByTestId("cluster-access-pending")).toContainText("K7 42");
+  await expect(page.getByTestId("cluster-access-already-registered")).toHaveCount(0);
+});
+
+test("a closed request is asked again from the message itself", async ({ page }) => {
+  const state = await openRegister(page, {
+    access: { requests: [mine({ state: "expired", match_code: null })], view_only_clusters: [] },
+  });
+  await page.getByRole("button", { name: `Ask Again for ${CLUSTER}` }).dblclick();
+  await expect(page.getByTestId("cluster-access-pending")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Request Closed" })).toHaveCount(0);
+  expect(state.asks).toEqual([{ cluster_id: CLUSTER }]);
+});
+
+test("putting a message away keeps the keyboard where it was", async ({ page }) => {
+  await openRegister(page, { access: { requests: [mine({ state: "expired" })], view_only_clusters: [] } });
+  await page.getByRole("button", { name: "Dismiss: Request Closed" }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Request Closed" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+});
+
+test("an answer that arrives while typing does not take the keyboard away", async ({ page }) => {
+  await page.clock.install();
+  const state = await openRegister(page);
+  await register(page);
+  await page.getByRole("button", { name: "Request Access" }).click();
+  await expect(page.getByTestId("cluster-access-pending")).toBeVisible();
+  const name = page.getByLabel("Display Name");
+  await name.focus();
+  state.access = { requests: [mine({ state: "approved", level: "view", match_code: null })], view_only_clusters: [CLUSTER] };
+  await page.clock.fastForward(20_000);
+  await expect(page.getByRole("heading", { name: "You Can View This Cluster" })).toBeVisible();
+  await expect(name).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: `${CLUSTER}: You Can View This Cluster` })).toHaveCount(1);
 });
 
 test("any other refusal keeps its own message", async ({ page }) => {
   await openRegister(page, { refusal: "Read-only mode is on" });
   await register(page);
   await expect(page.getByText("Read-only mode is on").first()).toBeVisible();
+  // Beside the button too, because the toast is gone in seconds.
+  await expect(page.getByTestId("register-error")).toHaveText("Read-only mode is on");
   await expect(page.getByTestId("cluster-access-already-registered")).toHaveCount(0);
 });
 
@@ -179,7 +226,7 @@ for (const [level, extra, title] of [
     };
     await page.clock.fastForward(20_000);
     const answer = page.getByTestId("cluster-access-approved");
-    await expect(answer.getByRole("heading", { name: title })).toBeFocused();
+    await expect(answer.getByRole("heading", { name: title })).toBeVisible();
     await expect(answer.getByRole("link", { name: `Open Cluster ${CLUSTER}` })).toBeVisible();
     await expect(offer).toHaveCount(0);
 
@@ -228,7 +275,7 @@ test("a registered server under another id is asked for by the id typed here", a
   };
   await page.clock.fastForward(20_000);
   const answer = page.getByTestId("cluster-access-approved");
-  await expect(answer.getByRole("heading", { name: "You Can View This Cluster" })).toBeFocused();
+  await expect(answer.getByRole("heading", { name: "You Can View This Cluster" })).toBeVisible();
   await expect(answer).toContainText(`This is the server you tried to register as ${CLUSTER}.`);
   await expect(answer.getByRole("link", { name: `Open Cluster ${HIDDEN_NAME}` })).toHaveAttribute("href", new RegExp(HIDDEN_NAME));
   await expect(offer).toHaveCount(0);
@@ -290,6 +337,7 @@ test("an Administrator reads why, and registers a different server anyway", asyn
   const warning = page.getByTestId("cluster-access-same-server");
   await expect(warning.getByRole("heading", { name: "This Server Looks Already Registered" })).toBeFocused();
   await expect(warning.getByText(`It presents the same certificate as ${HIDDEN_NAME}.`)).not.toContainText("never trusted");
+  await expect(warning).toContainText(`You are registering ${ENDPOINT} as ${CLUSTER}.`);
   await expect(warning).toContainText("It has the same address as claimed-only. The server never trusted that registration");
   await expect(warning.getByRole("link", { name: `Open Cluster ${HIDDEN_NAME}` })).toBeVisible();
   await expect(warning.getByRole("button", { name: "Request Access" })).toHaveCount(0);
@@ -350,6 +398,8 @@ test("the owner compares the code and gives View Only, which is preselected", as
 
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId("cluster-viewer-row")).toContainText("View Only");
+  // The row that opened the dialog is gone, so the keyboard goes to the list's heading.
+  await expect(page.getByRole("heading", { name: "Access Requests", exact: true })).toBeFocused();
   expect(state.sent).toEqual([{ method: "POST", path: `requests/${asked().id}/approve`, body: { level: "view" } }]);
   await expectCleanSettingsHarness(api);
 });
@@ -385,6 +435,7 @@ test("with several registering organizations the owner has to say which one answ
   await page.getByRole("button", { name: /^Approve/ }).click();
   const dialog = page.getByRole("dialog", { name: "Give bob@example.com Access?" });
   await expect(dialog.getByRole("button", { name: "Approve Access" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Approve Access" })).toHaveAccessibleDescription(/Choose the one you answer for/);
   await dialog.getByRole("combobox", { name: "Answer for" }).click();
   await page.getByRole("option", { name: "Nusantara Cloud" }).click();
   await expect(dialog.getByRole("radio", { name: /Full Access/ })).toBeDisabled();
@@ -403,6 +454,7 @@ test("an answer that came second stays in the dialog and says so", async ({ page
   });
   await page.getByRole("button", { name: /^Decline/ }).click();
   const dialog = page.getByRole("dialog", { name: "Decline This Request?" });
+  await expect(dialog).toContainText(`For cluster ${CLUSTER}.`);
   await dialog.getByRole("button", { name: "Decline Request" }).click();
   await expect(dialog).toContainText("Someone else already answered this request.");
 });
@@ -421,7 +473,33 @@ test("a stuck approval says why, and Retry asks OrcaHub again", async ({ page },
   await capture(page, testInfo, "owner-failed");
   await row.getByRole("button", { name: /^Retry/ }).click();
   await expect(row).toContainText("Sending to OrcaHub");
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
   expect(state.sent.map((entry) => entry.path)).toEqual([`requests/${stuck.id}/retry`]);
+});
+
+test("an approval no connection can carry says so while it is still being sent", async ({ page }) => {
+  await openAnswers(page, {
+    requests: [asked({ organizations: [SYNCED], state: "delivering", level: "full", reason: "no_usable_key" })],
+  });
+  await expect(page.getByTestId("access-request-row")).toContainText("Check them under Settings, Integrations");
+});
+
+test("the longest cluster ID and address leave the status and the buttons on the screen", async ({ page }, testInfo) => {
+  const long = `${"a".repeat(31)}-${"b".repeat(31)}`;
+  await openAnswers(page, { requests: [asked({
+    cluster_id: long, requester_email: `${"someone.with.a.long.name".repeat(2)}@subdomain.example.com`,
+    organizations: [{ ...ACME, name: "An organization whose name is much longer than a phone is wide" }],
+  })] });
+  const row = page.getByTestId("access-request-row");
+  await expect(row).toContainText(long);
+  // Measured, not scrolled to: the table scrolls sideways on its own and would hide the problem.
+  const width = page.viewportSize().width;
+  for (const name of [/^Approve/, /^Decline/]) {
+    const box = await row.getByRole("button", { name }).boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  }
+  await expectNoHorizontalOverflow(page);
+  await capture(page, testInfo, "owner-long-names");
 });
 
 test("the owner raises or removes someone who may only look", async ({ page }) => {
@@ -470,6 +548,9 @@ test("the Clusters page points at a waiting request and marks a View Only cluste
   await expect(viewed).toContainText("View Only");
   for (const button of await viewed.getByRole("button").all()) {
     if (await button.getAttribute("title") === "You have View Only access to this cluster") await expect(button).toBeDisabled();
+  }
+  for (const name of ["Set Location", "Check Authentication", "Remove Cluster"]) {
+    await expect(viewed.getByRole("button", { name, exact: true })).toBeDisabled();
   }
   await expect(viewed.getByTitle("You have View Only access to this cluster")).not.toHaveCount(0);
   const own = page.getByRole("row").filter({ hasText: "Own Cluster" });

@@ -20,7 +20,7 @@ export function AccessRequestsNotice({ className }: { className?: string }) {
       <AccessMessage
         icon={UserPlus}
         tone="waiting"
-        title={waiting.length === 1 ? "Someone Is Asking for Access" : `${waiting.length} People Are Asking for Access`}
+        title={waiting.length === 1 ? "Someone Is Asking for Access" : `${waiting.length} Access Requests Need Your Answer`}
         testId="cluster-access-notice"
         actions={
           <Button asChild variant="outline" size="sm">
