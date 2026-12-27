@@ -65,7 +65,9 @@ jobs:
           for i in $(seq 1 60); do
             curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:14050/health && break; sleep 3
           done
-          out=$(sudo orcastra bootstrap-admin ci-admin)
+          rc=0; out=$(sudo orcastra bootstrap-admin ci-admin) || rc=$?
+          echo "bootstrap-admin exit code: $rc"
+          test "$rc" = 0
           pass=$(printf '%s\n' "$out" | sed -n -E 's/^ +Password: +([^ ]+).*/\1/p')
           echo "::add-mask::$pass"
           printf '%s\n' "$out" | grep -v Password

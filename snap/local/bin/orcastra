@@ -1,6 +1,7 @@
 #!/bin/bash
 # orcastra: the operator command of the Orcastra snap.
 set -euo pipefail
+trap 'echo "orcastra: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 ORCASTRA_UNIT=cli
 . "$SNAP/bin/common.sh" 2>/dev/null || true
 
@@ -78,10 +79,18 @@ case "$cmd" in
     port="$(https_port)"
     tmp="$(mktemp -d "$D/tmp/admin.XXXXXX")"
     chmod 700 "$tmp"
-    trap 'find "$tmp" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$tmp"' EXIT
+    cleanup() {
+      # Never let cleanup change the result of the command.
+      local rc=$?
+      find "$tmp" -type f -exec shred -u {} + 2>/dev/null || true
+      rm -rf "$tmp" 2>/dev/null || true
+      exit "$rc"
+    }
+    trap cleanup EXIT
     p12pass="$("$SNAP/usr/bin/openssl" rand -base64 18 | tr -d '/+=' | cut -c1-20)"
     "$SNAP/usr/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 825 \
-      -keyout "$tmp/admin.key" -out "$tmp/admin.crt" -subj "/CN=$cn" 2>/dev/null
+      -keyout "$tmp/admin.key" -out "$tmp/admin.crt" -subj "/CN=$cn" 2>"$tmp/openssl.err" \
+      || { cat "$tmp/openssl.err" >&2; exit 1; }
     "$SNAP/usr/bin/openssl" pkcs12 -export -passout "pass:$p12pass" \
       -inkey "$tmp/admin.key" -in "$tmp/admin.crt" -out "$tmp/admin.p12"
     printf '{"bootstrap_token":"%s"}' "$BOOTSTRAP_ADMIN_TOKEN" >"$tmp/body.json"
@@ -103,7 +112,10 @@ case "$cmd" in
     fi
     install -m 600 "$tmp/admin.p12" "$D/admin.p12"
     set_env_value BOOTSTRAP_ADMIN_TOKEN ""
-    snapctl restart orcastra.backend >/dev/null 2>&1 || true
+    # The backend reads the token at start, so it must restart for the window to close.
+    if ! snapctl restart orcastra.backend >/dev/null 2>&1; then
+      echo "Warning: could not restart the backend; run: sudo snap restart orcastra.backend" >&2
+    fi
     cat <<EOF
 First Administrator enrolled (CN=$cn).
 
