@@ -75,8 +75,15 @@ def walk(p):
         call(*dst, "POST", "secret/data/" + p + k, {"data": data}); n += 1
 walk("")
 call(*dst, "POST", "secret/data/ci/marker", {"data": {"hello": "from-docker"}})
+# A fresh snap derives its key from SECRET_KEY; a Docker Mini usually keeps one in Vault.
+if not (call(*dst, "GET", "secret/data/orcastra/encryption-key").get("data")):
+    import base64
+    call(*dst, "POST", "secret/data/orcastra/encryption-key",
+         {"data": {"key": base64.urlsafe_b64encode(os.urandom(32)).decode()}}); n += 1
 print("stand-in Vault holds", n + 1, "secrets")
 PY
+before="$(key_hash http://127.0.0.1:18299 citoken)"
+echo "encryption key (sha256) in the Docker Vault: ${before:0:12}"; test "$before" != none
 
 echo "--- export from the stand-in Docker install"
 sudo python3 "$GITHUB_WORKSPACE/snap/migrate/orcastra-export-docker.py" --compose-dir /tmp/fake --out /tmp/export.tar.gz

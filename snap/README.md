@@ -24,8 +24,9 @@ orcastra.url
 ```
 
 Import `/var/snap/orcastra/common/admin.p12` into the browser, open the URL. Clusters are added
-from the dashboard as in the Docker install. For an LXD on the same host:
-`sudo snap connect orcastra:lxd lxd:lxd`.
+from the dashboard as in the Docker install. The backend reaches LXD over HTTPS with client
+certificates (also for an LXD on the same host, for example `https://127.0.0.1:8443`), so the snap
+needs no `lxd` interface. Builds exist for amd64 and arm64.
 
 ## Files
 
@@ -48,17 +49,30 @@ Backup: `sudo snap stop orcastra && sudo tar -C /var/snap/orcastra -czf orcastra
   it in a product like this one). The backend talks to it through the same `/v1` API.
 - nginx 1.24 from Ubuntu 24.04: `listen ... ssl http2` instead of `http2 on`, and loopback
   upstreams instead of the Docker resolver.
-- `app/core/node_metadata.py` reads `ORCASTRA_CONFIG_DIR` (patched at build time; upstream fix pending).
+- Host Health shows the disk of `/var/snap/orcastra/common` (strict confinement hides the host mount table).
+- No ACME/console vhost from the Mini override; put your own certificate in `certs/`.
+
+## Move a Docker Mini to the snap
+
+1. On the Docker host, as root (Vault must be unsealed; the token stays inside the backend container):
+   `sudo python3 snap/migrate/orcastra-export-docker.py --compose-dir /opt/orcastra-mini --out /root/orcastra-export.tgz`
+   (add `--stop` to stop the Docker stack first so nothing changes during the export).
+2. Install the snap on the new host, then
+   `sudo mkdir -p /var/snap/orcastra/common/import && sudo cp orcastra-export.tgz /var/snap/orcastra/common/import/`
+3. `sudo orcastra import-docker /var/snap/orcastra/common/import/orcastra-export.tgz`
+
+Carried over: the database, all Vault `secret/` entries (including the encryption key), the secret
+keys and Authentik settings from `.env`, `config/` and uploads. Existing client certificates keep
+working. Not carried over: the Vault PKI CA key (new certificates come from the snap's CA, which
+browsers must trust), other Vault mounts, Redis (cache only) and the TLS certificate. The import
+refuses to run twice unless `--force` is given. CI tests this on every push.
 
 ## Build
 
 `snapcraft pack` from the repository root (needs LXD or Multipass), or push to
 `feature/snap-poc`: `.github/workflows/snap.yml` builds it and tests install, sign-in, PKI and a
-restart on a fresh runner.
+restart on a fresh runner, for amd64 and arm64, plus a Docker-to-snap migration.
 
 ## Not done yet
 
-- Snap Store name registration and publishing (needs the Sivali Ubuntu One account)
-- Migrating an existing Docker Mini (pg_dump/restore plus a Vault-to-OpenBao export of the PKI)
-- arm64 build
-- Store review for the `lxd` interface auto-connection
+- Snap Store name registration and publishing
