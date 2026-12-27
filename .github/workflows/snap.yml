@@ -48,9 +48,10 @@ jobs:
           sudo snap connections orcastra
       - name: Wait for the dashboard
         run: |
+          ok=0
           for i in $(seq 1 90); do
             if curl -fsSk -o /dev/null --max-time 3 https://127.0.0.1:6969/healthz; then
-              echo "nginx answers after ${i}x5s"; break
+              echo "nginx answers after ${i}x5s"; ok=1; break
             fi
             sleep 5
           done
@@ -59,6 +60,7 @@ jobs:
           sudo orcastra status | grep -q 'frontend   ok'
           sudo orcastra status | grep -q 'openbao    ok'
           orcastra.url
+          test "$ok" = 1
       - name: Enroll the first Administrator and sign in with its certificate
         run: |
           set -euo pipefail
@@ -115,4 +117,12 @@ jobs:
           sudo orcastra status | grep -q 'openbao    ok (unsealed)'
       - name: Logs
         if: always()
-        run: sudo snap logs -n 400 orcastra || true
+        run: |
+          sudo snap services orcastra || true
+          sudo ss -ltnp | grep -E '6969|14050|12025|54329|63799|18200' || true
+          for svc in postgres redis openbao nginx frontend watchdog; do
+            echo "::group::$svc"; sudo journalctl -u snap.orcastra.$svc -n 80 --no-pager || true; echo "::endgroup::"
+          done
+          echo "::group::backend (errors)"
+          sudo journalctl -u snap.orcastra.backend --no-pager | grep -vE '"level": "(INFO|DEBUG)"|"log_type": "audit"' | tail -120 || true
+          echo "::endgroup::"
