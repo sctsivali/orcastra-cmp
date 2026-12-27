@@ -32,6 +32,14 @@ class MiniSettings(BaseSettings):
     # How long the certificate a renewal replaced keeps working when the new one is never used.
     cert_renew_overlap_hours: int = Field(default=24, ge=0, le=720, alias="CERT_RENEW_OVERLAP_HOURS")
     cert_expiry_warning_days: int = Field(default=14, ge=1, le=365, alias="CERT_EXPIRY_WARNING_DAYS")
+    # Orcastra Flow (the official Orcastra add-on): SSO, logs and a public address for this Mini
+    # through the Flow gateway. Off until an Administrator connects it in Settings > Orcastra Flow.
+    flow_url: str = Field(default="https://flow.orcastra.io", alias="FLOW_URL")
+    # Public addresses are <slug>.FLOW_GATEWAY_DOMAIN; Flow's answer must stay under it.
+    flow_gateway_domain: str = Field(default="flow.orcastra.io", alias="FLOW_GATEWAY_DOMAIN")
+    flow_client_id: str = Field(default="orcastra-mini", alias="FLOW_CLIENT_ID")
+    # Shared with the orca-flow-agent container (read-only there) and the host updater.
+    flow_state_dir: str = Field(default="/app/flow", alias="FLOW_STATE_DIR")
 
 
 @lru_cache

@@ -36,7 +36,7 @@ export function editionShows(surface: EditionSurface): boolean {
  * Plain string arrays so scripts/checks/check-role-gates.mjs can read them like the lists there.
  */
 export const EDITION_ADMIN_OR_PARTNER_PATHS: readonly string[] = ["/operators"];
-export const EDITION_ADMIN_ONLY_PATHS: readonly string[] = ["/audit-log"];
+export const EDITION_ADMIN_ONLY_PATHS: readonly string[] = ["/audit-log", "/orcastra-flow"];
 
 /** The version shown in the footer: the Mini release and the CMP release under it. */
 export function footerVersion(appVersion: string): string {

@@ -1,0 +1,10 @@
+[Unit]
+Description=Orcastra Mini - watch for Orcastra Flow update requests
+
+[Path]
+DirectoryNotEmpty=@MINI_DIR@/config/flow/updates
+MakeDirectory=yes
+DirectoryMode=0770
+
+[Install]
+WantedBy=multi-user.target

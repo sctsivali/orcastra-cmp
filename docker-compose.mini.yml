@@ -121,10 +121,16 @@ services:
       # who open a link must reach it. Empty, every console link request answers 503.
       - PUBLIC_DASHBOARD_URL=${PUBLIC_DASHBOARD_URL:-${NEXTAUTH_URL}}
       - ORCASTRA_DOMAIN=${ORCASTRA_DOMAIN:-orcastra.io}
+      # Orcastra Flow, the official Orcastra add-on (Settings > Orcastra Flow).
+      - FLOW_URL=${FLOW_URL:-https://flow.orcastra.io}
+      - FLOW_GATEWAY_DOMAIN=${FLOW_GATEWAY_DOMAIN:-flow.orcastra.io}
+      - FLOW_STATE_DIR=/app/flow
     volumes:
       # Only config/backend: the rest of config/ (nginx's key, vault.hcl) stays out of the backend.
       - ./config/backend:/app/config:rw
       - ${UPLOADS_DIR:-/var/orcastra/uploads}:/app/uploads:rw
+      # Orcastra Flow's connection: written here, read by orca-flow-agent and the host updater.
+      - ./config/flow:/app/flow:rw
     networks: [orcastra-mini]
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -200,6 +206,66 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+
+  # Opt-in (COMPOSE_PROFILES=auto-unseal): unseals Vault after every restart from
+  # config/vault/unseal-keys (one key share per line, mode 600, owned by root). Easier operations,
+  # weaker protection: whoever reads that file can unseal Vault. Without it an Administrator
+  # unseals from Host Health. No published port, no capability, read-only root, no docker.sock.
+  vault-unsealer:
+    logging: *default-logging
+    profiles: [auto-unseal]
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    container_name: ${CONTAINER_PREFIX:-orcastra-mini}-vault-unsealer
+    restart: always
+    user: "0:0"
+    entrypoint: ["sh", "/unseal.sh"]
+    environment:
+      - VAULT_ADDR=http://vault:8200
+      - UNSEAL_KEYS_FILE=/run/unseal-keys
+      - UNSEAL_INTERVAL=${UNSEAL_INTERVAL:-15}
+    volumes:
+      - ./config/vault/unseal.sh:/unseal.sh:ro
+      - ./config/vault/unseal-keys:/run/unseal-keys:ro
+    networks: [orcastra-mini]
+    depends_on:
+      vault: {condition: service_started}
+    read_only: true
+    tmpfs:
+      - /tmp:mode=0700,size=1m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+
+  # Opt-in (COMPOSE_PROFILES=flow): the Orcastra Flow agent. After an Administrator connects the
+  # Mini (Settings > Orcastra Flow) it opens one outbound connection to the Flow gateway and
+  # forwards <slug>.flow.orcastra.io, TLS untouched, to nginx:8443 with PROXY protocol. Nothing is
+  # published on the host and the LXD cluster stays private. It reads its credentials from
+  # config/flow (read-only) and drops update requests Flow signed into config/flow/updates for the
+  # host updater (mini/updater): the agent never holds docker.sock.
+  orca-flow-agent:
+    logging: *default-logging
+    profiles: [flow]
+    image: ${FLOW_AGENT_IMAGE:-svlct/orcastra-flow-agent}:${FLOW_AGENT_VERSION:-0.1.0}
+    container_name: ${CONTAINER_PREFIX:-orcastra-mini}-orca-flow-agent
+    restart: always
+    environment:
+      - FLOW_STATE_DIR=/etc/orcastra-flow
+      - FLOW_SPOOL_DIR=/var/spool/orcastra-flow
+      - FLOW_LOCAL_SERVICE=nginx:8443
+    volumes:
+      - ./config/flow:/etc/orcastra-flow:ro
+      - ./config/flow/updates:/var/spool/orcastra-flow:rw
+    networks: [orcastra-mini]
+    depends_on: [nginx]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${FLOW_AGENT_MEM_LIMIT:-128m}
+    cpus: ${FLOW_AGENT_CPUS:-0.5}
 
   # Restarts a labelled container Docker marks unhealthy (an app whose event loop is wedged stays
   # alive and serves nothing, which restart: always never sees). Datastores and Vault are not

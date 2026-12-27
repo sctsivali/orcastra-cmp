@@ -1,0 +1,14 @@
+[Unit]
+Description=Orcastra Mini - apply updates Orcastra Flow signed
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orcastra-mini-updater --dir @MINI_DIR@
+# One pass per trigger; a long pull or a health wait must not be cut short.
+TimeoutStartSec=1800
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=read-only
+ReadWritePaths=@MINI_DIR@ /var/backups/orcastra-mini /var/lib/orcastra-mini-updater
