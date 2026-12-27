@@ -17,13 +17,14 @@ from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import (
     Organization,
     OrganizationCluster,
+    OrganizationOwnerKey,
     TenantAccessPolicy,
     TenantPolicyRule,
 )
 from app.models.task_journal_models import ClusterLog
 from app.routers import tasks
 from app.services.task_journal import present
-from tests._cluster_access_world import ASKER, LOCAL, LONER, RUNNER, SECOND, STRANGER, user, world
+from tests._cluster_access_world import ASKER, LOCAL, LONER, OTHER_RUNNER, RUNNER, SECOND, STRANGER, SYNCED, user, world
 
 
 @pytest.fixture(autouse=True)
@@ -397,6 +398,97 @@ async def test_a_viewer_let_in_by_the_seller_sees_its_sales_and_nobody_elses() -
     await db.commit()
     await _scope(db, user(ASKER))
     assert org_scope.visible_projects_for("shared") == {"default", "our-customer"}
+
+
+async def test_a_viewer_let_in_by_a_synced_seller_sees_the_sales_of_its_own_key() -> None:
+    """The seller's organization came from OrcaHub, so nobody's name is on it: its key says whose sales they are."""
+    db = await _world("synced", org=SYNCED)
+    db.add_all([
+        Organization(id=20, name="Sold by them", slug="sold-by-them", source="orcahub", external_id="b-1",
+                     api_key_id="oak_one", created_by="somebody@example.test"),
+        # Its first organization is this one, so another seller's sales are no part of the side.
+        Organization(id=22, name="Other seller", slug="other-seller", source="orcahub", external_id="s-2",
+                     api_key_id="oak_other", created_by="system"),
+        Organization(id=23, name="Sold by the other", slug="sold-by-the-other", source="orcahub", external_id="b-2",
+                     api_key_id="oak_other", created_by="somebody@example.test"),
+    ])
+    await db.commit()
+    db.add_all([
+        OrganizationCluster(organization_id=22, cluster_id="synced", registered_by="seller-two@example.test"),
+        OrganizationCluster(organization_id=20, cluster_id="synced"),
+        OrganizationCluster(organization_id=23, cluster_id="synced"),
+        TenantAccessPolicy(id=30, organization_id=20, name="ours-sold", created_by="system"),
+        TenantAccessPolicy(id=31, organization_id=23, name="theirs-sold", created_by="system"),
+        TenantPolicyRule(policy_id=30, cluster_id="synced", project_name="our-customer", permissions=["view"]),
+        TenantPolicyRule(policy_id=31, cluster_id="synced", project_name="their-customer", permissions=["view"]),
+    ])
+    await db.commit()
+    await _scope(db, user(ASKER))
+    assert org_scope.visible_projects_for("synced") == {"default", "our-customer"}
+
+
+async def _sold(db, cluster, key, project, org_id=20):
+    """A customer's project on the cluster, sold through this key."""
+    db.add(Organization(id=org_id, name=project, slug=project, source="orcahub", external_id=project,
+                        api_key_id=key, created_by="somebody@example.test"))
+    await db.commit()
+    db.add_all([
+        OrganizationCluster(organization_id=org_id, cluster_id=cluster),
+        TenantAccessPolicy(id=org_id, organization_id=org_id, name=project, created_by="system"),
+        TenantPolicyRule(policy_id=org_id, cluster_id=cluster, project_name=project, permissions=["view"]),
+    ])
+    await db.commit()
+
+
+async def test_a_key_that_was_only_lent_to_the_seller_brings_no_sales_along() -> None:
+    """An enrolled or Administrator-added key may write for an organization; what it sold is another side's."""
+    db = await _world("synced", org=SYNCED)
+    db.add(OrganizationCluster(organization_id=SECOND, cluster_id="synced", registered_by=OTHER_RUNNER))
+    await _sold(db, "synced", "oak_one", "our-customer", 20)
+    await _sold(db, "synced", "oak_two", "their-customer", 21)
+    await _scope(db, user(ASKER))
+    assert org_scope.visible_projects_for("synced") == {"default", "our-customer"}
+
+
+async def test_a_key_that_was_only_lent_to_the_registrants_organization_brings_no_sales_along() -> None:
+    db = await _world("shared")
+    db.add(Organization(id=19, name="Made by them", slug="made-by-them", source="local", created_by=RUNNER))
+    await db.commit()
+    db.add(OrganizationOwnerKey(organization_id=19, api_key_id="oak_theirs", added_via="enroll"))
+    await _sold(db, "shared", "oak_theirs", "their-customer")
+    await _scope(db, user(ASKER))
+    assert org_scope.visible_projects_for("shared") == {"default"}
+
+
+@pytest.mark.parametrize("earlier", [
+    {"created_by": "system", "is_active": False}, {"created_by": "minter@example.test"},
+])
+async def test_the_seller_is_the_first_live_organization_its_own_sync_made(earlier) -> None:
+    """Neither a closed organization nor a customer from before takes the seller's sales away from it."""
+    db = await _world("synced", org=SYNCED)
+    db.add_all([
+        Organization(id=0, name="Earlier", slug="earlier", source="orcahub", external_id="e-0",
+                     api_key_id="oak_one", **earlier),
+        OrganizationCluster(organization_id=SECOND, cluster_id="synced", registered_by=OTHER_RUNNER),
+    ])
+    await db.commit()
+    await _sold(db, "synced", "oak_one", "our-customer")
+    await _scope(db, user(ASKER))
+    assert org_scope.visible_projects_for("synced") == {"default", "our-customer"}
+
+
+@pytest.mark.parametrize("given_by, held_by", [(LOCAL, None), (None, LOCAL)])
+async def test_a_grant_ends_when_the_cluster_moves_between_a_person_and_an_organization(given_by, held_by) -> None:
+    db = await _world(org=given_by, registrant=RUNNER)
+    binding = (await db.execute(select(OrganizationCluster).where(OrganizationCluster.cluster_id == "lab"))).scalar_one()
+    binding.organization_id = given_by
+    await db.commit()
+    await _scope(db, user(ASKER))
+    assert org_scope.get_current_allowed_clusters() == {"lab"}
+    binding.organization_id = held_by
+    await db.commit()
+    await _scope(db, user(ASKER))
+    assert org_scope.get_current_allowed_clusters() == set()
 
 
 # ── who did what there ─────────────────────────────────────────────────────────────────────────

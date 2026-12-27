@@ -19,8 +19,9 @@ from app.models.db_models import Organization, OrganizationMember, OrganizationO
 from app.models.member_removal_models import REFUSED, TAKEN, WAITING, MemberRemoval
 from app.routers import integrations, organizations, user_groups
 from app.services import authentik_sync, member_removals
-from app.services.cluster_access.common import now
+from app.services.cluster_access.common import aware, now
 from app.services.integration_roles import ROLE_TENANT
+from app.services.orcahub_sync import MemberPush
 from tests._sqlite_session import org_tables, sqlite_session
 from tests.test_a_member_push_names_its_organization import Hub, hub  # noqa: F401
 from tests.test_a_member_push_needs_an_org_this_key_claimed import KEY, _member, _sync
@@ -537,5 +538,78 @@ async def test_one_send_at_a_time(hub: Hub, authentik: Any, audits: Any) -> None
     assert await _sweep(db) == 0 and hub.sent == []
 
 
+async def test_a_worker_that_died_while_sending_is_taken_over(hub: Hub, authentik: Any, audits: Any) -> None:  # noqa: F811
+    _down(hub)
+    db = await _world()
+    await _remove(db)
+    for row in (await db.execute(select(MemberRemoval))).scalars():
+        row.locked_by, row.lease_until = "dead-worker", now() - timedelta(seconds=1)
+    await db.commit()
+    _down(hub, REMOVED)
+    assert await _sweep(db) == 2 and await _rows(db) == []
+
+
+async def test_an_answer_that_comes_after_the_row_was_taken_over_changes_nothing(
+    hub: Hub, authentik: Any, audits: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    db = await _world()
+    await _stored(db, WAITING)
+
+    async def _slow(*_a: Any) -> Any:
+        row = (await db.execute(select(MemberRemoval))).scalar_one()
+        row.locked_by, row.lease_until = "another-worker", now() + timedelta(minutes=1)
+        await db.commit()
+        return MemberPush(True, None)
+
+    monkeypatch.setattr(member_removals, "push_removal", _slow)
+    await _sweep(db)
+    row = (await db.execute(select(MemberRemoval).execution_options(populate_existing=True))).scalar_one()
+    assert (row.state, row.locked_by) == (WAITING, "another-worker") and audits == []
+
+
 def test_the_body_never_repeats_what_orcahub_wrote() -> None:
     assert "platform admins" not in json.dumps(member_removals.NOT_TAKEN_YET)
+
+
+# ── when a stored removal counts ───────────────────────────────────────────────────────────────
+async def _stored(db: Any, state: str, **times: Any) -> MemberRemoval:
+    row = MemberRemoval(organization_id=1, user_email=WHO, requested_by=RUNNER, state=state,
+                        **{"requested_at": now(), **times})
+    db.add(row)
+    await db.commit()
+    return row
+
+
+async def test_a_list_read_before_the_removal_was_taken_is_still_too_old() -> None:
+    db = await _world()
+    await _stored(db, TAKEN, settled_at=now() - timedelta(minutes=5))
+    assert await member_removals.kept_out(db, 1, [WHO]) == set()
+    assert await member_removals.kept_out(db, 1, [WHO], since=now() - timedelta(minutes=6)) == {WHO.lower()}
+
+
+@pytest.mark.parametrize("state, asked_minutes_ago, stops", [
+    (WAITING, 1, True), (TAKEN, 1, True), (REFUSED, 1, False), (WAITING, 10, False),
+])
+async def test_only_a_removal_after_the_approval_that_was_not_refused_ends_it(state, asked_minutes_ago, stops) -> None:
+    db = await _world()
+    await _stored(db, state, requested_at=now() - timedelta(minutes=asked_minutes_ago))
+    assert await member_removals.removed_after(db, 1, WHO, now() - timedelta(minutes=5)) is stops
+
+
+@pytest.mark.parametrize("state, refusals, hurried", [(WAITING, 0, True), (WAITING, 1, False), (TAKEN, 0, False)])
+async def test_a_call_from_orcahub_hurries_only_a_removal_it_never_answered(state, refusals, hurried) -> None:
+    db = await _world()
+    later = now() + timedelta(minutes=30)
+    row = await _stored(db, state, refusals=refusals, next_attempt_at=later)
+    await member_removals.send_soon(db, 1, WHO)
+    await member_removals.send_soon(db, 1, "nobody@example.test")
+    assert (aware(row.next_attempt_at) < later) is hurried
+
+
+async def test_two_spellings_of_one_address_are_sent_once_in_lower_case() -> None:
+    """One removal is kept per person and organization, so the same spelling has to win either way round."""
+    db = await _world()
+    for removed in ([(1, WHO.lower()), (1, WHO)], [(1, WHO), (1, WHO.lower())]):
+        await member_removals.record(db, removed, by=RUNNER)
+        await db.commit()
+        assert await _rows(db) == [(1, WHO.lower(), WAITING)]

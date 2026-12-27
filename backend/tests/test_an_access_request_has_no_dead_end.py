@@ -54,6 +54,23 @@ async def test_a_viewer_who_asked_again_is_answered_on_the_new_request(hub, clus
     assert second.state == ("delivering" if cluster == "synced" else "approved")
 
 
+@pytest.mark.parametrize("cluster, runner", [("synced", SYNCED_RUNNER), ("lab", RUNNER)])
+async def test_view_only_that_was_removed_cannot_be_raised(hub, cluster, runner) -> None:  # noqa: F811
+    db, row = await _viewed(cluster, runner)
+    await requests.remove_viewer(db, user(runner), await db.scalar(select(ClusterViewer.id)))
+    assert await _error(requests.approve(db, user(runner), row.id, "full")) == (409, "already_answered")
+    assert (row.state, row.reason) == ("expired", "removed") and hub.sent == []
+
+
+@pytest.mark.parametrize("cluster, runner", [("synced", SYNCED_RUNNER), ("lab", RUNNER)])
+async def test_view_only_can_be_raised_long_after_the_request_would_have_expired(hub, cluster, runner) -> None:  # noqa: F811
+    db, row = await _viewed(cluster, runner)
+    row.expires_at = datetime.now(timezone.utc) - timedelta(days=30)
+    await db.commit()
+    await requests.approve(db, user(runner), row.id, "full")
+    assert (row.state, row.level) == ("delivering" if cluster == "synced" else "approved", "full")
+
+
 async def test_the_button_comes_back_when_the_new_request_is_declined(hub) -> None:  # noqa: F811
     db, first = await _viewed("lab", RUNNER)
     second = await requests.create(db, user(ASKER), "lab")

@@ -4,6 +4,7 @@ The refusal itself stays. A request ends in a view-only grant on that cluster, i
 organization that registered it, or in nothing. Real rows on SQLite, real services.
 """
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -69,12 +70,36 @@ async def test_asking_twice_is_one_request() -> None:
     assert len((await db.execute(select(ClusterAccessRequest))).scalars().all()) == 1
 
 
+async def test_each_person_has_their_own_request_and_their_own_answer() -> None:
+    db = await world()
+    first = await requests.create(db, user(ASKER), "lab")
+    second = await requests.create(db, user(STRANGER), "lab")
+    assert (first.requester_email, second.requester_email) == (ASKER, STRANGER) and first.id != second.id
+    await requests.decline(db, user(RUNNER), first.id)
+    await requests.approve(db, user(RUNNER), second.id, "view")
+    assert (first.state, second.state) == ("declined", "approved")
+    assert (await db.execute(select(ClusterViewer.user_email))).scalars().all() == [STRANGER]
+
+
 @pytest.mark.parametrize("cluster, status, code", [
     ("nowhere", 404, "cluster_not_registered"),
     ("sold", 409, "cluster_has_no_runner"),
 ])
 async def test_a_cluster_nobody_runs_cannot_be_asked_for(cluster, status, code) -> None:
     await _refused(requests.create(await world(), user(ASKER), cluster), status, code)
+
+
+@pytest.mark.parametrize("left", [
+    ClusterRegistration(cluster_id="half", registration_id="reg-half"),
+    OrganizationCluster(organization_id=LOCAL, cluster_id="half", registered_by=RUNNER),
+], ids=["registered-without-an-owner", "owned-without-a-registration"])
+async def test_what_a_failed_registration_leaves_reads_as_not_registered(left) -> None:
+    db = await world()
+    db.add(left)
+    await db.commit()
+    await _refused(requests.create(db, user(ASKER), "half"), 404, "cluster_not_registered")
+    with_another_name = requests.create(db, user(ASKER), "half", asked_as="typed")
+    await _refused(with_another_name, 409, "cluster_has_no_runner")
 
 
 @pytest.mark.parametrize("email, cluster, code", [
@@ -85,6 +110,20 @@ async def test_a_cluster_nobody_runs_cannot_be_asked_for(cluster, status, code) 
 ])
 async def test_someone_already_inside_is_told_so(email, cluster, code) -> None:
     await _refused(requests.create(await world(), user(email), cluster), 409, code)
+
+
+async def test_a_partner_who_did_not_register_it_runs_it_already() -> None:
+    db = await world()
+    db.add(OrganizationMember(organization_id=LOCAL, user_email=ASKER, role="partner"))
+    await db.commit()
+    await _refused(requests.create(db, user(ASKER), "lab"), 409, "already_has_access")
+
+
+async def test_a_role_in_an_organization_that_does_not_run_it_is_no_reason_to_refuse() -> None:
+    db = await world()
+    db.add(OrganizationMember(organization_id=SECOND, user_email=ASKER, role="member"))
+    await db.commit()
+    assert (await requests.create(db, user(ASKER), "lab")).state == "pending"
 
 
 async def test_an_administrator_has_nothing_to_ask_for() -> None:
@@ -99,8 +138,14 @@ async def test_a_person_sends_five_requests_a_day_at_most() -> None:
     await db.commit()
     for n in range(5):
         await requests.create(db, user(ASKER), f"c{n}")
-    await _refused(requests.create(db, user(ASKER), "c5"), 429, "too_many_requests")
+    detail = await _refused(requests.create(db, user(ASKER), "c5"), 429, "too_many_requests")
+    oldest = await db.scalar(select(ClusterAccessRequest).where(ClusterAccessRequest.cluster_id == "c0"))
+    again_at = oldest.created_at.replace(tzinfo=timezone.utc) + timedelta(days=1)
+    assert datetime.fromisoformat(detail["retry_at"]) == again_at
     await requests.create(db, user(STRANGER), "c5")
+    oldest.created_at = NOW - timedelta(hours=25)
+    await db.commit()
+    await requests.create(db, user(ASKER), "c5")
 
 
 async def test_a_declined_person_waits_a_day() -> None:
@@ -109,6 +154,8 @@ async def test_a_declined_person_waits_a_day() -> None:
     await requests.decline(db, user(RUNNER), row.id)
     detail = await _refused(requests.create(db, user(ASKER), "lab"), 409, "declined_recently")
     assert detail["retry_at"]
+    await requests.create(db, user(STRANGER), "lab")
+    await requests.create(db, user(ASKER), "shared")
     row.decided_at = NOW - timedelta(hours=25)
     await db.commit()
     assert (await requests.create(db, user(ASKER), "lab")).id != row.id
@@ -202,15 +249,55 @@ async def test_view_only_is_removed_by_whoever_runs_the_cluster(audits) -> None:
     await _refused(requests.remove_viewer(db, user(OTHER_RUNNER), viewer.id), 404, "viewer_not_found")
     await requests.remove_viewer(db, user(RUNNER), viewer.id)
     assert await _viewers(db) == [] and audits[-1]["action"] == "cluster.access.remove"
+    assert (row.state, row.reason) == ("expired", "removed"), "they can ask again at once"
+
+
+async def test_a_request_whose_view_only_was_removed_gives_nothing_any_more() -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "lab")
+    await requests.approve(db, user(RUNNER), row.id, "view")
+    await requests.remove_viewer(db, user(RUNNER), await db.scalar(select(ClusterViewer.id)))
+    await _refused(requests.approve(db, user(RUNNER), row.id, "full"), 409, "already_answered")
+    assert await _role(db, LOCAL, ASKER) is None
+
+
+async def test_raising_one_person_on_one_cluster_leaves_every_other_grant() -> None:
+    db = await world()
+    rows = [await requests.create(db, user(who), cluster)
+            for who, cluster in ((ASKER, "shared"), (STRANGER, "lab"), (ASKER, "lab"))]
+    for row in rows:
+        await requests.approve(db, user(RUNNER), row.id, "view")
+    await requests.approve(db, user(RUNNER), rows[2].id, "full")
+    assert sorted((cluster, who) for cluster, who, *_ in await _viewers(db)) == [("lab", STRANGER), ("shared", ASKER)]
+
+
+async def test_view_only_of_a_cluster_in_somebodys_own_name_is_theirs_to_remove() -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "alone")
+    await requests.approve(db, user(LONER), row.id, "view")
+    viewer = await db.scalar(select(ClusterViewer.id))
+    for other in (RUNNER, ASKER):
+        await _refused(requests.remove_viewer(db, user(other), viewer), 404, "viewer_not_found")
+    await requests.remove_viewer(db, user(LONER), viewer)
+    assert await _viewers(db) == []
+
+
+async def test_an_administrator_removes_any_view_only() -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "lab")
+    await requests.approve(db, user(RUNNER), row.id, "view")
+    await requests.remove_viewer(db, admin(), await db.scalar(select(ClusterViewer.id)))
+    assert await _viewers(db) == []
 
 
 # ── Full Access ────────────────────────────────────────────────────────────────────────────────
 
-async def test_full_access_to_a_local_organization_is_a_partner_row_at_once() -> None:
+async def test_full_access_to_a_local_organization_is_a_partner_row_at_once(audits) -> None:
     db = await world()
     row = await requests.create(db, user(ASKER), "lab")
     await requests.approve(db, user(RUNNER), row.id, "full")
     assert (row.state, row.level, row.organization_id) == ("approved", "full", LOCAL)
+    assert audits[-1]["details"]["waits_for_orcahub"] is False
     assert await _role(db, LOCAL, ASKER) == "partner"
 
 
@@ -232,11 +319,12 @@ async def test_full_access_never_raises_an_existing_row() -> None:
     assert await _role(db, LOCAL, ASKER) == "tenant"
 
 
-async def test_full_access_to_a_synced_organization_waits_for_orcahub() -> None:
+async def test_full_access_to_a_synced_organization_waits_for_orcahub(audits) -> None:
     db = await world()
     row = await requests.create(db, user(ASKER), "synced")
     await requests.approve(db, user(SYNCED_RUNNER), row.id, "full")
     assert (row.state, row.organization_id, row.round) == ("delivering", SYNCED, 1)
+    assert audits[-1]["details"]["waits_for_orcahub"] is True
     assert await _role(db, SYNCED, ASKER) is None, "the row is OrcaHub's to write"
 
 
@@ -255,6 +343,69 @@ async def test_an_administrator_names_the_organization_when_two_registered_the_c
     await _refused(requests.approve(db, admin(), row.id, "full", SYNCED), 409, "choose_organization")
     await requests.approve(db, admin(), row.id, "full", SECOND)
     assert await _role(db, SECOND, ASKER) == "partner" and await _role(db, LOCAL, ASKER) is None
+
+
+async def test_a_raise_goes_to_the_organization_that_gave_view_only() -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "shared")
+    await requests.approve(db, user(OTHER_RUNNER), row.id, "view")
+    await requests.approve(db, admin(), row.id, "full")
+    assert await _role(db, SECOND, ASKER) == "partner" and await _role(db, LOCAL, ASKER) is None
+    await _refused(requests.approve(db, admin(), row.id, "full"), 409, "already_answered")
+
+
+async def test_somebody_made_a_partner_meanwhile_is_not_added_twice() -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "lab")
+    db.add(OrganizationMember(organization_id=LOCAL, user_email=ASKER, role="partner"))
+    await db.commit()
+    await requests.approve(db, user(RUNNER), row.id, "full")
+    assert (row.state, row.level) == ("approved", "full")
+    rows = await db.execute(select(OrganizationMember.role).where(OrganizationMember.user_email == ASKER))
+    assert rows.scalars().all() == ["partner"]
+
+
+@pytest.mark.parametrize("lost", ["external_id", "api_key_id"])
+async def test_full_access_needs_the_organization_to_be_connected(lost) -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "synced")
+    setattr(await db.get(Organization, SYNCED), lost, None)
+    await db.commit()
+    await _refused(requests.approve(db, user(SYNCED_RUNNER), row.id, "full"), 409, "not_connected")
+    assert row.state == "pending"
+
+
+async def _cluster_lost(db, _row) -> None:
+    binding = await db.scalar(select(OrganizationCluster).where(
+        OrganizationCluster.cluster_id == "shared", OrganizationCluster.organization_id == LOCAL))
+    await db.delete(binding)
+
+
+async def _declined(_db, row) -> None:
+    row.state = "declined"
+
+
+async def _made_full(_db, row) -> None:
+    row.state, row.level = "approved", "full"
+
+
+@pytest.mark.parametrize("meanwhile, status, code", [
+    (_cluster_lost, 404, "request_not_found"), (_declined, 409, "already_answered"),
+    (_made_full, 409, "already_answered"),
+])
+async def test_what_changed_while_the_organization_was_locked_counts(monkeypatch, meanwhile, status, code) -> None:
+    db = await world()
+    row = await requests.create(db, user(ASKER), "shared")
+
+    @asynccontextmanager
+    async def _late(_db, _organization_id):
+        await meanwhile(db, row)
+        await db.commit()
+        yield
+
+    monkeypatch.setattr(requests, "_roster_write", _late)
+    await _refused(requests.approve(db, admin(), row.id, "full", LOCAL), status, code)
+    assert await _role(db, LOCAL, ASKER) is None
 
 
 # ── a request that no longer means what it meant ───────────────────────────────────────────────
@@ -394,3 +545,5 @@ async def test_an_inactive_organization_runs_nothing() -> None:
     (await db.get(Organization, LOCAL)).is_active = False
     await db.commit()
     await _refused(requests.approve(db, user(RUNNER), row.id, "view"), 404, "request_not_found")
+    assert (await listing.to_answer(db, admin())).requests == []
+    await _refused(requests.create(db, user(STRANGER), "lab"), 409, "cluster_has_no_runner")

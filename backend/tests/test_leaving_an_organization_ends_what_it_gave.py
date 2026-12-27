@@ -16,7 +16,7 @@ from app.models.db_models import OrganizationMember
 from app.routers import integrations, user_groups
 from app.services import member_removals
 from app.services.organization_service import OrganizationService
-from tests._cluster_access_world import ASKER, LOCAL, RUNNER, SECOND, SYNCED, user, world
+from tests._cluster_access_world import ASKER, LOCAL, RUNNER, SECOND, STRANGER, SYNCED, user, world
 from tests.test_a_member_push_names_its_organization import hub  # noqa: F401
 from tests.test_a_removal_is_kept_until_orcahub_takes_it import authentik  # noqa: F401
 
@@ -44,8 +44,8 @@ async def _reads(db: Any) -> Any:
     return org_scope.get_current_allowed_clusters()
 
 
-def _grant(cluster: str, org: int) -> ClusterViewer:
-    return ClusterViewer(cluster_id=cluster, registration_id=f"reg-{cluster}", user_email=ASKER,
+def _grant(cluster: str, org: int, who: str = ASKER) -> ClusterViewer:
+    return ClusterViewer(cluster_id=cluster, registration_id=f"reg-{cluster}", user_email=who,
                          organization_id=org, registrant=None, granted_by=RUNNER)
 
 
@@ -65,11 +65,13 @@ async def _by_the_organization(db: Any) -> None:
 @pytest.mark.parametrize("remove", [_by_user_groups, _by_the_organization])
 async def test_a_removal_ends_the_view_only_of_that_organization(hub, authentik, audits, remove) -> None:  # noqa: F811
     db = await world()
-    db.add_all([_grant("lab", LOCAL), _grant("shared", SECOND)])
+    db.add_all([_grant("lab", LOCAL), _grant("shared", SECOND), _grant("lab", LOCAL, STRANGER)])
     await _member(db, LOCAL)
     assert await _reads(db) == {"lab", "shared"}
     await remove(db)
     assert await _reads(db) == {"shared"}, "what another organization gave is not this one's to end"
+    kept = (await db.execute(select(ClusterViewer.cluster_id, ClusterViewer.user_email))).all()
+    assert sorted(map(tuple, kept)) == sorted([("shared", ASKER), ("lab", STRANGER)]), "nobody else loses theirs"
     assert [row["action"] for row in audits] == ["organization.member.remove"]
 
 

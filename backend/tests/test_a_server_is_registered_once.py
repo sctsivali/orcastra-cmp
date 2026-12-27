@@ -8,14 +8,17 @@ Administrator may register the server anyway.
 import asyncio
 import threading
 import types
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import delete, select
 
 from app.models.cluster_access_models import ClusterViewer
 from app.models.schemas import ClusterRegisterRequest
 from app.routers import cluster_registration
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.vault_client import VaultClientError
 from app.services import same_server
 from app.services.lxd_cert_manager import LXDCertificateManager
 from app.services.lxd_certs import pinning
@@ -333,6 +336,22 @@ async def test_a_record_that_cannot_be_read_registers_nothing(register, vault) -
     assert "new/metadata" not in str(vault.records)
 
 
+async def test_a_registry_known_only_from_memory_registers_nothing(register, vault, monkeypatch) -> None:
+    """The last list that was read may lack the server registered since."""
+    def _lost(*_a, **_k):
+        raise VaultClientError("Vault list failed: 503", status_code=503)
+
+    async def _last_known(*, fresh=False):
+        return frozenset({"lab"})
+
+    monkeypatch.setattr(vault, "vault_list", _lost)
+    monkeypatch.setattr("app.services.lxd.registry.registered_cluster_ids", _last_known)
+    with pytest.raises(HTTPException) as caught:
+        await register(await world(), user(STRANGER), "new", ELSEWHERE)
+    assert caught.value.status_code == 503
+    assert "new/metadata" not in str(vault.records)
+
+
 async def test_a_registry_entry_without_a_record_is_no_server(register, vault) -> None:
     vault.records["secret/data/clusters/half-gone/secrets"] = {}
     assert (await register(await world(), user(STRANGER), "new", ELSEWHERE)).success
@@ -430,3 +449,68 @@ async def test_reading_the_registered_servers_has_one_deadline(register, vault, 
     finally:
         release.set()
     assert caught.value.status_code == 503
+
+
+# ── what a stored record says about its server ─────────────────────────────────────────────────
+def _record(**fields):
+    return {"endpoint": LAB, pinning.FINGERPRINT_FIELD: CERT, pinning.TRUST_FIELD: "tofu",
+            pinning.PINNED_AT_FIELD: "2026-12-01T00:00:00+00:00", **fields}
+
+
+@pytest.mark.parametrize("record, certificate, trusted", [
+    pytest.param(_record(clustered=False), CERT, True, id="trusted before the confirmation was stored"),
+    pytest.param(_record(), CERT, False, id="never answered"),
+    pytest.param(_record(clustered=True, **{pinning.CONFIRMED_FIELD: OTHER_CERT}), CERT, False,
+                 id="another certificate was confirmed"),
+    pytest.param({"endpoint": LAB, "clustered": False}, None, False, id="no certificate on record"),
+    pytest.param(_record(**{pinning.TRUST_FIELD: pinning.TRUST_PUBLIC_CA, pinning.CONFIRMED_FIELD: CERT}), None, True,
+                 id="a public certificate may cover many servers, so it names none"),
+])
+def test_a_record_says_which_server_it_is_and_whether_it_trusted_us(record, certificate, trusted) -> None:
+    known = same_server._stored(record)
+    assert (known.certificate, known.trusted) == (certificate, trusted)
+
+
+def test_a_trusted_server_that_is_down_is_still_the_trusted_one() -> None:
+    down = same_server.Server(pinning.endpoint_address(LAB))
+    assert same_server._match("lab", down, same_server._stored(_record(clustered=False))).trusted
+
+
+async def test_before_registrations_were_recorded_every_record_counts(register, vault) -> None:
+    """Until the first start has written them down, a cluster without one may be somebody's."""
+    from app.models.cluster_registration_models import ClusterRegistration, ClusterRegistrationAdoption
+    from app.models.db_models import OrganizationCluster
+
+    db = await world()
+    for row in (await db.get(ClusterRegistrationAdoption, 1), await db.get(ClusterRegistration, "reg-lab")):
+        if row is not None:
+            await db.delete(row)
+    await db.execute(ClusterRegistration.__table__.delete().where(ClusterRegistration.cluster_id == "lab"))
+    await db.execute(OrganizationCluster.__table__.delete().where(OrganizationCluster.cluster_id == "lab"))
+    await db.commit()
+    assert await same_server._still_somebodys(db, ["lab"]) == {"lab"}
+
+
+async def test_a_registration_that_ended_holds_no_server() -> None:
+    from app.models.cluster_registration_models import ClusterRegistration
+    from app.models.db_models import OrganizationCluster
+
+    db = await world()
+    registration = await db.scalar(select(ClusterRegistration).where(ClusterRegistration.cluster_id == "lab"))
+    await db.execute(delete(OrganizationCluster).where(OrganizationCluster.cluster_id == "lab"))
+    await db.commit()
+    assert await same_server._still_somebodys(db, ["lab"]) == {"lab"}, "registered, with nobody's name on it"
+    registration.ended_at = datetime.now(timezone.utc)
+    await db.commit()
+    assert await same_server._still_somebodys(db, ["lab"]) == set()
+
+
+async def test_a_server_somebody_else_is_registering_right_now_is_busy(monkeypatch) -> None:
+    async def _held(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(same_server, "take_advisory_lock", _held)
+    monkeypatch.setattr(same_server, "_dialect_name", lambda _db: "postgresql")
+    with pytest.raises(HTTPException) as refused:
+        await same_server.hold(await world(), same_server.Server(pinning.endpoint_address(LAB), CERT))
+    assert refused.value.status_code == 503 and refused.value.detail["error"] == "server_registration_busy"

@@ -20,6 +20,7 @@ from app.models.db_models import Organization, OrganizationCluster, Organization
 from app.models.schemas import ClusterRegisterRequest
 from app.routers import cluster_registration, organizations
 from app.routers.integrations import SYNC_INVITER
+from app.services import registration_organization
 from tests._cluster_access_world import world as _shared_world
 from tests._cluster_access_world import (
     LOCAL, LONER, MEMBER, OTHER_RUNNER, RUNNER, SECOND, STRANGER, SYNCED, SYNCED_RUNNER, TENANT, admin, user,
@@ -397,3 +398,48 @@ def test_a_request_names_one_place() -> None:
     with pytest.raises(ValidationError):
         ClusterRegisterRequest(
             cluster_id=NEW, display_name="x", endpoint=ELSEWHERE, organization_id=LOCAL, own_name=True)
+
+
+# ── registering a held cluster again, rule by rule ─────────────────────────────────────────────
+def _place(organization_id, name, *, runs=True):
+    return registration_organization.Place(organization_id, name, runs)
+
+
+def _offered(*options, default=None):
+    return registration_organization.Places(default, tuple(options), True)
+
+
+OWN = registration_organization.OWN_NAME
+TEAM, SECOND_TEAM = _place(10, "Team"), _place(11, "Second")
+
+
+@pytest.mark.parametrize("chosen, offered, rows, asked, expected", [
+    pytest.param(None, _offered(OWN, default=OWN), [(20, None, "orcahub", "Buyer")], False, (20, "Buyer"),
+                 id="only a sale is left of it: it stays with that organization"),
+    pytest.param(TEAM, _offered(TEAM, OWN, default=TEAM), [(None, LONER, None, None)], True, (None, None),
+                 id="somebody else's own-name cluster never moves to the organization of who repeats it"),
+    pytest.param(TEAM, _offered(TEAM, OWN, default=TEAM), [(10, RUNNER, "local", "Team"), (None, RUNNER, None, None)],
+                 False, (10, "Team"), id="held twice by one person: the organization comes first"),
+    pytest.param(None, _offered(TEAM, OWN), [(10, RUNNER, "local", "Team"), (None, RUNNER, None, None)],
+                 False, (10, "Team"), id="and it stays there when they named nothing"),
+    pytest.param(SECOND_TEAM, _offered(TEAM, SECOND_TEAM, default=TEAM),
+                 [(10, RUNNER, "local", "Team"), (11, RUNNER, "local", "Second")], True, (11, "Second"),
+                 id="two of their organizations hold it: the one they named"),
+    pytest.param(OWN, _offered(OWN, default=OWN), [(10, RUNNER, "local", "Team")], True, (10, "Team"),
+                 id="they left the organization that holds it: having registered it once gives nothing back"),
+])
+def test_registering_again_keeps_the_holder(chosen, offered, rows, asked, expected) -> None:
+    place = registration_organization.keep_the_holder(chosen, offered, rows, email=RUNNER, asked=asked)
+    assert (place.organization_id, place.name) == expected
+
+
+def test_a_cluster_of_the_organization_is_not_taken_out_beside_somebody_elses_own_name() -> None:
+    rows = [(10, RUNNER, "local", "Team"), (None, LONER, None, None)]
+    with pytest.raises(HTTPException) as refused:
+        registration_organization.keep_the_holder(OWN, _offered(TEAM, OWN), rows, email=RUNNER, asked=True)
+    assert refused.value.status_code == 409 and "already belongs to Team" in refused.value.detail
+
+
+def test_the_answer_names_the_organization_that_got_the_cluster() -> None:
+    destination = registration_organization.Destination(TEAM, _offered(TEAM, default=TEAM))
+    assert destination.sentence(under_own_name=False) == "The cluster belongs to Team."
