@@ -50,6 +50,12 @@ class Places:
     # Whether the person holds any row at all, a purchase included.
     in_an_organization: bool
 
+    @property
+    def leaves_a_choice(self) -> bool:
+        """Whether there is an organization to keep a cluster from. The page sends the own name also
+        when it is the only place, and those clusters follow their owner into the one they connect."""
+        return any(place != OWN_NAME for place in self.options)
+
 
 @dataclass(frozen=True)
 class Destination:
@@ -57,6 +63,8 @@ class Destination:
 
     place: Place
     offered: Places
+    # The registrant asked for their own name although an organization was offered.
+    own_name_chosen: bool = False
 
     def sentence(self, *, under_own_name: bool) -> Optional[str]:
         if self.place.name:
@@ -136,13 +144,14 @@ def settled(chosen: Optional[Place]) -> Place:
 
 
 def keep_the_holder(
-    chosen: Optional[Place], offered: Places, rows: Sequence[Any], *, email: str, asked: bool
+    chosen: Optional[Place], offered: Places, rows: Sequence[Any], *, email: str, asked: bool, kept: bool = False
 ) -> Place:
     """Where a cluster that is already registered stays when `email` registers it again.
 
     `rows` are its ownership rows (organization_id, registered_by, source, name). Registering again
     changes the address and the certificate, never who holds the cluster. The one move is from
-    somebody's own name into an organization they run.
+    somebody's own name into an organization they run. `kept` says they chose their own name before,
+    and then that move has to be asked for.
     """
     # A sale names no registrant, and is not who the cluster belongs to.
     holders = [row for row in rows if row[1] is not None] or list(rows)
@@ -156,7 +165,7 @@ def keep_the_holder(
         return Place(holders[0][0], holders[0][3])
     if chosen is None or chosen == held:
         return held
-    if held == OWN_NAME and chosen.runs:
+    if held == OWN_NAME and chosen.runs and (asked or not kept):
         return chosen
     if not asked:
         return held

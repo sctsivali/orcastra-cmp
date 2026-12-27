@@ -1376,7 +1376,9 @@ class ClusterRegisterRequest(BaseModel):
             "this nor own_name is sent, that list's default applies, and 409 answers when it has none"
         ),
     )
-    own_name: bool = Field(False, description="Register the cluster under your own name, in no organization")
+    own_name: bool = Field(
+        False, description="Register the cluster under your own name, in no organization. It stays there until you move it",
+    )
 
     @field_validator("endpoint")
     @classmethod

@@ -222,6 +222,7 @@ async def _guard_registration_binding(
                 OrganizationCluster.registered_by,
                 Organization.source,
                 Organization.name,
+                OrganizationCluster.own_name_chosen,
             )
             .outerjoin(Organization, Organization.id == OrganizationCluster.organization_id)
             .where(OrganizationCluster.cluster_id == cluster_id)
@@ -231,6 +232,7 @@ async def _guard_registration_binding(
         offered, organization_id, own_name,
         already_own=registration_organization.holds_own_name(rows, user.email),
     )
+    own_name_chosen = own_name and offered.leaves_a_choice
     if not rows:
         # important: an id still in the Vault registry with no binding is an orphan. Registering it
         # again would rewrite its endpoint and certificate for whoever still uses it, so only an
@@ -252,7 +254,9 @@ async def _guard_registration_binding(
                         "An administrator can register it again."
                     ),
                 )
-        return registration_organization.Destination(registration_organization.settled(chosen), offered)
+        return registration_organization.Destination(
+            registration_organization.settled(chosen), offered, own_name_chosen
+        )
     owns_existing_identity = _owns_a_binding(rows, org_ids, user.email)
     if (
         get_highest_role(resolve_roles(user)) != Role.ADMIN
@@ -271,9 +275,10 @@ async def _guard_registration_binding(
     # one that exists needs the whole cluster through the caller's party (core/whole_cluster_access).
     await refuse_unless_the_party_holds_it_whole(cluster_id, db, user)
     place = registration_organization.keep_the_holder(
-        chosen, offered, rows, email=user.email, asked=own_name or organization_id is not None
+        chosen, offered, rows, email=user.email, asked=own_name or organization_id is not None,
+        kept=any(row[0] is None and row[4] for row in rows),
     )
-    destination = registration_organization.Destination(place, offered)
+    destination = registration_organization.Destination(place, offered, own_name_chosen)
     if any(row[0] == place.organization_id for row in rows):
         # Nothing is added: the organization holds it already, or the registration flow refuses a
         # second unbound claimant. No owner identity is created and there is nothing to audit.
@@ -481,6 +486,7 @@ async def register_cluster(
                         # Their own name becomes the organization. A row beside it would leave them
                         # a second holder, and the others who run it without the whole cluster.
                         unbound.organization_id = place.organization_id
+                        unbound.own_name_chosen = False
                     else:
                         db.add(OrganizationCluster(
                             organization_id=place.organization_id,
@@ -493,19 +499,20 @@ async def register_cluster(
                     )
             else:
                 # Under the registrant's own name (org_id NULL), so they can see the cluster and
-                # grant API-key access to it; reconcile_personal_clusters binds it to an org once
-                # they run one.
+                # grant API-key access to it. reconcile_personal_clusters binds it to an org once they
+                # run one, unless they chose to keep it from one.
                 # important: filter on exactly the columns of uq_org_cluster_null, a partial
                 # unique index on cluster_id where organization_id IS NULL. Filtering on
                 # registered_by too would miss a row another user holds, and the INSERT would
                 # then violate the index.
                 existing = await db.execute(
-                    sa_select(OrganizationCluster.registered_by).where(
+                    sa_select(OrganizationCluster).where(
                         OrganizationCluster.organization_id.is_(None),
                         OrganizationCluster.cluster_id == cluster_id,
                     )
                 )
-                holder = existing.scalar_one_or_none()
+                own_row = existing.scalar_one_or_none()
+                holder = own_row.registered_by if own_row is not None else None
                 under_own_name = holder is None or holder == _rbac.email
                 if holder is not None and holder != _rbac.email:
                     logger.warning(
@@ -517,11 +524,14 @@ async def register_cluster(
                         organization_id=None,
                         cluster_id=cluster_id,
                         registered_by=_rbac.email,
+                        own_name_chosen=destination.own_name_chosen,
                     ))
                     logger.info(
                         f"Recorded unbound ownership of cluster {cluster_id} "
                         f"for user {_rbac.email} (own name)"
                     )
+                elif destination.own_name_chosen:
+                    own_row.own_name_chosen = True
             # Commit even when the binding already existed. PostgreSQL transaction advisory
             # locks are released only at transaction end, and configuration writes must not
             # remain blocked during certificate generation after ownership is settled.

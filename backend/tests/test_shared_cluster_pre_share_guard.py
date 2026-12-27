@@ -412,7 +412,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
         # Vault is touched.
         registration = _Session(
             [
-                [[None, "second@example.test", None, None]],
+                [[None, "second@example.test", None, None, False]],
                 [[1, None, "second@example.test"]],
             ]
         )
@@ -457,6 +457,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
         )
         reconcile = _Session(
             [
+                [unbound],
                 [unbound],
                 [],
                 [[7, None, "second@example.test"]],

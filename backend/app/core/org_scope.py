@@ -21,6 +21,7 @@ from typing import Any, Iterable, NamedTuple, Optional
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select, or_, and_, func, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.auth import AuthenticatedUser, get_current_user
 from app.core.database import get_db
@@ -1187,6 +1188,29 @@ async def projects_named_for(
     return {"default"} | {name for name in named if name and name != "*"}
 
 
+def own_name_rows_to_settle(user_email: str) -> tuple[Any, ...]:
+    """The conditions for this person's own-name rows that a reconcile moves or drops.
+
+    A cluster they chose to keep is none of its business, until they gave that cluster to an
+    organization themselves: then the own-name row is only left over beside the organization's.
+    """
+    from app.models.db_models import OrganizationCluster
+
+    given = aliased(OrganizationCluster)
+    return (
+        OrganizationCluster.organization_id.is_(None),
+        OrganizationCluster.registered_by == user_email,
+        or_(
+            OrganizationCluster.own_name_chosen.is_(False),
+            select(given.id).where(
+                given.cluster_id == OrganizationCluster.cluster_id,
+                given.organization_id.is_not(None),
+                given.registered_by == user_email,
+            ).exists(),
+        ),
+    )
+
+
 async def reconcile_personal_clusters(
     db: AsyncSession,
     user_email: str,
@@ -1199,16 +1223,18 @@ async def reconcile_personal_clusters(
     """Bind a user's still-unbound (organization_id NULL) clusters to an org they created.
 
     important: only one they created (services/registration_organization.py). A row somebody else
-    wrote, a partner row included, would hand their clusters to whoever runs that org.
+    wrote, a partner row included, would hand their clusters to whoever runs that org. A cluster they
+    chose to keep under their own name never moves, whichever org the caller names.
 
     Called once a partner is linked to an org (it creates an API key, or its org is synced from
     OrcaHub), so clusters it registered earlier become visible to org-mates and eligible for
     tenant policies and webhooks.
 
     Idempotent: filtered on ``organization_id IS NULL``, and returns 0 when the user created no org
-    or no unbound clusters. A row whose cluster is already bound to the primary org is deleted
-    rather than duplicated (uq_org_cluster). The rebind is a plain UPDATE on a standalone row,
-    never routed through ``Organization.clusters``, so the delete-orphan cascade cannot fire.
+    or has no such cluster. A row whose cluster is already bound to the primary org is deleted
+    rather than duplicated (uq_org_cluster), and so is a kept one they gave to any org. The rebind
+    is a plain UPDATE on a standalone row, never routed through ``Organization.clusters``, so the
+    delete-orphan cascade cannot fire.
     """
     from app.models.db_models import OrganizationCluster
     from app.services.shared_cluster_audit import (
@@ -1222,10 +1248,7 @@ async def reconcile_personal_clusters(
     rows = sorted(
         (
             await db.execute(
-                select(OrganizationCluster).where(
-                    OrganizationCluster.organization_id.is_(None),
-                    OrganizationCluster.registered_by == user_email,
-                )
+                select(OrganizationCluster).where(*own_name_rows_to_settle(user_email))
             )
         ).scalars().all(),
         key=lambda row: (row.cluster_id, row.id or 0),
@@ -1245,8 +1268,19 @@ async def reconcile_personal_clusters(
     touched = sorted({row.cluster_id for row in rows})
 
     rebound = 0
-    for row in rows:
-        async with serialize_cluster_share(db, row.cluster_id):
+    for row_id, cluster_id in [(row.id, row.cluster_id) for row in rows]:
+        async with serialize_cluster_share(db, cluster_id):
+            # important: read again under the lock. A registration that held it may have kept the
+            # cluster or moved it since, and the row from before would undo that.
+            row = (
+                await db.execute(
+                    select(OrganizationCluster)
+                    .where(OrganizationCluster.id == row_id, *own_name_rows_to_settle(user_email))
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                continue
             already_bound = (
                 await db.execute(
                     select(OrganizationCluster.id).where(
@@ -1255,7 +1289,7 @@ async def reconcile_personal_clusters(
                     )
                 )
             ).scalar_one_or_none()
-            if already_bound is not None:
+            if already_bound is not None or row.own_name_chosen:
                 # No new identity is created. Drop the obsolete ambiguous row without daemon I/O.
                 await db.delete(row)
             else:

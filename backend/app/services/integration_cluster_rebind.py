@@ -22,7 +22,7 @@ from typing import Any, List, Mapping, Optional, Protocol, Sequence, Tuple
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.org_scope import reconcile_personal_clusters
+from app.core.org_scope import own_name_rows_to_settle, reconcile_personal_clusters
 from app.core.rbac import Role
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
 from app.services.activity_logger import get_activity_logger
@@ -65,10 +65,7 @@ def may_rebind(email: str, creator: Optional[str]) -> bool:
 
 async def _has_unbound_clusters(db: AsyncSession, email: str) -> bool:
     row = (await db.execute(
-        select(OrganizationCluster.id).where(
-            OrganizationCluster.organization_id.is_(None),
-            OrganizationCluster.registered_by == email,
-        ).limit(1)
+        select(OrganizationCluster.id).where(*own_name_rows_to_settle(email)).limit(1)
     )).first()
     return row is not None
 
