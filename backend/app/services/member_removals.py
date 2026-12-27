@@ -17,7 +17,7 @@ import os
 import socket
 from datetime import datetime, timedelta
 from secrets import token_hex
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
 from fastapi import HTTPException
 from sqlalchemy import and_, delete, func, or_, select
@@ -25,6 +25,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from app.models.cluster_access_models import ClusterViewer
 from app.models.db_models import Organization
 from app.models.member_removal_models import REFUSED, TAKEN, WAITING, MemberRemoval
+from app.services import ended_access
 from app.services.activity_logger import get_activity_logger
 from app.services.cluster_access.common import aware, now
 from app.services.orcahub_sync import NOT_MANAGED, MemberPush, push_removal
@@ -76,17 +77,19 @@ async def hold_rosters(db: Any, organization_ids: Iterable[int]) -> None:
         )
 
 
-async def record(db: Any, removed: Iterable[Tuple[int, str]], *, by: Optional[str]) -> List[int]:
+async def record(
+    db: Any, removed: Iterable[ended_access.Left], *, by: Optional[str], role_change_follows: bool = False
+) -> List[int]:
     """End what these members had, by organization and address, and store the removal where OrcaHub
-    manages the organization. The caller commits it with the removal.
+    manages the organization. The caller commits it with the removal, then calls ended_access.kick.
 
     important: the address as the row spelled it, not as somebody typed it. OrcaHub compares letter
     case, and answers a spelling it does not know as if the person were gone.
     """
     removed = list(removed)
-    await end_view_only(db, removed)
+    await end_what_it_gave(db, removed, by=by, role_change_follows=role_change_follows)
     spelled: Dict[int, str] = {}
-    for organization_id, address in sorted(removed, key=lambda row: row[1] == row[1].lower()):
+    for organization_id, address, _joined_at in sorted(removed, key=lambda row: row[1] == row[1].lower()):
         spelled[organization_id] = address
     if not spelled:
         return []
@@ -114,13 +117,18 @@ async def record(db: Any, removed: Iterable[Tuple[int, str]], *, by: Optional[st
     return [row.id for row in rows]
 
 
-async def end_view_only(db: Any, removed: Iterable[Tuple[int, str]]) -> None:
-    """End the View Only these organizations gave the people who leave them.
+async def end_what_it_gave(
+    db: Any, removed: Iterable[ended_access.Left], *, by: Optional[str], role_change_follows: bool = False
+) -> None:
+    """End what these organizations gave the people who leave them: View Only, and the keys and
+    certificates made there. The caller commits it with the removal.
 
-    important: a grant sleeps while its holder is a member, so it would open the cluster again right
-    after the removal.
+    important: a View Only grant sleeps while its holder is a member, so it would open the cluster again
+    right after the removal.
     """
-    for organization_id, address in removed:
+    removed = list(removed)
+    await ended_access.record(db, removed, by=by, role_change_follows=role_change_follows)
+    for organization_id, address, _joined_at in removed:
         await db.execute(delete(ClusterViewer).where(
             ClusterViewer.organization_id == organization_id,
             func.lower(ClusterViewer.user_email) == address.strip().lower(),

@@ -172,7 +172,9 @@ def installation_rows(db: "AsyncSessionFacade", *claims: tuple) -> "AsyncSession
 def org_tables() -> tuple:
     """Organization, the two tables its relationships load eagerly, the assignment table a member
     delete cascades to through the ORM, the owner set every claimed organization has, the removals
-    OrcaHub has not taken yet, and the access requests and View Only that end with an organization."""
+    OrcaHub has not taken yet, the clusters whose keys still have to end, and the access requests and
+    View Only that end with an organization."""
+    from app.models.access_ending_models import AccessEnding
     from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
     from app.models.db_models import (
         Organization,
@@ -185,5 +187,5 @@ def org_tables() -> tuple:
 
     return (
         Organization, OrganizationMember, OrganizationCluster, TenantPolicyAssignment, OrganizationOwnerKey,
-        MemberRemoval, ClusterViewer, ClusterAccessRequest,
+        MemberRemoval, ClusterViewer, ClusterAccessRequest, AccessEnding,
     )

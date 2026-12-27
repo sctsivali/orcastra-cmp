@@ -19,11 +19,14 @@ from app.core.dependencies import AuthenticatedUser, check_read_only_mode, requi
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.models.db_models import OrganizationMember, Organization
 from app.models.member_removal_models import TAKEN, MemberRemoval
-from app.services import account_sign_ins, member_removals
+from app.services import account_sign_ins, ended_access, member_removals
 from app.services.authentik_role_reading import ENDED_REASONS
 from app.services.authentik_sync import get_authentik_sync
-from app.services.cluster_parties import run_rosters
-from app.services.organization_roster import synced_partner_orgs, synced_partner_refusal
+from app.services.cluster_access import role_ended
+from app.services.cluster_parties import RUNNING_ROLES, run_rosters
+from app.services.organization_roster import (
+    KeptPartner, kept_partner_refusal, kept_partners, refuse_a_kept_partner, refuse_kept_partners,
+)
 
 router = APIRouter(
     prefix="/user-groups",
@@ -227,6 +230,20 @@ async def list_member_removals(
     return [MemberRemovalEntry(**row._mapping) for row in (await db.execute(query)).all()]
 
 
+@router.get("/ended-access", response_model=list[ended_access.Entry])
+async def list_ended_access(
+    user: AuthenticatedUser = Depends(require_partner()),
+    db: AsyncSession = Depends(get_db),
+):
+    """List removed people whose API keys or certificates have not all ended yet, newest first.
+
+    An Admin sees every organization; a Partner the ones it runs.
+    """
+    if get_highest_role(resolve_roles(user)) == Role.ADMIN:
+        return await ended_access.unfinished(db)
+    return await ended_access.unfinished(db, await run_rosters(db, user.email))
+
+
 @router.post("/assign", response_model=AssignRoleResponse, dependencies=[Depends(check_read_only_mode)])
 async def assign_user_role(
     body: AssignRoleRequest,
@@ -263,6 +280,8 @@ async def assign_user_role(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You can only assign tenants to organizations you own",
             )
+        # Turning a partner of that organization into a tenant removes a partner.
+        await refuse_a_kept_partner(db, user.email, target_email, body.organization_id)
 
         # important: the checks above validate the organisation only. Naming an admin's email
         # with role "tenant" would make the Authentik push below strip that user's role_admin
@@ -287,6 +306,10 @@ async def assign_user_role(
                 detail="Organization not found",
             )
 
+        # Tenant is less than Partner, and the push below takes the Partner group away.
+        ends_partner = highest == Role.ADMIN and body.role == "tenant"
+        ended = None
+        asked = await role_ended.hold_requests(db, target_email) if ends_partner else []
         # add/update org membership
         await member_removals.hold_rosters(db, [body.organization_id])
         existing = await db.execute(
@@ -308,7 +331,17 @@ async def assign_user_role(
                 role=member_role,
                 invited_by=user.email,
             ))
+        if ends_partner:
+            ended = await role_ended.end_all(db, target_email, asked)
+        if previous_role in RUNNING_ROLES and member_role not in RUNNING_ROLES:
+            await ended_access.record(
+                db, [(body.organization_id, target_email, member.joined_at)], by=user.email, role_change_follows=True,
+            )
+        if ends_partner:
+            await ended_access.record_everything(db, target_email, by=user.email)
         await db.commit()
+        if ended is not None:
+            role_ended.log_ended(target_email, ended)
         if previous_role != member_role or cancelled:
             member_removals.log_let_in(
                 target_email, body.organization_id, member_role, was=previous_role, removal_cancelled=cancelled,
@@ -317,6 +350,7 @@ async def assign_user_role(
     # push to Authentik
     sync_svc = get_authentik_sync()
     synced = await sync_svc.sync_user_role(target_email, body.role)
+    ended_access.kick(target_email)
 
     # push to OrcaHub (best-effort: the change is saved here whatever OrcaHub answers)
     orcahub_note = None
@@ -349,8 +383,10 @@ async def remove_user_from_all(
     """Remove a user from organizations.
 
     An Admin removes them from every organization and every Authentik role group (502 when
-    Authentik does not confirm). A Partner removes them only from the organizations it runs: 404
-    when there are none, 409 when every one left is a roster OrcaHub keeps.
+    Authentik does not confirm), and ends their open cluster access requests and View Only. A Partner
+    removes them only from the organizations it runs: 404 when there are none, 403 or 409 when the
+    caller may not remove a partner from any that is left. The API keys and certificates they made and
+    could not make again now end right after, in the background (services/ended_access.py).
     """
     roles = resolve_roles(user)
     highest = get_highest_role(roles)
@@ -363,28 +399,28 @@ async def remove_user_from_all(
 
     from sqlalchemy import delete
 
-    kept: dict[int, str] = {}
+    kept: dict[int, KeptPartner] = {}
     # An admin removes the user from every organization.
     leaving = same_person
     if highest != Role.ADMIN:
         # A partner removes only from the organizations it runs (created, or a partner row there).
-        # important: OrcaHub owns the roster of an organization it synced and lets only a platform
-        # admin remove a partner there, so the next sync would bring such a row back. Those rows
-        # are kept and named, and the rest of the caller's organizations are still cleared.
+        # Rows of other partners that are not this caller's to remove are kept and named, and the
+        # rest of the caller's organizations are still cleared.
         caller_orgs = await run_rosters(db, user.email)
-        kept = await synced_partner_orgs(db, user_email, sorted(caller_orgs))
+        kept = await kept_partners(db, user.email, user_email, caller_orgs)
         leaving = and_(same_person, OrganizationMember.organization_id.in_(sorted(caller_orgs - set(kept))))
+    asked = await role_ended.hold_requests(db, user_email) if highest == Role.ADMIN else []
     held = (await db.execute(select(OrganizationMember.organization_id).where(leaving))).scalars().all()
     await member_removals.hold_rosters(db, held)
     removed = await db.execute(
         delete(OrganizationMember)
         .where(same_person, OrganizationMember.organization_id.in_(sorted(held)))
-        .returning(OrganizationMember.organization_id, OrganizationMember.user_email)
+        .returning(OrganizationMember.organization_id, OrganizationMember.user_email, OrganizationMember.joined_at)
     )
-    removed_rows = [(row[0], row[1]) for row in removed.all()]
-    removed_org_ids = sorted({organization_id for organization_id, _address in removed_rows})
-    if kept and not removed_org_ids:
-        raise HTTPException(status_code=409, detail=synced_partner_refusal(user_email, list(kept.values())))
+    removed_rows = removed.tuples().all()
+    removed_org_ids = sorted({organization_id for organization_id, _address, _joined_at in removed_rows})
+    if not removed_org_ids:
+        refuse_kept_partners(user_email, kept.values())
     # A removal reaches only the orgs the caller runs, which is also all its list shows; an
     # address that matches none of them gets a 404.
     if highest != Role.ADMIN and not removed_org_ids:
@@ -393,9 +429,17 @@ async def remove_user_from_all(
         )
     # important: in the same commit as the removal. It is sent below, and again by the sweep when this
     # request ends first or OrcaHub does not answer.
-    removal_ids = await member_removals.record(db, removed_rows, by=user.email)
+    removal_ids = await member_removals.record(
+        db, removed_rows, by=user.email, role_change_follows=highest == Role.ADMIN,
+    )
+    ended = None
+    if highest == Role.ADMIN:
+        ended = await role_ended.end_all(db, user_email, asked)
+        await ended_access.record_everything(db, user_email, by=user.email)
     await db.commit()
     member_removals.log_removed(user_email, removed_org_ids)
+    if ended is not None:
+        role_ended.log_ended(user_email, ended)
 
     # remove from Authentik (only admin should do this globally)
     if highest == Role.ADMIN:
@@ -405,6 +449,7 @@ async def remove_user_from_all(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Authentik role removal was not confirmed; retry this operation",
             )
+    ended_access.kick(user_email)
 
     try:
         orcahub_note = await member_removals.send_now(db, removal_ids)
@@ -414,8 +459,8 @@ async def remove_user_from_all(
 
     if kept:
         return {
-            "detail": f"Removed from the other organizations. {synced_partner_refusal(user_email, list(kept.values()))}",
-            "kept": list(kept.values()),
+            "detail": f"Removed from the other organizations. {kept_partner_refusal(user_email, kept.values())}",
+            "kept": [row.slug for row in kept.values()],
             "orcahub_note": orcahub_note,
         }
     return {"detail": f"User {user_email} removed from organizations", "kept": [], "orcahub_note": orcahub_note}

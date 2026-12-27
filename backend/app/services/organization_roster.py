@@ -4,12 +4,16 @@ OrganizationService.user_has_access answers "may this user see the organization"
 tenant row too, so it must not gate roster changes. A roster is changed by whoever runs the
 organization: an admin, its creator, or a partner row (services.cluster_parties.RUNNING_ROLES, the
 same answer the party model reads), except a seller in a buyer's organization that has a cluster of
-its own. OrcaHub owns the roster of an organization it synced and lets
-only a platform admin remove a partner there, so a non-admin change to a partner row of such an
-organization is refused and named: the change is not sent to OrcaHub, and the next sync would undo it.
+its own.
+
+Partners do not decide about each other, or the newest one could put out whoever let them in. In an
+organization OrcaHub synced only an Admin removes a partner: OrcaHub owns that roster, lets only a
+platform admin do it, and the next sync would undo the change. Elsewhere the creator may too, and
+anybody may leave. A change that is refused names the organizations and says who can make it.
 """
 
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -18,15 +22,38 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.db_models import Organization, OrganizationMember
 from app.services.cluster_parties import RUNNING_ROLES, buyers_own_clusters, run_rosters
 
-__all__ = ["refuse_a_synced_partner", "synced_partner_orgs", "synced_partner_refusal", "user_runs_org", "user_runs_roster"]
+__all__ = [
+    "KeptPartner", "kept_partner_refusal", "kept_partners", "refuse_a_kept_partner", "refuse_kept_partners",
+    "user_runs_org", "user_runs_roster",
+]
 
 
-def synced_partner_refusal(member_email: str, slugs: List[str]) -> str:
-    """Why a non-admin may not change a partner row in an organization OrcaHub manages."""
-    return (
-        f"{member_email} is a partner of {', '.join(slugs)}, which OrcaHub manages. An Orcastra "
-        "admin can remove them here, or a platform admin in OrcaHub."
-    )
+@dataclass(frozen=True)
+class KeptPartner:
+    """An organization whose partner row the caller may not change."""
+
+    slug: str
+    name: str
+    synced: bool  # OrcaHub owns the roster
+
+
+def kept_partner_refusal(member_email: str, kept: Iterable[KeptPartner]) -> str:
+    """Why these partner rows stay, and who can change them."""
+    kept = list(kept)
+    synced = [row.name for row in kept if row.synced]
+    other = [row.name for row in kept if not row.synced]
+    parts = []
+    if synced:
+        parts.append(
+            f"{member_email} runs {', '.join(synced)}, which OrcaHub manages. An Orcastra "
+            "admin can remove them here, or a platform admin in OrcaHub."
+        )
+    if other:
+        parts.append(
+            f"{member_email} runs {', '.join(other)}. Only an Orcastra admin or the person who created the "
+            "organization can change that."
+        )
+    return " ".join(parts)
 
 
 async def user_runs_org(
@@ -63,30 +90,47 @@ async def user_runs_roster(db: AsyncSession, org_id: int, user_email: str, user_
     return user_role == "admin" or org_id in await run_rosters(db, user_email)
 
 
-async def synced_partner_orgs(db: AsyncSession, member_email: str, org_ids: List[int]) -> Dict[int, str]:
-    """OrcaHub-synced organizations, among org_ids, where member_email holds a partner row (id to slug)."""
-    if not org_ids:
+async def kept_partners(
+    db: AsyncSession, caller_email: Any, member_email: str, org_ids: Iterable[int]
+) -> Dict[int, KeptPartner]:
+    """The organizations, among org_ids, where this caller, no Admin, may not change member_email's row."""
+    wanted = sorted(set(org_ids))
+    caller, member = (caller_email or "").strip().lower(), (member_email or "").strip().lower()
+    if not wanted:
         return {}
-    rows = await db.execute(
-        select(Organization.id, Organization.slug)
+    rows = (await db.execute(
+        select(
+            Organization.id, Organization.slug, Organization.name, Organization.source, Organization.api_key_id,
+            Organization.created_by, OrganizationMember.role,
+        )
         .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
-        .where(
-            func.lower(OrganizationMember.user_email) == (member_email or "").strip().lower(),
-            OrganizationMember.organization_id.in_(sorted(set(org_ids))),
-            OrganizationMember.role.in_(RUNNING_ROLES),
-            Organization.source == "orcahub",
-            Organization.api_key_id.isnot(None),
-        )
+        .where(func.lower(OrganizationMember.user_email) == member, OrganizationMember.organization_id.in_(wanted))
         .order_by(Organization.slug)
-    )
-    return {org_id: slug for org_id, slug in rows.all()}
+    )).all()
+    kept: Dict[int, KeptPartner] = {}
+    for org_id, slug, name, source, key_id, created_by, role in rows:
+        synced = source == "orcahub" and key_id is not None
+        creator = (created_by or "").lower()
+        # The creator's own row says "member", and it runs the organization all the same.
+        if role not in RUNNING_ROLES and (synced or creator != member):
+            continue
+        if synced or caller not in (creator, member):
+            kept[org_id] = KeptPartner(slug=slug, name=name, synced=synced)
+    return kept
 
 
-async def refuse_a_synced_partner(db: AsyncSession, member_email: str, org_id: int) -> None:
-    """Raise 409, naming the organization, when member_email is a partner of org_id and OrcaHub syncs it."""
-    synced = await synced_partner_orgs(db, member_email, [org_id])
-    if synced:
+def refuse_kept_partners(member_email: str, kept: Iterable[KeptPartner]) -> None:
+    """Raise when a change would touch partner rows it may not: 409 where OrcaHub owns one, else 403."""
+    kept = list(kept)
+    if kept:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=synced_partner_refusal(member_email, list(synced.values())),
+            status_code=(
+                status.HTTP_409_CONFLICT if any(row.synced for row in kept) else status.HTTP_403_FORBIDDEN
+            ),
+            detail=kept_partner_refusal(member_email, kept),
         )
+
+
+async def refuse_a_kept_partner(db: AsyncSession, caller_email: Any, member_email: str, org_id: int) -> None:
+    """Raise, naming the organization, when this caller, no Admin, may not change member_email's row there."""
+    refuse_kept_partners(member_email, (await kept_partners(db, caller_email, member_email, [org_id])).values())

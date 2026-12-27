@@ -33,6 +33,7 @@ from app.models import credential_source_models  # noqa: F401
 from app.models import account_models  # noqa: F401
 from app.models import cluster_access_models  # noqa: F401
 from app.models import member_removal_models  # noqa: F401
+from app.models import access_ending_models  # noqa: F401
 # An edition's model modules go below this line and CMP's above it, so a port never mixes them.
 
 config = context.config

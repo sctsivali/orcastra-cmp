@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from sqlalchemy import and_, delete, exists, or_, select, update
 
-from app.models.cluster_access_models import FULL, VIEW, ClusterAccessRequest, ClusterViewer
+from app.models.cluster_access_models import FULL, OPEN_STATES, VIEW, ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
 from app.services.activity_logger import get_activity_logger
@@ -281,6 +281,14 @@ async def expire_and_prune(session_maker: Callable[[], Any]) -> None:
         ClusterAccessRequest.state == "failed", ClusterAccessRequest.updated_at <= moment - FAILED_CLOSES_AFTER
     )
     async with session_maker() as db:
+        # important: requests before grants, as an answer and a taken role lock them (role_ended.py).
+        # The other order deadlocks with either.
+        await db.execute(
+            select(ClusterAccessRequest.id)
+            .where(or_(ClusterAccessRequest.state.in_(OPEN_STATES), ClusterAccessRequest.created_at < moment - KEEP_FINISHED))
+            .order_by(ClusterAccessRequest.id)
+            .with_for_update()
+        )
         # A grant whose cluster was unbound must not come back if the cluster is bound again.
         await db.execute(delete(ClusterViewer).where(~and_(live, bound)))
         # Closed the way a person closes it (requests.decline): the grant it would have raised stays.

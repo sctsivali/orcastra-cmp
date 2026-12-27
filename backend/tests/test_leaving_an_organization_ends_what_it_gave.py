@@ -55,7 +55,8 @@ async def _member(db: Any, org: int, role: str = "partner", by: str = RUNNER) ->
 
 
 async def _by_user_groups(db: Any) -> None:
-    await user_groups.remove_user_from_all(ASKER, user(RUNNER), db)
+    # The creator of LOCAL: another partner may not remove one.
+    await user_groups.remove_user_from_all(ASKER, user("x@example.test"), db)
 
 
 async def _by_the_organization(db: Any) -> None:
@@ -120,8 +121,8 @@ async def test_the_organization_page_records_the_same(hub, authentik, audits) ->
     db = await world()
     service = OrganizationService(db)
     await service.add_member(LOCAL, ASKER, "viewer", RUNNER)
-    await service.update_member_role(LOCAL, ASKER, "viewer")
-    await service.update_member_role(LOCAL, ASKER, "member")
+    await service.update_member_role(LOCAL, ASKER, "viewer", RUNNER)
+    await service.update_member_role(LOCAL, ASKER, "member", RUNNER)
     assert _facts(audits) == [
         ("organization.member.add", LOCAL, {"member": ASKER, "role": "viewer"}),
         ("organization.member.role", LOCAL, {"member": ASKER, "role": "member", "previous_role": "viewer"}),

@@ -141,8 +141,8 @@ async def test_the_buyers_projects_on_its_own_cluster_are_not_the_sellers() -> N
     assert "buyer-shop" in (await org_scope.partner_projects_on(db, BUYER, {OWN}))[OWN]
     assert await org_scope.org_to_hold_project_grant(SELLER, OWN, db) is None
     assert await org_scope.org_to_hold_project_grant(SELLER, SOLD, db) is not None
-    assert await lxd_key_bounds._projects_own_policies_name(db, SELLER, OWN) == set()
-    assert await lxd_key_bounds._projects_own_policies_name(db, SELLER, SOLD) == {"sold-shop"}
+    assert await lxd_key_bounds.projects_own_policies_name(db, SELLER, OWN) == set()
+    assert await lxd_key_bounds.projects_own_policies_name(db, SELLER, SOLD) == {"sold-shop"}
     foreign = {"id": "oak_other", "created_by": SELLER}
     with pytest.raises(HTTPException):
         await refuse_a_project_another_party_holds(db, foreign, OWN, "buyer-shop")

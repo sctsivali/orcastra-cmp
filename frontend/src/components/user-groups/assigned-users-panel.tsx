@@ -31,6 +31,7 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { TenantAccessDialog } from "@/components/tenant-access-dialog";
+import { EndedAccessNotice } from "@/components/user-groups/ended-access-notice";
 import { MemberRemovalsNotice } from "@/components/user-groups/member-removals-notice";
 import { ResetIdentityDialog } from "@/components/user-groups/reset-identity-dialog";
 import { api, integrationsAPI } from "@/lib/api";
@@ -287,6 +288,7 @@ function AssignedUsersPanelContent() {
       </CardHeader>
       <CardContent>
         <MemberRemovalsNotice />
+        <EndedAccessNotice />
         {usersLoading ? (
           <div className="flex items-center justify-center py-12" role="status">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />
@@ -562,8 +564,9 @@ function AssignedUsersPanelContent() {
             <AlertDialogTitle>Remove User</AlertDialogTitle>
             <AlertDialogDescription>
               {isAdmin
-                ? <>Remove <strong>{removing}</strong> from every organization and identity provider role group? This cannot be undone.</>
-                : <>Remove <strong>{removing}</strong> from the organizations you run? This cannot be undone.</>}
+                ? <>Remove <strong>{removing}</strong> from every organization and identity provider role group?</>
+                : <>Remove <strong>{removing}</strong> from the organizations you run?</>}
+              {" "}The API keys and cluster certificates they made for clusters they lose stop working. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {removeMutation.error && (

@@ -1,11 +1,17 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Clock, type LucideIcon } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertTriangle, Clock } from "lucide-react";
+import { PeopleNotice } from "@/components/user-groups/people-notice";
 import { api } from "@/lib/api";
 import { formatDateTime, plural } from "@/lib/utils";
 import type { MemberRemovalEntry } from "@/types/api";
+
+const asPerson = (entry: MemberRemovalEntry) => ({
+  key: `${entry.organization_id}:${entry.user_email}`,
+  email: entry.user_email,
+  detail: `from ${entry.organization_name}, removed ${formatDateTime(entry.requested_at)}`,
+});
 
 /** People removed here whom OrcaHub has not removed yet, or refused to (services/member_removals.py). */
 export function MemberRemovalsNotice() {
@@ -29,57 +35,26 @@ export function MemberRemovalsNotice() {
   return (
     <div className="mb-4 space-y-3">
       {waiting.length > 0 && (
-        <Removals
+        <PeopleNotice
           icon={Clock}
-          entries={waiting}
+          people={waiting.map(asPerson)}
           title={`${plural(waiting.length, "removal is", "removals are")} waiting for OrcaHub`}
           testId="removals-waiting"
         >
           These people are already out of the organization here. Orcastra keeps sending the removal until
           OrcaHub takes it. Removing them in OrcaHub yourself also ends the wait.
-        </Removals>
+        </PeopleNotice>
       )}
       {refused.length > 0 && (
-        <Removals
+        <PeopleNotice
           icon={AlertTriangle}
-          entries={refused}
+          people={refused.map(asPerson)}
           title={`OrcaHub refused ${plural(refused.length, "removal")}`}
           testId="removals-refused"
         >
           OrcaHub can add these people again. To remove them for good, remove them in OrcaHub.
-        </Removals>
+        </PeopleNotice>
       )}
     </div>
-  );
-}
-
-function Removals({ icon: Icon, entries, title, testId, children }: {
-  icon: LucideIcon;
-  entries: MemberRemovalEntry[];
-  title: string;
-  testId: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <Alert variant="warning" role="status" data-testid={testId}>
-      <Icon className="h-4 w-4" aria-hidden="true" />
-      <AlertDescription className="space-y-3">
-        <div className="space-y-1">
-          <p className="font-medium">{title}</p>
-          <p className="text-muted-foreground">{children}</p>
-        </div>
-        {/* Bounded, so a long outage never pushes the user list off the screen. */}
-        <ul className="max-h-48 space-y-1 overflow-y-auto" tabIndex={entries.length > 4 ? 0 : undefined} aria-label={title}>
-          {entries.map((entry) => (
-            <li key={`${entry.organization_id}:${entry.user_email}`} className="break-words">
-              <span className="font-medium">{entry.user_email}</span>
-              <span className="text-muted-foreground">
-                {" "}from {entry.organization_name}, removed {formatDateTime(entry.requested_at)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </AlertDescription>
-    </Alert>
   );
 }

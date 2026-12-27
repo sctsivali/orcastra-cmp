@@ -9,7 +9,7 @@ import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List
 
 import pytest
@@ -115,7 +115,7 @@ async def test_the_lock_makes_a_list_wait_for_the_removal_before_it_reads() -> N
             waiter = asyncio.create_task(member_removals.hold_rosters(listing, [w["org"]]))
             await asyncio.sleep(0.2)
             assert not waiter.done()
-            await member_removals.record(removing, [(w["org"], w["who"])], by="x")
+            await member_removals.record(removing, [(w["org"], w["who"], datetime.now(timezone.utc))], by="x")
             await removing.commit()
             await asyncio.wait_for(waiter, timeout=5)
             assert await member_removals.kept_out(listing, w["org"], [w["who"].upper()]) == {w["who"]}
@@ -126,7 +126,7 @@ async def test_workers_sweeping_together_send_it_once(hub: Dict[str, Any]) -> No
     async with organization() as w:
         await _put_in(w)
         async with w["maker"]() as db:
-            await member_removals.record(db, [(w["org"], w["who"])], by="x")
+            await member_removals.record(db, [(w["org"], w["who"], datetime.now(timezone.utc))], by="x")
             await db.execute(update(MemberRemoval).values(next_attempt_at=now() - timedelta(seconds=1)))
             await db.commit()
         await asyncio.gather(*(member_removals.sweep(w["maker"]) for _ in range(4)))
@@ -153,7 +153,7 @@ async def test_a_removal_and_a_claim_or_deletion_of_the_organization_take_turns(
             await asyncio.wait_for(member_removals.hold_rosters(claiming, [w["org"]]), timeout=5)
             await claiming.commit()
             await asyncio.wait_for(waiter, timeout=5)
-            await member_removals.record(removing, [(w["org"], w["who"])], by="x")
+            await member_removals.record(removing, [(w["org"], w["who"], datetime.now(timezone.utc))], by="x")
             await removing.commit()
 
 
@@ -188,7 +188,7 @@ async def test_one_person_waits_once_whatever_the_letter_case() -> None:
 async def test_removing_the_organization_takes_its_waits_along() -> None:
     async with organization() as w:
         async with w["maker"]() as db:
-            await member_removals.record(db, [(w["org"], w["who"])], by="x")
+            await member_removals.record(db, [(w["org"], w["who"], datetime.now(timezone.utc))], by="x")
             await db.commit()
             await db.execute(delete(Organization).where(Organization.id == w["org"]))
             await db.commit()

@@ -1,9 +1,10 @@
 """An organization's roster is changed only by whoever runs it, and an OrcaHub roster keeps its partners.
 
 "May this user see the organization" is true for a tenant row, so it cannot gate the member
-routes: a partner who only bought from another partner could change that partner's members. A
-co-partner in an OrcaHub-synced organization stays, since the next sync would restore them; only an
-Admin removes one. These run the real handlers against SQLite rows.
+routes: a partner who only bought from another partner could change that partner's members. Partners
+do not remove each other either, or the newest one could put out whoever let them in: in an
+OrcaHub-synced organization only an Admin removes one, elsewhere also the organization's creator. These
+run the real handlers against SQLite rows.
 """
 
 from contextlib import asynccontextmanager
@@ -25,6 +26,7 @@ BUYER = "buyer-partner@example.test"
 CO = "copartner@example.test"
 T = "tenant@example.test"
 DASH = "dashboard-added@example.test"
+FOUNDER = "founder@example.test"
 ADMIN = "ops@example.test"
 NOTE = "what OrcaHub did not do"
 
@@ -36,7 +38,7 @@ def _user(email: str, group: str = "role_partner") -> AuthenticatedUser:
 async def _db():
     db = sqlite_session(*org_tables())
     db.add_all([
-        Organization(id=1, name="Local", slug="local", source="local", created_by="founder@example.test",
+        Organization(id=1, name="Local", slug="local", source="local", created_by=FOUNDER,
                      is_active=True),
         Organization(id=2, name="Synced", slug="synced", source="orcahub", external_id="e2",
                      api_key_id="oak_test", created_by="system", is_active=True),
@@ -151,7 +153,7 @@ async def test_a_partner_cannot_change_a_co_partner_in_an_orcahub_roster(route: 
         else:
             await organizations.update_member(2, CO, organizations.MemberUpdateRequest(), user=runner, db=db)
     assert caught.value.status_code == 409
-    assert "synced" in caught.value.detail and "Orcastra admin" in caught.value.detail
+    assert "runs Synced" in caught.value.detail and "Orcastra admin" in caught.value.detail
     assert await _members(db, 2) == sorted([RUNNER, CO, T])
     rows = await db.execute(select(OrganizationMember.role).where(
         OrganizationMember.organization_id == 2, OrganizationMember.user_email == CO))
@@ -166,8 +168,87 @@ async def test_a_legacy_member_row_in_an_orcahub_roster_is_not_a_partner() -> No
 
 async def test_an_unkeyed_orcahub_org_is_not_owned_by_orcahub() -> None:
     db = await _db()
-    await organizations.remove_member(3, CO, user=_user(RUNNER), db=db)
-    assert CO not in await _members(db, 3)
+    with pytest.raises(HTTPException) as caught:
+        await organizations.remove_member(3, CO, user=_user(RUNNER), db=db)
+    assert caught.value.status_code == 403 and "OrcaHub" not in caught.value.detail
+    assert CO in await _members(db, 3)
+
+
+# ── partners among themselves ──────────────────────────────────────────────────────────────────
+
+async def _with_a_co_partner(**row: Any) -> Any:
+    db = await _db()
+    db.add(OrganizationMember(organization_id=1, **{"user_email": "Second@example.test", "role": "partner", **row}))
+    await db.commit()
+    return db
+
+
+async def _roles(db: Any, org_id: int = 1) -> dict:
+    rows = await db.execute(select(OrganizationMember.user_email, OrganizationMember.role).where(
+        OrganizationMember.organization_id == org_id))
+    return dict(rows.tuples().all())
+
+
+async def _through_the_organization(db: Any, target: str, caller: AuthenticatedUser) -> None:
+    await organizations.remove_member(1, target, user=caller, db=db)
+
+
+async def _through_the_role(db: Any, target: str, caller: AuthenticatedUser) -> None:
+    await organizations.update_member(1, target, organizations.MemberUpdateRequest(), user=caller, db=db)
+
+
+async def _through_the_user_list(db: Any, target: str, caller: AuthenticatedUser) -> None:
+    await user_groups.remove_user_from_all(target, user=caller, db=db)
+
+
+async def _through_an_assignment(db: Any, target: str, caller: AuthenticatedUser) -> None:
+    body = user_groups.AssignRoleRequest.model_construct(user_email=target, role="tenant", organization_id=1)
+    await user_groups.assign_user_role(body, user=caller, db=db)
+
+
+EVERY_WAY = [_through_the_organization, _through_the_role, _through_the_user_list, _through_an_assignment]
+
+
+@pytest.mark.parametrize("way", EVERY_WAY)
+@pytest.mark.parametrize("target,row", [
+    ("Second@example.test", {}),
+    # create_organization writes the creator's own row as "member".
+    (FOUNDER, {"user_email": FOUNDER, "role": "member"}),
+], ids=["partner", "creator"])
+async def test_a_partner_cannot_put_out_who_runs_the_organization_too(
+    pushes: List[str], way: Any, target: str, row: dict
+) -> None:
+    db = await _with_a_co_partner(**row)
+    before = await _roles(db)
+    with pytest.raises(HTTPException) as caught:
+        await way(db, target, _user(RUNNER))
+    assert caught.value.status_code == 403
+    assert "runs Local" in caught.value.detail and "created the organization" in caught.value.detail
+    assert await _roles(db) == before and pushes == []
+
+
+async def test_letter_case_does_not_get_around_it(pushes: List[str]) -> None:
+    db = await _with_a_co_partner()
+    for way in (_through_the_organization, _through_the_user_list):
+        with pytest.raises(HTTPException) as caught:
+            await way(db, "sECOND@example.test", _user(RUNNER))
+        assert caught.value.status_code == 403
+    assert "Second@example.test" in await _members(db, 1)
+
+
+@pytest.mark.parametrize("way", [_through_the_organization, _through_the_user_list])
+@pytest.mark.parametrize("caller", [_user(FOUNDER), _user(ADMIN, "role_admin")], ids=["creator", "admin"])
+async def test_the_creator_and_an_admin_remove_a_partner(pushes: List[str], way: Any, caller: AuthenticatedUser) -> None:
+    db = await _with_a_co_partner()
+    await way(db, "Second@example.test", caller)
+    assert "Second@example.test" not in await _members(db, 1)
+
+
+@pytest.mark.parametrize("way", [_through_the_organization, _through_the_user_list])
+async def test_a_partner_may_still_leave(pushes: List[str], way: Any) -> None:
+    db = await _with_a_co_partner()
+    await way(db, "Second@example.test", _user("Second@example.test"))
+    assert "Second@example.test" not in await _members(db, 1)
 
 
 async def test_an_admin_still_changes_an_orcahub_roster() -> None:
@@ -180,13 +261,22 @@ async def test_an_admin_still_changes_an_orcahub_roster() -> None:
 
 async def test_a_removal_keeps_only_the_orcahub_partner_rows_and_names_them(pushes: List[str]) -> None:
     db = await _db()
+    await organizations.remove_member(3, CO, user=_user(ADMIN, "role_admin"), db=db)
     answer = await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
     assert answer["kept"] == ["synced"]
     assert answer["orcahub_note"] is None, "nobody left an organization OrcaHub holds a key for"
-    assert "synced" in answer["detail"] and "Orcastra admin" in answer["detail"]
-    assert CO not in await _members(db, 1) and CO not in await _members(db, 3)
+    assert "runs Synced" in answer["detail"] and "Orcastra admin" in answer["detail"]
+    assert CO not in await _members(db, 1)
     assert CO in await _members(db, 2)
     assert pushes == []
+
+
+async def test_a_removal_names_every_partner_row_it_keeps_and_why(pushes: List[str]) -> None:
+    db = await _db()
+    answer = await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
+    assert sorted(answer["kept"]) == ["synced", "synced-unkeyed"]
+    assert "platform admin in OrcaHub" in answer["detail"] and "created the organization" in answer["detail"]
+    assert CO not in await _members(db, 1), "the tenant row in the other organization still goes"
 
 
 async def test_a_removal_that_only_meets_orcahub_partner_rows_is_refused(pushes: List[str]) -> None:
@@ -196,7 +286,7 @@ async def test_a_removal_that_only_meets_orcahub_partner_rows_is_refused(pushes:
     await db.commit()
     with pytest.raises(HTTPException) as caught:
         await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
-    assert caught.value.status_code == 409 and "synced" in caught.value.detail
+    assert caught.value.status_code == 409 and "runs Synced" in caught.value.detail
     assert CO in await _members(db, 2) and pushes == []
 
 

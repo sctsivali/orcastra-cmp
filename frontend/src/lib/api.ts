@@ -67,6 +67,7 @@ import {
   OrganizationMember,
   OrganizationCluster,
   ClusterBindPreview,
+  EndedAccessEntry,
   MemberRemovalEntry,
   UserGroupEntry,
   UserGroupAssignRequest,
@@ -3142,6 +3143,7 @@ export const api = {
   userGroups: {
     list: () => fetchAPI<UserGroupEntry[]>("/user-groups"),
     listRemovals: () => fetchAPI<MemberRemovalEntry[]>("/user-groups/removals"),
+    listEndedAccess: () => fetchAPI<EndedAccessEntry[]>("/user-groups/ended-access"),
     assign: (data: UserGroupAssignRequest) =>
       fetchAPI<UserGroupAssignResponse>("/user-groups/assign", {
         method: "POST",

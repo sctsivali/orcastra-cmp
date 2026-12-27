@@ -267,8 +267,13 @@ async def home_partner_keys(db: AsyncSession, email: str, *, settled_before: Opt
     )).all()
     if not rows:
         return set()
-    homes = await _proven_homes(db, await _first_synced(db, {key for key, _org in rows}))
+    homes = await proven_homes(db, {key for key, _org in rows})
     return {key for key, org in rows if homes.get(key) == org}
+
+
+async def proven_homes(db: AsyncSession, keys: Iterable[str]) -> Dict[str, int]:
+    """The home organization of each of these keys that has sold something (side_keys says what proves it)."""
+    return await _proven_homes(db, await _first_synced(db, keys))
 
 
 async def _homes_of(db: AsyncSession, keys: Iterable[str], sellers: Set[int], email: str) -> Set[int]:

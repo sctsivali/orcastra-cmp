@@ -38,7 +38,7 @@ class KeyTarget:
     isolated_project_required: bool = False
 
 
-async def _projects_own_policies_name(db: AsyncSession, email: str, cluster_id: str) -> Set[str]:
+async def projects_own_policies_name(db: AsyncSession, email: str, cluster_id: str) -> Set[str]:
     from app.models.db_models import TenantAccessPolicy, TenantPolicyRule
 
     runs = sorted((await cluster_parties.orgs_run_on(db, email, {cluster_id}))[cluster_id])
@@ -74,7 +74,7 @@ async def authorize_new_key(
         return KeyTarget(project)
     if node not in await cluster_parties.clusters_held_by_another_party(db, user.email, {node}):
         return KeyTarget(project)
-    if project == "default" or project not in await _projects_own_policies_name(db, user.email, node):
+    if project == "default" or project not in await projects_own_policies_name(db, user.email, node):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

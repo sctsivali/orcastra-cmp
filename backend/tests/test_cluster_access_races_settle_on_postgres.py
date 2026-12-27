@@ -9,6 +9,7 @@ import asyncio
 import os
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import timedelta
 from typing import Any, AsyncIterator, Dict
 
 import pytest
@@ -21,10 +22,12 @@ from app.core import view_only
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
 from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember
-from app.services.cluster_access import delivery, listing, requests, sweeper
+from app.routers import user_groups
+from app.services.cluster_access import delivery, listing, requests, role_ended, sweeper
+from app.services.cluster_access.common import now
 from app.services.migration_fence import guard_organization_mutation
 from app.services.organization_service import OrganizationService
-from tests._cluster_access_world import ISSUER, user
+from tests._cluster_access_world import ISSUER, admin, user
 
 URL = os.environ.get("JOURNAL_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="JOURNAL_TEST_DATABASE_URL is not set")
@@ -124,6 +127,53 @@ async def test_a_view_only_grant_is_read_raised_and_removed() -> None:
         async with w["maker"]() as db:
             assert await view_only.viewer_projects(db, w["asker"]) == {}
             assert (await listing.mine(db, asker)).requests[0].state == "expired"
+
+
+@pytest.mark.parametrize("answer", ["view", "full", "raise", "decline"])
+@pytest.mark.parametrize("synced", [False, True], ids=["local", "synced"])
+async def test_an_answer_beside_a_role_that_is_taken_away_leaves_no_access(monkeypatch, answer, synced) -> None:
+    """Whichever is first, both end, and nothing of the answer outlives the role."""
+    class Authentik:
+        async def remove_user_from_all_roles(self, _email: str) -> bool:
+            return True
+
+    async def _not_sent(_db: Any, _ids: Any) -> None:
+        return None
+
+    monkeypatch.setattr(user_groups, "get_authentik_sync", Authentik)
+    monkeypatch.setattr(user_groups.member_removals, "send_now", _not_sent)
+    for head_starts in ((0.0, 0.0), (0.0, 0.03), (0.03, 0.0)):
+        async with cluster(synced=synced) as w:
+            runner = user(w["people"][0])
+            async with w["maker"]() as db:
+                row = await requests.create(db, user(w["asker"]), w["cluster"])
+                if answer == "raise":
+                    await requests.approve(db, runner, row.id, "view")
+
+            async def reply() -> str:
+                await asyncio.sleep(head_starts[0])
+
+                def call(db: Any) -> Any:
+                    if answer == "decline":
+                        return requests.decline(db, runner, row.id)
+                    return requests.approve(db, runner, row.id, "view" if answer == "view" else "full")
+
+                return await _in_own_session(w["maker"], call)
+
+            async def take_the_role() -> str:
+                await asyncio.sleep(head_starts[1])
+                async with w["maker"]() as db:
+                    return (await user_groups.remove_user_from_all(w["asker"], admin(), db))["detail"]
+
+            answered, removed = await asyncio.wait_for(asyncio.gather(reply(), take_the_role()), 20)
+            assert answered in (row.id, "already_answered") and "removed" in removed, answered
+            assert await _count(w["maker"], ClusterViewer, ClusterViewer.user_email == w["asker"]) == 0
+            members = await _count(w["maker"], OrganizationMember, OrganizationMember.user_email == w["asker"])
+            async with w["maker"]() as db:
+                left = await db.get(ClusterAccessRequest, row.id)
+                # Full Access given to a local organization right after the removal is a new decision.
+                assert left.state not in ("pending", "delivering") and (left.state, left.level) != ("approved", "view")
+                assert members == 0 or (left.state, left.level) == ("approved", "full")
 
 
 async def test_two_workers_send_an_approval_once(monkeypatch) -> None:
@@ -236,3 +286,37 @@ async def test_an_answer_and_the_deletion_of_the_organization_both_end(monkeypat
             async with w["maker"]() as db:
                 left = await db.get(ClusterAccessRequest, row.id)
                 assert left is None or left.state in ("pending", "approved", "declined", "expired")
+
+
+async def test_housekeeping_beside_a_role_that_is_taken_away_does_not_deadlock() -> None:
+    """Both touch one person's request and View Only. Taking the role holds the request first."""
+    async with cluster() as w:
+        async with w["maker"]() as db:
+            common = {"cluster_id": w["cluster"], "created_at": now(), "registration_id": "an-earlier-registration"}
+            db.add(ClusterAccessRequest(
+                id=str(uuid.uuid4()), requester_email=w["asker"], match_code="000000", round=1, attempts=0,
+                state="pending", updated_at=now(), expires_at=now() - timedelta(minutes=1), **common,
+            ))
+            db.add(ClusterViewer(user_email=w["asker"], granted_by=w["people"][0], registrant=w["people"][0], **common))
+            await db.commit()
+        requests_are_held, go_on = asyncio.Event(), asyncio.Event()
+
+        async def take_the_role() -> None:
+            async with w["maker"]() as db:
+                held = await role_ended.hold_requests(db, w["asker"])
+                requests_are_held.set()
+                await go_on.wait()
+                await role_ended.end_all(db, w["asker"], held)
+                await db.commit()
+
+        async def keep_house() -> None:
+            await requests_are_held.wait()
+            asyncio.get_running_loop().call_later(0.3, go_on.set)
+            await sweeper.expire_and_prune(w["maker"])
+
+        await asyncio.wait_for(asyncio.gather(take_the_role(), keep_house()), timeout=30)
+        assert await _count(w["maker"], ClusterViewer, ClusterViewer.user_email == w["asker"]) == 0
+        async with w["maker"]() as db:
+            assert await db.scalar(
+                select(ClusterAccessRequest.reason).where(ClusterAccessRequest.requester_email == w["asker"])
+            ) == role_ended.REASON

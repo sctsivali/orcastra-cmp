@@ -7,6 +7,7 @@ reconcile prunes only organizations this key owns, so one key cannot purge anoth
 roster.
 """
 
+from datetime import datetime
 from itertools import combinations
 from typing import Any, Dict, Iterable, List, Optional
 from unittest.mock import AsyncMock
@@ -237,9 +238,12 @@ async def test_admin_removal_route_reports_unconfirmed_authentik_revoke(
             return False
 
     class Deleted:
+        def tuples(self) -> "Deleted":
+            return self
+
         @staticmethod
         def all() -> list:
-            return [(1, "tenant@example.test")]
+            return [(1, "tenant@example.test", datetime(2026, 1, 1))]
 
     class Ids:
         def __init__(self, *ids: int) -> None:
@@ -248,13 +252,19 @@ async def test_admin_removal_route_reports_unconfirmed_authentik_revoke(
         def scalars(self) -> "Ids":
             return self
 
+        def tuples(self) -> "Ids":
+            return self
+
         def all(self) -> list:
             return self.ids
 
     class FakeDb:
-        # The organizations they are in, the rows removed, their View Only, and which organizations
-        # OrcaHub manages: none.
-        execute = AsyncMock(side_effect=[Ids(1), Deleted(), None, Ids()])
+        # Their requests, the organizations they are in, the rows removed, the clusters those hold,
+        # the keys to end, their View Only there, which organizations OrcaHub manages, any View Only
+        # left, and whatever else they made: earlier rows without an organization, the open ones, the new one.
+        execute = AsyncMock(side_effect=[
+            Ids(), Ids(1), Deleted(), Ids(), None, None, Ids(), Ids(), None, Ids(), None, None,
+        ])
         flush = AsyncMock()
         commit = AsyncMock()
 

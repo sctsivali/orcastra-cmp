@@ -609,7 +609,7 @@ async def test_a_call_from_orcahub_hurries_only_a_removal_it_never_answered(stat
 async def test_two_spellings_of_one_address_are_sent_once_in_lower_case() -> None:
     """One removal is kept per person and organization, so the same spelling has to win either way round."""
     db = await _world()
-    for removed in ([(1, WHO.lower()), (1, WHO)], [(1, WHO), (1, WHO.lower())]):
+    for removed in ([(1, WHO.lower(), now()), (1, WHO, now())], [(1, WHO, now()), (1, WHO.lower(), now())]):
         await member_removals.record(db, removed, by=RUNNER)
         await db.commit()
         assert await _rows(db) == [(1, WHO.lower(), WAITING)]

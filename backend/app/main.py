@@ -533,6 +533,16 @@ async def lifespan(app: FastAPI):
     except Exception as access_err:
         logger.error("Could not start the cluster access sweeper: %s", access_err, exc_info=True)
 
+    # Keys and certificates of people who were removed (services/ended_access.py). Rows are leased.
+    try:
+        from app.core.database import async_session_maker
+        from app.services.ended_access import start_ended_access_loop
+
+        start_ended_access_loop(async_session_maker)
+        logger.info("Ended access loop started")
+    except Exception as ended_err:
+        logger.error("Could not start the ended access loop: %s", ended_err, exc_info=True)
+
     # Tenant terms: one worker (Redis lease) records each paid-term boundary as it passes. The
     # boundary is enforced by the grant query whether or not this runs; this keeps the trail.
     try:
@@ -892,6 +902,11 @@ async def lifespan(app: FastAPI):
     try:
         from app.services.cluster_access.sweeper import stop_cluster_access_sweeper
         await stop_cluster_access_sweeper()
+    except Exception:
+        pass
+    try:
+        from app.services.ended_access import stop_ended_access_loop
+        await stop_ended_access_loop()
     except Exception:
         pass
     try:

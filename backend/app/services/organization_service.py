@@ -13,7 +13,8 @@ from sqlalchemy.orm import selectinload
 
 from app.models.cluster_access_models import ClusterAccessRequest
 from app.models.db_models import Organization, OrganizationMember, OrganizationCluster
-from app.services import member_removals
+from app.services import ended_access, member_removals
+from app.services.cluster_parties import RUNNING_ROLES
 from app.services.shared_cluster_audit import (
     assert_cluster_safe_to_share,
     serialize_cluster_share,
@@ -227,9 +228,11 @@ class OrganizationService:
         return member
 
     async def update_member_role(
-        self, org_id: int, user_email: str, new_role: str
+        self, org_id: int, user_email: str, new_role: str, changed_by: str
     ) -> Optional[OrganizationMember]:
-        """Update a member's role within an organization."""
+        """Update a member's role within an organization. A partner who becomes less loses the keys and
+        certificates they made there."""
+        await member_removals.hold_rosters(self.db, [org_id])
         result = await self.db.execute(
             select(OrganizationMember).where(
                 OrganizationMember.organization_id == org_id,
@@ -240,7 +243,10 @@ class OrganizationService:
         if not member:
             return None
         previous_role, member.role = member.role, new_role
+        if previous_role in RUNNING_ROLES and new_role not in RUNNING_ROLES:
+            await ended_access.record(self.db, [(org_id, user_email, member.joined_at)], by=changed_by)
         await self.db.commit()
+        ended_access.kick()
         await self.db.refresh(member)
         if previous_role != new_role:
             member_removals.log_let_in(user_email, org_id, new_role, was=previous_role)
@@ -253,11 +259,12 @@ class OrganizationService:
             delete(OrganizationMember).where(
                 OrganizationMember.organization_id == org_id,
                 func.lower(OrganizationMember.user_email) == user_email.strip().lower(),
-            ).returning(OrganizationMember.organization_id, OrganizationMember.user_email)
+            ).returning(OrganizationMember.organization_id, OrganizationMember.user_email, OrganizationMember.joined_at)
         )
         removed = result.tuples().all()
         await member_removals.record(self.db, removed, by=removed_by)
         await self.db.commit()
+        ended_access.kick()
         if removed:
             member_removals.log_removed(user_email, [org_id])
         return bool(removed)

@@ -33,7 +33,7 @@ from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.lxd.registry import registered_cluster_ids
 from app.services.organization_service import OrganizationService
-from app.services.organization_roster import refuse_a_synced_partner, user_runs_org, user_runs_roster
+from app.services.organization_roster import refuse_a_kept_partner, user_runs_org, user_runs_roster
 from app.services.shared_cluster_audit import (
     SharedClusterGuardError,
     audit_shared_cluster,
@@ -401,7 +401,7 @@ async def update_member(
     user: AuthenticatedUser = Depends(require_partner()),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update member role. Partner (own org) or Admin."""
+    """Update member role. Partner (own org) or Admin; a partner's row, the creator or Admin."""
     svc = OrganizationService(db)
     role = _get_user_role(user)
 
@@ -409,9 +409,9 @@ async def update_member(
         if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         if role != "admin":
-            await refuse_a_synced_partner(db, member_email, org_id)
+            await refuse_a_kept_partner(db, user.email, member_email, org_id)
 
-        member = await svc.update_member_role(org_id, member_email, "member")
+        member = await svc.update_member_role(org_id, member_email, "member", changed_by=user.email)
         if not member:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
     return MemberResponse.model_validate(member)
@@ -424,7 +424,11 @@ async def remove_member(
     user: AuthenticatedUser = Depends(require_partner()),
     db: AsyncSession = Depends(get_db),
 ):
-    """Remove member from organization. Partner (own org) or Admin."""
+    """Remove member from organization. Partner (own org) or Admin.
+
+    A partner is removed by an Admin, or by the organization's creator where OrcaHub does not manage
+    it (403, or 409 where it does). Anybody may leave an organization OrcaHub does not manage.
+    """
     svc = OrganizationService(db)
     role = _get_user_role(user)
 
@@ -432,7 +436,7 @@ async def remove_member(
         if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         if role != "admin":
-            await refuse_a_synced_partner(db, member_email, org_id)
+            await refuse_a_kept_partner(db, user.email, member_email, org_id)
 
         if not await svc.remove_member(org_id, member_email, removed_by=user.email):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")

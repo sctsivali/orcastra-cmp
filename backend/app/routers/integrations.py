@@ -25,9 +25,11 @@ from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.lxd.proxy_path_params import assert_path_params
 from app.services.lxd.project_scope import resolve_owner
 from app.services import (
-    api_key_usage, cluster_generations, instance_grants, member_removals, project_deletion, raw_proxy_audit,
+    api_key_usage, cluster_generations, ended_access, instance_grants, member_removals, project_deletion,
+    raw_proxy_audit,
 )
 from app.services.cluster_access import sweeper
+from app.services.cluster_parties import RUNNING_ROLES
 from app.services.integration_cluster_checks import (
     cluster_display_names_sync as _cluster_display_names_sync,
     cluster_infos_sync as _cluster_infos_sync,
@@ -1216,16 +1218,22 @@ def save_api_key_to_vault(
         raise HTTPException(status_code=500, detail="Could not save API key")
 
 
-def save_api_key_secret_to_vault(vault_client, key_id: str, secret_hash: str, raw_secret: str) -> None:
-    """Replace a key's secret document and nothing else, which is all a rotation writes.
+def save_api_key_secret_to_vault(
+    vault_client, key_id: str, secret_hash: str, raw_secret: str, shown_to: Optional[str]
+) -> None:
+    """Replace a key's secret document and nothing else.
 
-    The grant is a separate document and stays untouched, so a rotation cannot drop the
+    `shown_to` is who receives the new secret. It is written with the secret, so the two never disagree:
+    a removal ends the keys of whoever knows their secret, not of whoever created them
+    (services/ended_access.py).
+
+    The grant is a separate document and stays untouched, so this cannot drop the
     `capabilities` field or any other part of it. The raw copy is what the OrcaHub callbacks sign
     with.
     """
     vault_client.vault_kv_put(
         f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/secret",
-        {"hash": secret_hash, "raw": raw_secret},
+        {"hash": secret_hash, "raw": raw_secret, "shown_to": shown_to, "shown_at": utc_isoformat(now_utc())},
     )
 
 
@@ -1256,6 +1264,10 @@ def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True)
         secret_data = vault_client.vault_read(
             f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/secret"
         )
+        if secret_data.get("shown_to"):
+            metadata = {
+                **metadata, "secret_shown_to": secret_data["shown_to"], "secret_shown_at": secret_data.get("shown_at"),
+            }
         return metadata, secret_data.get("hash", "")
     except Exception as e:
         if _vault_did_not_answer(e):
@@ -2199,9 +2211,10 @@ async def _upsert_synced_members(
                 if existing and existing.invited_by not in (None, SYNC_INVITER):
                     logger.warning("Keeping a member of %s that was added in Orcastra, not by the sync", org.slug)
                 elif existing:
-                    await member_removals.end_view_only(db, [(org.id, m.email)])
+                    await member_removals.end_what_it_gave(db, [(org.id, m.email, existing.joined_at)], by=SYNC_INVITER)
                     await db.delete(existing)
                     await db.commit()
+                    ended_access.kick()
                     member_removals.log_removed(m.email, [org.id])
                     removed += 1
                     # Membership removal cuts organization access. The baseline Authentik
@@ -2228,7 +2241,10 @@ async def _upsert_synced_members(
                     )
                 )
             )).scalar_one_or_none()
+            lowered = bool(existing) and existing.role in RUNNING_ROLES and orcastra_role not in RUNNING_ROLES
             if existing:
+                if lowered:
+                    await ended_access.record(db, [(org.id, m.email, existing.joined_at)], by=SYNC_INVITER)
                 existing.role = orcastra_role
             else:
                 db.add(OrganizationMember(
@@ -2238,6 +2254,8 @@ async def _upsert_synced_members(
                     invited_by=SYNC_INVITER,
                 ))
             await db.commit()
+            if lowered:
+                ended_access.kick()
 
             synced += 1
             upserted_emails.add(m.email)
@@ -2374,9 +2392,11 @@ async def _reconcile_synced_members(
             if member is None:
                 continue  # already gone (concurrent sync); idempotent
             organization_id = member.organization_id
-            await member_removals.end_view_only(db, [(organization_id, email)])
+            await member_removals.hold_rosters(db, [organization_id])
+            await member_removals.end_what_it_gave(db, [(organization_id, email, member.joined_at)], by=SYNC_INVITER)
             await db.delete(member)
             await db.commit()
+            ended_access.kick()
             member_removals.log_removed(email, [organization_id])
             removed += 1
             logger.info(f"Reconcile: removed member {email} from org {slug} (api_key={api_key_id})")
@@ -3422,25 +3442,9 @@ async def revoke_api_key(
                 )
                 # A revoked key leaves every owner set another owner carries on.
                 handed_off = await apply_owner_handoffs(db, key_id, handoffs, remove=True)
-
-                metadata["is_revoked"] = True
-                metadata["is_active"] = False
-                metadata["revoked_at"] = datetime.utcnow().isoformat()
-
-                await _write_key_then_commit(db, key_id, handed_off, lambda: vault_client.vault_kv_put(
-                    f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata",
-                    metadata
-                ))
+                await _write_revoked(db, vault_client, key_id, metadata, handed_off)
         record_owner_handoffs(handed_off, key_id=key_id, action="revoke", actor_email=_rbac.email, remove=True)
-        
-        # Clear all scoped cache variants for real-time revocation
-        cache = get_cache_manager()
-        cache.delete_pattern("api_responses", "integrations:api_keys:list*")
-        cache.delete("api_responses", f"integrations:api_key:{key_id}")
-        # important: revocation must be immediate. _write_key_then_commit has evicted the key from
-        # the process-local validation cache; without that it keeps working until its TTL expires.
-
-        logger.info(f"API key {key_id} revoked")
+        _forget_revoked(key_id)
         _audit_credential_lifecycle(
             action="integration.api_key.revoke", key_id=key_id, metadata=metadata
         )
@@ -3453,6 +3457,56 @@ async def revoke_api_key(
     except Exception as e:
         logger.error(f"Error revoking API key: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not revoke the API key") from None
+
+
+async def _write_revoked(
+    db: AsyncSession, vault_client: Any, key_id: str, metadata: Dict[str, Any], handed_off: List[Any]
+) -> None:
+    metadata["is_revoked"] = True
+    metadata["is_active"] = False
+    metadata["revoked_at"] = datetime.utcnow().isoformat()
+    await _write_key_then_commit(db, key_id, handed_off, lambda: vault_client.vault_kv_put(
+        f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata",
+        metadata
+    ))
+
+
+def _forget_revoked(key_id: str) -> None:
+    """Clear every scoped cache variant.
+
+    important: revocation must be immediate. _write_key_then_commit has evicted the key from the
+    process-local validation cache; without that it keeps working until its TTL expires.
+    """
+    cache = get_cache_manager()
+    cache.delete_pattern("api_responses", "integrations:api_keys:list*")
+    cache.delete("api_responses", f"integrations:api_key:{key_id}")
+    logger.info(f"API key {key_id} revoked")
+
+
+async def revoke_key_for_a_removal(
+    db: AsyncSession, vault_client: Any, key_id: str, *, still: Callable[[Dict[str, Any]], bool],
+    details: Dict[str, Any], organization_id: Optional[int],
+) -> None:
+    """Revoke a key because the person who made it lost its cluster (services/ended_access.py).
+
+    `still` judges the key as it is under its lock: somebody may have revoked it, rotated it or changed
+    its clusters since it was listed. 409 then, so the caller looks at it again.
+
+    important: never one that owns OrcaHub organizations, 409 too. The caller keeps those, and a
+    transfer that lands in between must not end an organization's connection.
+    """
+    async with serialize_key_ownership(db, key_id):
+        metadata, _ = await asyncio.to_thread(get_api_key_from_vault, vault_client, key_id, use_cache=False)
+        if not still(metadata):
+            raise HTTPException(status_code=409, detail="The key changed meanwhile")
+        if await owned_org_ids_to_lock(db, key_id):
+            raise HTTPException(status_code=409, detail="The key owns OrcaHub organizations")
+        await _write_revoked(db, vault_client, key_id, metadata, [])
+        _forget_revoked(key_id)
+        _audit_credential_lifecycle(
+            action="integration.api_key.revoke", key_id=key_id, metadata=metadata, extra_details=details,
+            system=True, organization_id=organization_id,
+        )
 
 
 API_KEY_ROTATE = "integration.api_key.secret.rotate"
@@ -3566,7 +3620,9 @@ async def rotate_api_key_secret(
             )
         key_secret, secret_hash = generate_api_key_secret()
         try:
-            await asyncio.to_thread(save_api_key_secret_to_vault, vault_client, key_id, secret_hash, key_secret)
+            await asyncio.to_thread(
+                save_api_key_secret_to_vault, vault_client, key_id, secret_hash, key_secret, _rbac.email
+            )
         except Exception as e:
             # The write may have landed before its reply was lost, so every worker still drops
             # its cached copy and checks Vault again.
@@ -4336,6 +4392,8 @@ def _audit_credential_lifecycle(
     previous: Optional[Dict[str, Any]] = None,
     error_code: Optional[str] = None,
     extra_details: Optional[Dict[str, Any]] = None,
+    system: bool = False,
+    organization_id: Optional[int] = None,
 ) -> None:
     """Record an operator creating, revoking or deleting an integration credential.
 
@@ -4371,6 +4429,8 @@ def _audit_credential_lifecycle(
                 "expires_at": metadata.get("expires_at"),
                 **(extra_details or {}),
             },
+            system=system,
+            target_organization_id=organization_id,
         )
     except Exception:  # pragma: no cover - a failed audit write must not fail the request
         logger.warning("Could not write the audit record for %s", action, exc_info=True)
@@ -6878,8 +6938,6 @@ async def list_synced_organizations(
         running: Optional[set] = None
         homes: set = set()
         if highest != Role.ADMIN:
-            from app.services.cluster_parties import RUNNING_ROLES
-
             partner_rows = await db.execute(
                 select(OrganizationMember.organization_id).where(
                     OrganizationMember.user_email == user.email,

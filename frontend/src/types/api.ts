@@ -3024,6 +3024,19 @@ export interface UserGroupAssignResponse {
   orcahub_note: string | null;
 }
 
+/** Somebody who lost access and whose API keys or cluster certificates have not all ended (GET /user-groups/ended-access). */
+export interface EndedAccessEntry {
+  user_email: string;
+  organization_id: number | null;
+  organization_name: string | null;
+  /** waiting: still being ended, and `reason` names what does not answer. kept: `keys` need a new secret. */
+  state: "waiting" | "kept";
+  reason: string | null;
+  clusters: string[];
+  keys: string[];
+  requested_at: string;
+}
+
 /** A person removed here: OrcaHub has not taken the removal yet (`waiting`), or will not (`refused`). */
 export interface MemberRemovalEntry {
   user_email: string;

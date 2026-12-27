@@ -145,6 +145,7 @@ async def test_rotation_keeps_the_id_and_kills_the_old_secret(world) -> None:
     assert await _valid(answer.api_key_secret)
     stored = world["vault"].docs[f"{BASE}/secret"]
     assert stored["raw"] == answer.api_key_secret, "callbacks sign with the new secret"
+    assert stored["shown_to"] == OWNER.email, "whoever leaves loses the keys whose secret they know"
     assert integrations.verify_api_key_secret(answer.api_key_secret, stored["hash"])
     assert world["vault"].docs[f"{BASE}/metadata"] == world["metadata"], "the key itself is unchanged"
     assert world["vault"].writes == [f"{BASE}/secret"]
@@ -292,11 +293,11 @@ async def test_a_url_set_while_the_secret_is_written_never_receives_the_new_one(
     old_hash = world["vault"].docs[f"{BASE}/secret"]["hash"]
     real_save = integrations.save_api_key_secret_to_vault
 
-    def save_while_a_write_lands(vault: Any, key_id: str, secret_hash: str, raw: str) -> None:
+    def save_while_a_write_lands(vault: Any, key_id: str, secret_hash: str, raw: str, shown_to: str) -> None:
         world["vault"].docs[f"{BASE}/metadata"].update(
             app_url=ATTACKER, **{APP_URL_SECRET_TAG: callback_url_tag(old_hash)}
         )
-        real_save(vault, key_id, secret_hash, raw)
+        real_save(vault, key_id, secret_hash, raw, shown_to)
 
     monkeypatch.setattr(integrations, "save_api_key_secret_to_vault", save_while_a_write_lands)
     answer = await _rotate()

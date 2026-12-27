@@ -162,13 +162,16 @@ def _roster_store_failed(status_code: Optional[int]) -> bool:
     return status_code is not None and (status_code >= 500 or status_code == 429 or vault_token.refusal_explains(status_code))
 
 
-def read_key_roster(vault_client, *, raise_on_store_failure: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+def read_key_roster(
+    vault_client, *, raise_on_store_failure: bool = False, missing_is_gone: bool = False
+) -> Tuple[List[Dict[str, Any]], bool]:
     """Read every key's metadata from Vault, and say whether the read was complete.
 
     important: display tolerates a partial roster, but the orphaned-group cleanup deletes every
     group the roster does not name, so it must tell "no keys" from "could not read the keys". A
     missing path (404) is an empty roster and counts as complete. With `raise_on_store_failure`
-    (the list route) a store that failed answers 503 instead of an empty roster.
+    (the list route) a store that failed answers 503 instead of an empty roster. With `missing_is_gone`
+    a key the listing still names but whose record is gone (404) does not count against completeness.
     """
     from app.core import vault_token
 
@@ -193,17 +196,22 @@ def read_key_roster(vault_client, *, raise_on_store_failure: bool = False) -> Tu
 
         keys_list = response.json().get("data", {}).get("keys", [])
 
+        gone: List[str] = []
+
         def read_one(key_id: str) -> Optional[Dict[str, Any]]:
             clean_key_id = key_id.rstrip('/')
             try:
                 return vault_client.vault_read(f"secret/data/{VAULT_KEYS_PATH}/{clean_key_id}/metadata") or None
             except Exception as e:  # noqa: BLE001 - a key that cannot be read makes the roster partial
+                if missing_is_gone and getattr(e, "status_code", None) == 404:
+                    gone.append(clean_key_id)
+                    return None
                 logger.warning(f"Failed to read key {clean_key_id} metadata: {e}")
                 return None
 
         read = map_in_threads(read_one, keys_list)
         all_keys = [metadata for metadata in read if metadata is not None]
-        complete = len(all_keys) == len(read)
+        complete = len(all_keys) + len(gone) == len(read)
 
         return all_keys, complete
     except HTTPException:
@@ -815,6 +823,83 @@ def _audit_download(
     )
 
 
+async def remove_key(
+    db: AsyncSession, lxd_service: LXDService, vault_client: Any, key_id: str, key_meta: Dict[str, Any], *,
+    deleted_by: Optional[str], system: bool = False, details: Optional[Dict[str, Any]] = None,
+    organization_id: Optional[int] = None,
+) -> None:
+    """Take one key off its cluster, then out of the store. 503 or 502, with the key kept, when the
+    cluster does not confirm. `system`: a removal ended it, not somebody on this page."""
+    # important: the record is the only way to find the cluster credential again, so it goes
+    # only once the cluster confirmed the removal, or once somebody deletes the key of a cluster
+    # that is unregistered here. The client comes from client_for: get_client is
+    # memory-only and answers None on a worker that never connected, skipping the revoke.
+    node = key_meta["node"]
+    cleanup_errors = []
+    client = await client_for(lxd_service, node, label="my_keys_delete")
+    if client is None:
+        if node in set(lxd_service.get_node_names()):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "cluster_unreachable",
+                    "message": f"{node} did not answer, so the key was kept. Delete it again once the cluster is reachable.",
+                },
+            )
+        if system:
+            # Nobody asked for this on a page, so nobody would read that the server still trusts it.
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "cluster_unregistered", "message": f"{node} is not registered, so the key was kept."},
+            )
+        cleanup_errors.append(f"{node} is no longer registered; its credential could not be removed")
+        logger.warning(f"Key {key_id}: {cleanup_errors[0]}")
+    else:
+        try:
+            # The identity and its group on LXD, the certificate carrying the key's trust name on Incus.
+            revoke_errors = await asyncio.to_thread(client_identities.revoke, client, key_meta)
+        except Exception as exc:  # noqa: BLE001 - not knowing is not "removed"
+            revoke_errors = [f"{type(exc).__name__}: {exc}"]
+        if revoke_errors:
+            logger.warning(f"Key {key_id} not revoked on {node}: {revoke_errors}")
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "key_not_revoked",
+                    "message": "The cluster did not confirm the key was removed, so it was kept. "
+                    + "; ".join(revoke_errors)[:400],
+                },
+            )
+        logger.info(f"Cluster cleanup completed for key {key_id}")
+
+    delete_key_from_vault(vault_client, key_id)
+
+    # Audit trail, high severity.
+    activity_logger.log_activity(
+        action="user.ssh_key.delete",
+        target_type="ssh_key",
+        target_id=key_id,
+        target_host=key_meta.get("node", "unknown"),
+        target_project=key_meta.get("project", "default"),
+        result="success",
+        details={
+            "name": key_meta.get("name"),
+            "identity_id": key_meta.get("identity_id"),
+            "group_name": key_meta.get("group_name"),
+            "cleanup_errors": len(cleanup_errors) if cleanup_errors else 0,
+            "owner_email": key_meta.get("owner_email"),
+            **(details or {}),
+        },
+        target_organization_id=organization_id,
+        system=system,
+    )
+    await my_keys_registry.record_deleted(db, key_id, key_meta, deleted_by)
+
+    # Clear every actor projection and advance the list generation before an older read can
+    # restore a roster that still contains this key.
+    get_cache_manager().invalidate_resource_cache("my_keys")
+
+
 @router.delete(
     "/{key_id}",
     response_model=dict,
@@ -839,65 +924,7 @@ async def delete_key(
         if not key_meta:
             raise HTTPException(status_code=404, detail="Key not found")
         
-        # important: the record is the only way to find the cluster credential again, so it goes
-        # only once the cluster confirmed the removal, or once the cluster is unregistered here
-        # and nothing could reach it anyway. The client comes from client_for: get_client is
-        # memory-only and answers None on a worker that never connected, skipping the revoke.
-        node = key_meta["node"]
-        cleanup_errors = []
-        client = await client_for(lxd_service, node, label="my_keys_delete")
-        if client is None:
-            if node in set(lxd_service.get_node_names()):
-                raise HTTPException(
-                    status_code=503,
-                    detail={
-                        "error": "cluster_unreachable",
-                        "message": f"{node} did not answer, so the key was kept. Delete it again once the cluster is reachable.",
-                    },
-                )
-            cleanup_errors.append(f"{node} is no longer registered; its credential could not be removed")
-            logger.warning(f"Key {key_id}: {cleanup_errors[0]}")
-        else:
-            try:
-                # The identity and its group on LXD, the certificate carrying the key's trust name on Incus.
-                revoke_errors = await asyncio.to_thread(client_identities.revoke, client, key_meta)
-            except Exception as exc:  # noqa: BLE001 - not knowing is not "removed"
-                revoke_errors = [f"{type(exc).__name__}: {exc}"]
-            if revoke_errors:
-                logger.warning(f"Key {key_id} not revoked on {node}: {revoke_errors}")
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "error": "key_not_revoked",
-                        "message": "The cluster did not confirm the key was removed, so it was kept. "
-                        + "; ".join(revoke_errors)[:400],
-                    },
-                )
-            logger.info(f"Cluster cleanup completed for key {key_id}")
-
-        delete_key_from_vault(vault_client, key_id)
-        
-        # Audit trail, high severity.
-        activity_logger.log_activity(
-            action="user.ssh_key.delete",
-            target_type="ssh_key",
-            target_id=key_id,
-            target_host=key_meta.get("node", "unknown"),
-            target_project=key_meta.get("project", "default"),
-            result="success",
-            details={
-                "name": key_meta.get("name"),
-                "identity_id": key_meta.get("identity_id"),
-                "group_name": key_meta.get("group_name"),
-                "cleanup_errors": len(cleanup_errors) if cleanup_errors else 0,
-                "owner_email": key_meta.get("owner_email"),
-            }
-        )
-        await my_keys_registry.record_deleted(db, key_id, key_meta, _rbac.email)
-        
-        # Clear every actor projection and advance the list generation before an older read can
-        # restore a roster that still contains this key.
-        get_cache_manager().invalidate_resource_cache("my_keys")
+        await remove_key(db, lxd_service, vault_client, key_id, key_meta, deleted_by=_rbac.email)
         
         return {
             "success": True,

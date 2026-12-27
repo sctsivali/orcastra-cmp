@@ -119,9 +119,9 @@ async def test_a_partner_removal_never_reaches_another_partners_orcahub_org(auth
 async def test_a_kept_synced_partner_row_is_not_removed_on_orcahubs_side(authentik, orcahub) -> None:
     db = await _db()
     answer = await user_groups.remove_user_from_all(CO, user=_user(RUNNER), db=db)
-    assert answer["kept"] == ["synced"]
-    assert await _orgs_of(db, CO) == [2]
-    assert orcahub == [], "org 1 is local, org 3 has no key, and org 2 kept its row"
+    assert answer["kept"] == ["synced", "synced-unkeyed"]
+    assert await _orgs_of(db, CO) == [2, 3]
+    assert orcahub == [], "org 1 is local, and the other two kept their rows"
 
 
 async def test_an_admin_removal_reaches_each_keyed_org_it_removed_from(authentik, orcahub) -> None:
