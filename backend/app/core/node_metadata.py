@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from typing import Dict, Optional
 from pathlib import Path
 import threading
@@ -24,7 +25,8 @@ class NodeMetadataStore:
     
     def __init__(self):
         if not hasattr(self, '_initialized'):
-            self.metadata_file = Path("/app/config/node_metadata.json")
+            # ORCASTRA_CONFIG_DIR lets non-container installs (the snap) keep it under their data dir.
+            self.metadata_file = Path(os.environ.get("ORCASTRA_CONFIG_DIR", "/app/config")) / "node_metadata.json"
             self._memory_cache: Optional[Dict[str, Dict[str, str]]] = None
             self._ensure_metadata_file()
             self._initialized = True

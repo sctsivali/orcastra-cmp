@@ -6,7 +6,7 @@ name: snap
 on:
   push:
     branches: [feature/snap-poc]
-    paths: ['snap/**', '.github/workflows/snap.yml', 'backend/**', 'frontend/**', 'mini/**']
+    paths: ['snap/**', '.github/workflows/snap.yml', '.github/snap-ci/**', 'backend/**', 'frontend/**', 'mini/**']
   workflow_dispatch:
 
 concurrency:
@@ -15,10 +15,14 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    outputs:
-      snap: ${{ steps.build.outputs.snap }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,22 +32,30 @@ jobs:
       - run: ls -la ${{ steps.build.outputs.snap }} && du -h ${{ steps.build.outputs.snap }}
       - uses: actions/upload-artifact@v4
         with:
-          name: orcastra-snap
+          name: orcastra-snap-${{ matrix.arch }}
           path: ${{ steps.build.outputs.snap }}
           retention-days: 14
 
   install-test:
     needs: build
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: orcastra-snap
+          name: orcastra-snap-${{ matrix.arch }}
+          path: snapfile
       - name: Install
         run: |
-          sudo snap install --dangerous ./*.snap
-          snap info --verbose ./*.snap | head -20 || true
+          sudo snap install --dangerous ./snapfile/*.snap
+          snap info --verbose ./snapfile/*.snap | head -20 || true
           sudo snap services orcastra
           sudo snap connections orcastra
       - name: Wait for the dashboard
@@ -123,6 +135,16 @@ jobs:
           code=$(curl -sk -o /tmp/login -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert /tmp/admin.pem)
           echo "cert-login after restart: HTTP $code"
           test "$code" = 200
+      - name: Migrate a Docker install into a fresh snap
+        run: bash .github/snap-ci/migrate-test.sh "$(ls "$PWD"/snapfile/*.snap)"
+      - name: Host Health reads the disk under confinement
+        run: |
+          set -euo pipefail
+          if sudo journalctl -u snap.orcastra.backend --no-pager | grep -q 'check storage failed'; then
+            sudo journalctl -u snap.orcastra.backend --no-pager | grep 'check storage failed' | tail -3 | cut -c1-600
+            exit 1
+          fi
+          echo "no storage check failures"
       - name: Logs
         if: always()
         run: |

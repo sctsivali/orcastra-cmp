@@ -145,9 +145,42 @@ def _prime_samplers() -> None:
 
 # --- Host scope ------------------------------------------------------------
 
+# Paths whose filesystems stand in for the host's when the mount table is not readable, such
+# as under snap confinement (no mount-observe). Colon-separated; unset means no fallback.
+HOST_DISK_PATHS_ENV = "ORCASTRA_HOST_DISK_PATHS"
+
+
+def _fallback_host_filesystems() -> List[HostFilesystem]:
+    filesystems: List[HostFilesystem] = []
+    seen = set()
+    for path in filter(None, os.environ.get(HOST_DISK_PATHS_ENV, "").split(":")):
+        try:
+            dev = os.stat(path).st_dev
+            usage = psutil.disk_usage(path)
+        except OSError:
+            continue
+        if dev in seen:
+            continue
+        seen.add(dev)
+        filesystems.append(HostFilesystem(
+            device=f"{os.major(dev)}:{os.minor(dev)} ({path})",
+            fstype="unknown",
+            mountpoints=[path],
+            total=usage.total,
+            used=usage.used,
+            free=usage.free,
+            percent=usage.percent,
+        ))
+    return filesystems
+
+
 def _collect_host_filesystems() -> List[HostFilesystem]:
     groups: Dict[Tuple[str, int], Dict[str, Any]] = {}
-    for partition in psutil.disk_partitions(all=False):
+    try:
+        partitions = psutil.disk_partitions(all=False)
+    except PermissionError:
+        return _fallback_host_filesystems()
+    for partition in partitions:
         try:
             usage = psutil.disk_usage(partition.mountpoint)
         except (PermissionError, OSError):

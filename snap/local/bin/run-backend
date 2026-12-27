@@ -18,6 +18,12 @@ export ORCASTRA_EDITION=mini
 export ORCASTRA_CONFIG_DIR="$D/config"
 export IMAGE_UPLOAD_DIR="$D/uploads" ISO_UPLOAD_DIR="$D/uploads"
 export TMPDIR="$D/tmp"
+# TLS client keys for LXD nodes stay in memory, as with the Docker tmpfs. Snap confinement
+# allows /dev/shm only under snap.<name>.*.
+export ORCASTRA_LXD_CERT_DIR="/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"
+mkdir -p -m 700 "$ORCASTRA_LXD_CERT_DIR"
+# Host Health cannot read the mount table under confinement; measure the data disk instead.
+export ORCASTRA_HOST_DISK_PATHS="$SNAP_COMMON"
 export AUTH_ENABLED=true RUN_MIGRATIONS=true
 export VAULT_ENABLED=true VAULT_ADDR="http://127.0.0.1:$BAO_PORT" VAULT_UNSEAL_UI_ENABLED=true
 export REDIS_ENABLED=true REDIS_URL="redis://127.0.0.1:$REDIS_PORT/0"
