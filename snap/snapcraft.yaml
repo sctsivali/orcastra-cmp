@@ -77,7 +77,7 @@ apps:
     restart-delay: 5s
     stop-timeout: 30s
     after: [postgres, redis, openbao]
-    plugs: [network, network-bind, lxd, network-observe, system-observe, mount-observe]
+    plugs: [network, network-bind, lxd]
 
   frontend:
     command: bin/run-frontend
