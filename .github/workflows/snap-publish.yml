@@ -1,0 +1,39 @@
+name: snap-publish
+
+# Manual: upload the snaps a green snap.yml run built to the Snap Store.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: snap.yml run whose artifacts to upload
+        required: true
+      channel:
+        description: channel to release to
+        default: edge
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: orcastra-snap-*
+          merge-multiple: true
+          path: snaps
+      - run: sudo snap install snapcraft --classic
+      - name: Upload and release
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          ls -la snaps
+          snapcraft whoami
+          for f in snaps/*.snap; do snapcraft upload --release="$CHANNEL" "$f"; done
+          snapcraft status orcastra
