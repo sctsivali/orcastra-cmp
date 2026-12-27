@@ -11,7 +11,10 @@ mkdir -p "$certs" "$D/nginx"/{tmp,logs}
 [ "$(stat -c %U "$D/nginx/tmp")" = snap_daemon ] || chown snap_daemon:snap_daemon "$D/nginx/tmp"
 # Root in the snap has no DAC override on snap_daemon's directories, so the temp
 # subdirectories nginx wants must already exist, created by their owner.
-as_daemon /bin/mkdir -p -m 700 "$D/nginx/tmp"/{body,proxy,fastcgi,uwsgi,scgi}
+# (No mkdir -p: it re-walks root-owned parents, which snap_daemon may not do.)
+for sub in body proxy fastcgi uwsgi scgi; do
+  [ -d "$D/nginx/tmp/$sub" ] || as_daemon /bin/mkdir -m 700 "$D/nginx/tmp/$sub"
+done
 
 # Self-signed server certificate whose SAN matches the address operators open. Replace
 # server.crt/server.key with your own (and touch certs/custom) to keep them.
