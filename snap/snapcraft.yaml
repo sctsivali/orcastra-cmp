@@ -1,0 +1,195 @@
+name: orcastra
+base: core24
+adopt-info: backend
+summary: Orcastra Mini, a single-host control panel for LXD clusters
+description: |
+  Orcastra Mini is the single-host edition of Orcastra CMP. The dashboard, its PostgreSQL,
+  Redis, an OpenBao secrets store (Vault API compatible) and an nginx edge run as services of
+  this snap. Operators sign in with TLS client certificates.
+
+  After `snap install orcastra`:
+
+    sudo snap set orcastra host=<address operators open>   # optional, autodetected
+    sudo orcastra bootstrap-admin                          # first Administrator certificate
+    orcastra.url                                           # the dashboard address
+
+  Data lives in /var/snap/orcastra/common.
+grade: devel
+confinement: strict
+license: GPL-3.0-only
+
+platforms:
+  amd64:
+
+system-usernames:
+  snap_daemon: shared
+
+package-repositories:
+  - type: apt
+    components: [main]
+    suites: [noble-pgdg]
+    key-id: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+    url: https://apt.postgresql.org/pub/repos/apt
+
+environment:
+  LD_LIBRARY_PATH: $SNAP/usr/lib/x86_64-linux-gnu:$SNAP/lib/x86_64-linux-gnu
+  PATH: $SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/bin:$SNAP/sbin:$PATH
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+
+hooks:
+  install:
+    plugs: [network]
+  configure:
+    plugs: [network]
+
+apps:
+  orcastra:
+    command: bin/orcastra
+    plugs: [network]
+
+  url:
+    command: bin/orcastra url
+
+  postgres:
+    command: bin/run-postgres
+    daemon: simple
+    restart-condition: always
+    stop-timeout: 60s
+    plugs: [network, network-bind]
+
+  redis:
+    command: bin/run-redis
+    daemon: simple
+    restart-condition: always
+    plugs: [network, network-bind]
+
+  openbao:
+    command: bin/run-openbao
+    daemon: simple
+    restart-condition: always
+    plugs: [network, network-bind]
+
+  backend:
+    command: bin/run-backend
+    daemon: simple
+    restart-condition: always
+    restart-delay: 5s
+    stop-timeout: 30s
+    after: [postgres, redis, openbao]
+    plugs: [network, network-bind, lxd, network-observe, system-observe, mount-observe]
+
+  frontend:
+    command: bin/run-frontend
+    daemon: simple
+    restart-condition: always
+    restart-delay: 5s
+    after: [backend]
+    plugs: [network, network-bind]
+
+  nginx:
+    command: bin/run-nginx
+    daemon: simple
+    restart-condition: always
+    after: [frontend]
+    plugs: [network, network-bind]
+
+  watchdog:
+    command: bin/run-watchdog
+    daemon: simple
+    restart-condition: always
+    after: [nginx]
+    plugs: [network]
+
+parts:
+  backend:
+    plugin: python
+    source: backend
+    python-requirements: [requirements.txt]
+    python-constraints: [constraints.txt]
+    build-packages: [gcc, libffi-dev, git]
+    stage-packages: [python3-venv]
+    override-build: |
+      craftctl default
+      craftctl set version="$(cat "$CRAFT_PROJECT_DIR/mini/VERSION")+snap$(git -C "$CRAFT_PROJECT_DIR" rev-parse --short=8 HEAD 2>/dev/null || echo dev)"
+      dst="$CRAFT_PART_INSTALL/backend"
+      mkdir -p "$dst"
+      cp -a app alembic alembic.ini "$dst/"
+      # The image keeps state under /app/config; a snap is read-only there. Make the one
+      # hardcoded path follow ORCASTRA_CONFIG_DIR (default unchanged for Docker).
+      sed -i 's|Path("/app/config/node_metadata.json")|Path(os.environ.get("ORCASTRA_CONFIG_DIR", "/app/config")) / "node_metadata.json"|' \
+        "$dst/app/core/node_metadata.py"
+      grep -q '^import os' "$dst/app/core/node_metadata.py" || sed -i '1i import os' "$dst/app/core/node_metadata.py"
+      grep -q 'ORCASTRA_CONFIG_DIR' "$dst/app/core/node_metadata.py"
+
+  frontend:
+    plugin: nil
+    source: frontend
+    build-packages: [curl, xz-utils, ca-certificates]
+    build-environment:
+      - NODE_VERSION: "24.24.0"
+    override-build: |
+      set -eu
+      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz
+      mkdir -p /tmp/node && tar -xJf /tmp/node.tar.xz -C /tmp/node --strip-components=1
+      export PATH="/tmp/node/bin:$PATH"
+      export NEXT_TELEMETRY_DISABLED=1
+      export NEXT_PUBLIC_API_URL=http://NEXT_PUBLIC_API_URL_PLACEHOLDER
+      export NEXT_PUBLIC_AUTHENTIK_LOGOUT_URL=http://NEXT_PUBLIC_AUTHENTIK_LOGOUT_URL_PLACEHOLDER
+      export NEXT_PUBLIC_BUG_REPORT_URL=https://github.com/sctsivali/orcastra-cmp/issues/new
+      export NEXT_PUBLIC_COMMUNITY_URL=https://discourse.orca.id
+      export APP_VERSION="$(cat "$CRAFT_PROJECT_DIR/mini/VERSION")"
+      export NODE_OPTIONS="--max-old-space-size=6144"
+      npm ci --no-audit --no-fund
+      npm run build
+      dst="$CRAFT_PART_INSTALL/frontend"
+      mkdir -p "$dst/.next"
+      cp -a .next/standalone/. "$dst/"
+      cp -a .next/static "$dst/.next/static"
+      cp -a public "$dst/public"
+      mkdir -p "$CRAFT_PART_INSTALL/node/bin"
+      cp /tmp/node/bin/node "$CRAFT_PART_INSTALL/node/bin/node"
+      cp /tmp/node/LICENSE "$CRAFT_PART_INSTALL/node/LICENSE"
+
+  openbao:
+    plugin: nil
+    build-packages: [curl, ca-certificates]
+    build-environment:
+      - BAO_VERSION: "2.7.4"
+    override-build: |
+      set -eu
+      base="https://github.com/openbao/openbao/releases/download/v${BAO_VERSION}"
+      curl -fsSL "$base/openbao_${BAO_VERSION}_linux_amd64.tar.gz" -o /tmp/bao.tgz
+      curl -fsSL "$base/openbao_${BAO_VERSION}_checksums.txt" -o /tmp/bao.sums || true
+      if [ -s /tmp/bao.sums ]; then
+        want="$(grep " openbao_${BAO_VERSION}_linux_amd64.tar.gz\$" /tmp/bao.sums | cut -d' ' -f1)"
+        echo "$want  /tmp/bao.tgz" | sha256sum -c -
+      fi
+      mkdir -p /tmp/bao "$CRAFT_PART_INSTALL/bin"
+      tar -xzf /tmp/bao.tgz -C /tmp/bao
+      install -m 0755 /tmp/bao/bao "$CRAFT_PART_INSTALL/bin/bao"
+
+  runtime:
+    plugin: nil
+    stage-packages:
+      - postgresql-17
+      - redis-server
+      - nginx
+      - openssl
+      - curl
+      - util-linux
+      - iproute2
+    stage:
+      - -usr/share/doc
+      - -usr/share/man
+    override-prime: |
+      craftctl default
+      # postgresql-common's wrapper scripts are not used; the binaries are called directly.
+      rm -rf usr/share/postgresql-common/pg_wrapper || true
+
+  local:
+    plugin: dump
+    source: snap/local
+    organize:
+      bin: bin
+      conf: conf

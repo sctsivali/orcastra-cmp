@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+ORCASTRA_UNIT=backend
+. "$SNAP/bin/common.sh"
+
+wait_tcp "$PG_PORT" 180 || { log "PostgreSQL did not come up on $PG_PORT"; exit 1; }
+wait_tcp "$REDIS_PORT" 60 || { log "Redis did not come up on $REDIS_PORT"; exit 1; }
+wait_tcp "$BAO_PORT" 60 || { log "OpenBao did not come up on $BAO_PORT"; exit 1; }
+
+# Init, unseal (with the stored key) and PKI; writes VAULT_TOKEN into the env file once.
+"$SNAP/bin/python3" "$SNAP/bin/bao-bootstrap.py" || log "OpenBao bootstrap did not finish; Host Health shows why"
+
+load_env
+export_urls
+mkdir -p "$D/config" "$D/uploads" "$D/tmp"
+
+export ORCASTRA_EDITION=mini
+export ORCASTRA_CONFIG_DIR="$D/config"
+export IMAGE_UPLOAD_DIR="$D/uploads" ISO_UPLOAD_DIR="$D/uploads"
+export TMPDIR="$D/tmp"
+export AUTH_ENABLED=true RUN_MIGRATIONS=true
+export VAULT_ENABLED=true VAULT_ADDR="http://127.0.0.1:$BAO_PORT" VAULT_UNSEAL_UI_ENABLED=true
+export REDIS_ENABLED=true REDIS_URL="redis://127.0.0.1:$REDIS_PORT/0"
+export WEB_CONCURRENCY="${WEB_CONCURRENCY:-2}"
+export ALLOW_PRIVATE_FORWARDED_IPS=true
+export ORCASTRA_DOMAIN="${ORCASTRA_DOMAIN:-orcastra.io}"
+export PYTHONPATH="$SNAP/backend" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+cd "$SNAP/backend"
+log "reconciling the database with Alembic"
+"$SNAP/bin/python3" -m app.core.db_bootstrap
+"$SNAP/bin/python3" -m alembic upgrade head
+
+touch "$RUN_DIR/started"
+exec "$SNAP/bin/python3" -m uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT" \
+  --timeout-graceful-shutdown 20 --limit-concurrency 200 --ws-per-message-deflate false

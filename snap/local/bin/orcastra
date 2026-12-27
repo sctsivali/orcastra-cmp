@@ -1,0 +1,139 @@
+#!/bin/bash
+# orcastra: the operator command of the Orcastra snap.
+set -euo pipefail
+ORCASTRA_UNIT=cli
+. "$SNAP/bin/common.sh" 2>/dev/null || true
+
+usage() {
+  cat <<EOF
+Orcastra Mini (snap $SNAP_VERSION)
+
+Usage:
+  orcastra url                      The dashboard address
+  sudo orcastra status              Health of every service
+  sudo orcastra bootstrap-admin [CN] Enroll the first Administrator and write admin.p12
+  sudo orcastra close-bootstrap     Close the first-Administrator window by hand
+  sudo orcastra logs [service]      Recent logs (snap logs)
+
+Settings:
+  sudo snap set orcastra host=dashboard.example.com   Address operators open (default: autodetected)
+  sudo snap set orcastra https-port=6969             Port nginx listens on
+
+Data: $SNAP_COMMON
+EOF
+}
+
+need_root() {
+  if [ "$(id -u)" != 0 ]; then echo "Run this with sudo." >&2; exit 1; fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  url)
+    public_url
+    ;;
+
+  status)
+    need_root
+    load_env
+    port="$(https_port)"
+    probe() {
+      local name="$1" url="$2" extra="${3:-}"
+      # shellcheck disable=SC2086
+      if "$SNAP/usr/bin/curl" -fsS -o /dev/null --max-time 5 $extra "$url"; then
+        printf '  %-10s ok\n' "$name"
+      else
+        printf '  %-10s DOWN\n' "$name"
+      fi
+    }
+    echo "Orcastra Mini $SNAP_VERSION at $(public_url)"
+    if PGPASSWORD="$POSTGRES_PASSWORD" "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" -U "$POSTGRES_USER"; then
+      printf '  %-10s ok\n' postgres; else printf '  %-10s DOWN\n' postgres; fi
+    if "$SNAP/usr/bin/redis-cli" -p "$REDIS_PORT" ping >/dev/null 2>&1; then
+      printf '  %-10s ok\n' redis; else printf '  %-10s DOWN\n' redis; fi
+    seal="$("$SNAP/usr/bin/curl" -fsS --max-time 5 "http://127.0.0.1:$BAO_PORT/v1/sys/seal-status" 2>/dev/null || true)"
+    case "$seal" in
+      *'"sealed":false'*) printf '  %-10s ok (unsealed)\n' openbao ;;
+      *'"sealed":true'*)  printf '  %-10s SEALED (unseal from Host Health)\n' openbao ;;
+      *)                  printf '  %-10s DOWN\n' openbao ;;
+    esac
+    probe backend "http://127.0.0.1:$BACKEND_PORT/health"
+    probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz"
+    probe nginx "https://127.0.0.1:$port/healthz" "-k"
+    if grep -q '^BOOTSTRAP_ADMIN_TOKEN=.\+' "$ENV_FILE"; then
+      echo "  First Administrator not enrolled yet: sudo orcastra bootstrap-admin"
+    fi
+    ;;
+
+  bootstrap-admin)
+    need_root
+    load_env
+    cn="${1:-orcastra-admin}"
+    if [ -z "${BOOTSTRAP_ADMIN_TOKEN:-}" ]; then
+      echo "The first Administrator is already enrolled (the bootstrap window is closed)." >&2
+      exit 1
+    fi
+    port="$(https_port)"
+    tmp="$(mktemp -d "$D/tmp/admin.XXXXXX")"
+    chmod 700 "$tmp"
+    trap 'find "$tmp" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$tmp"' EXIT
+    p12pass="$("$SNAP/usr/bin/openssl" rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+    "$SNAP/usr/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 825 \
+      -keyout "$tmp/admin.key" -out "$tmp/admin.crt" -subj "/CN=$cn" 2>/dev/null
+    "$SNAP/usr/bin/openssl" pkcs12 -export -passout "pass:$p12pass" \
+      -inkey "$tmp/admin.key" -in "$tmp/admin.crt" -out "$tmp/admin.p12"
+    printf '{"bootstrap_token":"%s"}' "$BOOTSTRAP_ADMIN_TOKEN" >"$tmp/body.json"
+    code="$("$SNAP/usr/bin/curl" -sk -o "$tmp/resp" -w '%{http_code}' --max-time 60 \
+      "https://127.0.0.1:$port/api/v1/auth/cert-bootstrap" \
+      --cert "$tmp/admin.crt" --key "$tmp/admin.key" \
+      -H 'Content-Type: application/json' --data-binary "@$tmp/body.json")"
+    if [ "$code" != 200 ]; then
+      echo "Enrollment failed: HTTP $code" >&2
+      head -c 400 "$tmp/resp" >&2 || true
+      echo >&2
+      case "$code" in
+        401) echo "No client certificate reached the backend; check orcastra.nginx." >&2 ;;
+        403) echo "The bootstrap token was refused." >&2 ;;
+        409) echo "An Administrator already exists." >&2 ;;
+        000|502|503) echo "The dashboard is not up yet; wait a minute and retry (sudo orcastra status)." >&2 ;;
+      esac
+      exit 1
+    fi
+    install -m 600 "$tmp/admin.p12" "$D/admin.p12"
+    set_env_value BOOTSTRAP_ADMIN_TOKEN ""
+    snapctl restart orcastra.backend >/dev/null 2>&1 || true
+    cat <<EOF
+First Administrator enrolled (CN=$cn).
+
+  Certificate: $D/admin.p12
+  Password:    $p12pass      (shown once)
+
+Copy admin.p12 to your computer, import it into your browser or keychain, then open
+$(public_url)
+The bootstrap window is now closed. After signing in, issue a fresh Administrator certificate
+from Operators and revoke this one; then delete $D/admin.p12.
+EOF
+    ;;
+
+  close-bootstrap)
+    need_root
+    set_env_value BOOTSTRAP_ADMIN_TOKEN ""
+    snapctl restart orcastra.backend
+    echo "Bootstrap window closed."
+    ;;
+
+  logs)
+    echo "Use: sudo snap logs -n 200 orcastra${1:+.$1}" >&2
+    ;;
+
+  help|-h|--help)
+    usage
+    ;;
+
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

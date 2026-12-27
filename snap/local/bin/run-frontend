@@ -1,0 +1,31 @@
+#!/bin/bash
+# Next.js bakes NEXT_PUBLIC_* values in at build time. $SNAP is read-only, so each revision and
+# public address gets its own writable copy with the placeholders swapped in.
+set -euo pipefail
+ORCASTRA_UNIT=frontend
+. "$SNAP/bin/common.sh"
+load_env
+export_urls
+
+stamp="$SNAP_REVISION|$NEXT_PUBLIC_API_URL"
+work="$SNAP_DATA/frontend"
+if [ ! -f "$work/.orcastra-stamp" ] || [ "$(cat "$work/.orcastra-stamp")" != "$stamp" ]; then
+  log "preparing the frontend for $NEXT_PUBLIC_API_URL"
+  rm -rf "$work.new"
+  cp -a "$SNAP/frontend" "$work.new"
+  esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+  find "$work.new/.next" -type f \( -name '*.js' -o -name '*.json' \) -exec sed -i \
+    -e "s|http://NEXT_PUBLIC_API_URL_PLACEHOLDER|$(esc "$NEXT_PUBLIC_API_URL")|g" {} +
+  printf '%s' "$stamp" >"$work.new/.orcastra-stamp"
+  rm -rf "$work"
+  mv "$work.new" "$work"
+fi
+
+cd "$work"
+export NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+export PORT="$FRONTEND_PORT" HOSTNAME=127.0.0.1
+export INTERNAL_BACKEND_URL="http://127.0.0.1:$BACKEND_PORT"
+export AUTH_TRUST_HOST=true CSP_SCRIPT_POLICY="${CSP_SCRIPT_POLICY:-enforce}"
+export AUTH_PROXY_SECRET NEXTAUTH_SECRET
+wait_tcp "$BACKEND_PORT" 300 || log "backend not answering yet; starting anyway"
+exec "$SNAP/node/bin/node" server.js

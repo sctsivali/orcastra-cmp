@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+ORCASTRA_UNIT=postgres
+. "$SNAP/bin/common.sh"
+load_env
+
+PGDATA="$D/postgres/17"
+SOCK="$RUN_DIR/pg"
+mkdir -p "$SOCK" "$D/postgres"
+chown snap_daemon:snap_daemon "$SOCK" "$D/postgres"
+
+if [ ! -s "$PGDATA/PG_VERSION" ]; then
+  log "initialising the database cluster in $PGDATA"
+  pwfile="$(mktemp -p "$D/postgres")"
+  printf '%s' "$POSTGRES_PASSWORD" >"$pwfile"
+  chown snap_daemon:snap_daemon "$pwfile"
+  chmod 600 "$pwfile"
+  as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" --pwfile="$pwfile" \
+    --auth-local=scram-sha-256 --auth-host=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8
+  rm -f "$pwfile"
+  cat >>"$PGDATA/postgresql.conf" <<EOF
+
+# Orcastra snap
+listen_addresses = '127.0.0.1'
+port = $PG_PORT
+unix_socket_directories = '$SOCK'
+# Snap confinement only allows its own /dev/shm names; keep dynamic shared memory in files.
+dynamic_shared_memory_type = mmap
+shared_buffers = 128MB
+max_connections = 200
+EOF
+  # Create the application database on a private, temporary start.
+  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w -o "-c listen_addresses=''" start
+  PGPASSWORD="$POSTGRES_PASSWORD" as_daemon "$PG_BIN/psql" -h "$SOCK" -p "$PG_PORT" \
+    -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""
+  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w stop
+fi
+
+exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
+  "$PG_BIN/postgres" -D "$PGDATA"

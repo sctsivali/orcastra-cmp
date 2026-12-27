@@ -1,0 +1,24 @@
+#!/bin/bash
+# OpenBao (the open-source fork of Vault, same HTTP API) holds the PKI that signs LXD client
+# certificates and the KV secrets. Init, unseal and PKI setup run in bao-bootstrap.
+set -euo pipefail
+ORCASTRA_UNIT=openbao
+. "$SNAP/bin/common.sh"
+mkdir -p "$D/openbao/data"
+chmod 700 "$D/openbao"
+cat >"$D/openbao/bao.hcl" <<HCL
+ui = false
+storage "raft" {
+  path    = "$D/openbao/data"
+  node_id = "orcastra-mini"
+}
+listener "tcp" {
+  address         = "127.0.0.1:$BAO_PORT"
+  cluster_address = "127.0.0.1:$BAO_CLUSTER_PORT"
+  tls_disable     = 1
+}
+api_addr      = "http://127.0.0.1:$BAO_PORT"
+cluster_addr  = "http://127.0.0.1:$BAO_CLUSTER_PORT"
+disable_mlock = true
+HCL
+exec "$SNAP/bin/bao" server -config "$D/openbao/bao.hcl"

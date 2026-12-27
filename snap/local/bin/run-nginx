@@ -1,0 +1,35 @@
+#!/bin/bash
+set -euo pipefail
+ORCASTRA_UNIT=nginx
+. "$SNAP/bin/common.sh"
+load_env
+
+host="$(detect_host)"
+port="$(https_port)"
+certs="$D/certs"
+mkdir -p "$certs" "$D/nginx"/{tmp,logs}
+chown -R snap_daemon:snap_daemon "$D/nginx/tmp"
+
+# Self-signed server certificate whose SAN matches the address operators open. Replace
+# server.crt/server.key with your own (and touch certs/custom) to keep them.
+want="$host"
+if [ ! -f "$certs/custom" ]; then
+  if [ ! -s "$certs/server.crt" ] || [ "$(cat "$certs/.host" 2>/dev/null)" != "$want" ]; then
+    if [[ "$host" =~ ^[0-9.]+$ ]] || [[ "$host" == *:* ]]; then san="IP:$host"; else san="DNS:$host"; fi
+    log "generating a self-signed server certificate for $host"
+    "$SNAP/usr/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 825 \
+      -keyout "$certs/server.key" -out "$certs/server.crt" -subj "/CN=$host" \
+      -addext "subjectAltName=$san,DNS:localhost,IP:127.0.0.1" 2>/dev/null
+    chmod 600 "$certs/server.key"
+    printf '%s' "$want" >"$certs/.host"
+  fi
+fi
+
+conf="$D/nginx/nginx.conf"
+umask 077
+sed -e "s|@SNAP@|$SNAP|g" -e "s|@D@|$D|g" -e "s|@HTTPS_PORT@|$port|g" \
+    -e "s|@BACKEND@|http://127.0.0.1:$BACKEND_PORT|g" -e "s|@FRONTEND@|http://127.0.0.1:$FRONTEND_PORT|g" \
+    -e "s|@AUTH_PROXY_SECRET@|$AUTH_PROXY_SECRET|g" \
+    "$SNAP/conf/nginx.conf.in" >"$conf"
+"$SNAP/usr/sbin/nginx" -t -p "$D/nginx" -c "$conf" -e stderr
+exec "$SNAP/usr/sbin/nginx" -p "$D/nginx" -c "$conf" -e stderr -g 'daemon off;'

@@ -1,0 +1,24 @@
+#!/bin/bash
+# The snap's autoheal: a process that stays alive while serving nothing never exits, so
+# restart-condition alone never sees it. Datastores and OpenBao are left alone on purpose
+# (a restarted OpenBao comes back sealed).
+set -uo pipefail
+ORCASTRA_UNIT=watchdog
+. "$SNAP/bin/common.sh"
+set +e
+sleep 300
+declare -A fails=()
+check() { "$SNAP/usr/bin/curl" -fsS -o /dev/null --max-time 3 "$1"; }
+while true; do
+  for pair in "backend|http://127.0.0.1:$BACKEND_PORT/health" "frontend|http://127.0.0.1:$FRONTEND_PORT/healthz"; do
+    svc="${pair%%|*}"; url="${pair#*|}"
+    if check "$url"; then fails[$svc]=0; else fails[$svc]=$(( ${fails[$svc]:-0} + 1 )); fi
+    if [ "${fails[$svc]}" -ge 5 ]; then
+      log "$svc failed 5 health checks in a row; restarting it"
+      snapctl restart "orcastra.$svc" || log "restart of $svc failed"
+      fails[$svc]=0
+      sleep 120
+    fi
+  done
+  sleep 15
+done

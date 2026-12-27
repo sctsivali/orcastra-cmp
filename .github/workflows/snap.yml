@@ -1,0 +1,116 @@
+name: snap
+
+# Builds the Orcastra Mini snap and installs it on a fresh runner: every service up, the first
+# Administrator enrolled through nginx with a client certificate, and OpenBao's PKI issuing.
+# Nothing is published to the Snap Store.
+on:
+  push:
+    branches: [feature/snap-poc]
+    paths: ['snap/**', '.github/workflows/snap.yml', 'backend/**', 'frontend/**', 'mini/**']
+  workflow_dispatch:
+
+concurrency:
+  group: snap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      snap: ${{ steps.build.outputs.snap }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: snapcore/action-build@v1
+        id: build
+      - run: ls -la ${{ steps.build.outputs.snap }} && du -h ${{ steps.build.outputs.snap }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orcastra-snap
+          path: ${{ steps.build.outputs.snap }}
+          retention-days: 14
+
+  install-test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: orcastra-snap
+      - name: Install
+        run: |
+          sudo snap install --dangerous ./*.snap
+          snap info --verbose ./*.snap | head -20 || true
+          sudo snap services orcastra
+          sudo snap connections orcastra
+      - name: Wait for the dashboard
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsSk -o /dev/null --max-time 3 https://127.0.0.1:6969/healthz; then
+              echo "nginx answers after ${i}x5s"; break
+            fi
+            sleep 5
+          done
+          sudo orcastra status
+          sudo orcastra status | grep -q 'backend    ok'
+          sudo orcastra status | grep -q 'frontend   ok'
+          sudo orcastra status | grep -q 'openbao    ok'
+          orcastra.url
+      - name: Enroll the first Administrator and sign in with its certificate
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:14050/health && break; sleep 3
+          done
+          out=$(sudo orcastra bootstrap-admin ci-admin)
+          pass=$(printf '%s\n' "$out" | sed -n -E 's/^ +Password: +([^ ]+).*/\1/p')
+          echo "::add-mask::$pass"
+          printf '%s\n' "$out" | grep -v Password
+          ! sudo grep -q '^BOOTSTRAP_ADMIN_TOKEN=.\+' /var/snap/orcastra/common/orcastra.env
+          sudo cp /var/snap/orcastra/common/admin.p12 /tmp/admin.p12 && sudo chmod 644 /tmp/admin.p12
+          openssl pkcs12 -in /tmp/admin.p12 -passin "pass:$pass" -nodes -out /tmp/admin.pem
+          sleep 5
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:14050/health && break; sleep 3
+          done
+          code=$(curl -sk -o /tmp/login -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert /tmp/admin.pem)
+          echo "cert-login as the Administrator: HTTP $code"
+          test "$code" = 200
+          python3 -c 'import json;d=json.load(open("/tmp/login"));print("role:",d["role"],"email:",d["email"])'
+      - name: Unknown and missing certificates are refused
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout /tmp/u.key -out /tmp/u.crt -subj "/CN=ci-user" 2>/dev/null
+          code=$(curl -sk -o /tmp/login -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert /tmp/u.crt --key /tmp/u.key)
+          echo "unknown certificate: HTTP $code"; test "$code" = 403; grep -q certificate_not_enrolled /tmp/login
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login)
+          echo "no certificate: HTTP $code"; test "$code" = 401
+          # A header a browser sends must not count as a certificate.
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST -H 'X-SSL-Client-Cert: forged' -H 'X-Auth-Proxy-Secret: forged' https://127.0.0.1:6969/api/v1/auth/cert-login)
+          echo "forged headers: HTTP $code"; test "$code" = 401
+      - name: OpenBao PKI issues
+        run: |
+          set -euo pipefail
+          tok=$(sudo python3 -c 'import json;print(json.load(open("/var/snap/orcastra/common/secrets/openbao-init.json"))["root_token"])')
+          echo "::add-mask::$tok"
+          curl -fsS -H "X-Vault-Token: $tok" http://127.0.0.1:18200/v1/pki_int/roles/lxd | python3 -c 'import json,sys;print("pki role lxd:",json.load(sys.stdin)["data"]["max_ttl"])'
+          curl -fsS -H "X-Vault-Token: $tok" -X POST -d '{"common_name":"ci-check"}' http://127.0.0.1:18200/v1/pki_int/issue/lxd | python3 -c 'import json,sys;d=json.load(sys.stdin)["data"];print("issued serial",d["serial_number"])'
+      - name: Dashboard page renders
+        run: |
+          code=$(curl -sk -o /tmp/page -w '%{http_code}' https://127.0.0.1:6969/)
+          echo "GET / : HTTP $code"; grep -o '<title>[^<]*</title>' /tmp/page || true
+          case "$code" in 200|302|307) ;; *) exit 1 ;; esac
+      - name: Survives a restart (OpenBao auto-unseal)
+        run: |
+          sudo snap restart orcastra
+          for i in $(seq 1 90); do
+            curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:14050/health && break; sleep 3
+          done
+          sudo orcastra status
+          sudo orcastra status | grep -q 'openbao    ok (unsealed)'
+      - name: Logs
+        if: always()
+        run: sudo snap logs -n 400 orcastra || true
