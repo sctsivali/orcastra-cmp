@@ -26,7 +26,8 @@ from app.services import member_removals, same_server
 from app.services.activity_logger import get_activity_logger
 from app.services.cluster_access import sweeper
 from app.services.cluster_access.common import (
-    ASK_AGAIN_AFTER, SLOW_AFTER, aware, identity_changed, member_role, now, refuse, viewer_of,
+    ASK_AGAIN_AFTER, SLOW_AFTER, aware, end_view_of_the_account_that_asked, identity_changed, member_role, now, refuse,
+    viewer_of,
 )
 from app.services.cluster_access.holders import (
     Holder, answerable, full_access_blocked, holders_of, is_admin, runs,
@@ -268,10 +269,7 @@ async def _refuse_a_stale_request(db: Any, row: ClusterAccessRequest) -> None:
         await _end(db, row, "expired", "cluster_changed")
         refuse(409, "cluster_changed", "This cluster was registered again after the request. They can ask again.")
     if await identity_changed(db, row):
-        viewer = await viewer_of(db, row.cluster_id, row.requester_email)
-        looked = viewer is not None and viewer.request_id == row.id
-        if looked:
-            await db.delete(viewer)
+        looked = await end_view_of_the_account_that_asked(db, row)
         await _end(db, row, "expired", "identity_changed")
         refuse(
             409, "identity_changed",

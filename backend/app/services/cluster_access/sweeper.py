@@ -26,7 +26,9 @@ from app.models.db_models import Organization, OrganizationCluster, Organization
 from app.services.activity_logger import get_activity_logger
 from app.services import member_removals
 from app.services.cluster_access import delivery
-from app.services.cluster_access.common import aware, identity_changed, member_role, now
+from app.services.cluster_access.common import (
+    aware, end_view_of_the_account_that_asked, identity_changed, member_role, now,
+)
 from app.services.cluster_access.holders import holders_of
 from app.services.cluster_generations import active_registration
 from app.services.cluster_parties import RUNNING_ROLES
@@ -141,6 +143,7 @@ async def _advance(session_maker: Callable[[], Any], request_id: str) -> None:
         if organization is None or not organization.external_id or not organization.api_key_id:
             return await _fail(db, row, "not_connected")
         if await identity_changed(db, row):
+            await end_view_of_the_account_that_asked(db, row)
             return await _fail(db, row, "identity_changed")
         if await member_role(db, organization.id, row.requester_email) in RUNNING_ROLES:
             return await _complete(db, row)

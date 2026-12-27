@@ -177,6 +177,53 @@ async def test_an_address_that_changed_hands_loses_view_only_too(hub) -> None:  
     assert await viewer_projects(db, ASKER) == {}
 
 
+async def test_it_loses_view_only_when_the_change_shows_on_a_later_request(hub) -> None:  # noqa: F811
+    db, _first = await _viewed("lab", RUNNER)
+    second = await requests.create(db, user(ASKER), "lab")
+    (await db.execute(select(IdentityBinding))).scalar_one().subject = "somebody-else"
+    await db.commit()
+    with pytest.raises(HTTPException) as caught:
+        await requests.approve(db, user(RUNNER), second.id, "full")
+    assert "its View Only access has ended" in caught.value.detail["message"]
+    assert await viewer_projects(db, ASKER) == {}
+
+
+async def test_it_loses_view_only_when_the_change_shows_while_orcahub_is_told(hub) -> None:  # noqa: F811
+    db, row = await _viewed("synced", SYNCED_RUNNER)
+    await requests.approve(db, user(SYNCED_RUNNER), row.id, "full")
+    (await db.execute(select(IdentityBinding))).scalar_one().subject = "somebody-else"
+    await db.commit()
+    await _tick(db, row)
+    assert hub.sent == [] and (row.state, row.reason) == ("failed", "identity_changed")
+    assert await viewer_projects(db, ASKER) == {}
+    assert await _error(requests.retry(db, user(SYNCED_RUNNER), row.id)) == (409, "identity_changed")
+    await requests.decline(db, user(SYNCED_RUNNER), row.id)
+    assert row.state == "declined", "closing it gives nothing back"
+
+
+async def test_the_same_address_at_another_identity_provider_is_no_change(hub) -> None:  # noqa: F811
+    db = await world()
+    row = await requests.create(db, user(ASKER), "lab")
+    bound = (await db.execute(select(IdentityBinding))).scalar_one()
+    bound.issuer = "https://other.example.test/"
+    db.add(IdentityBinding(issuer=row.requester_issuer, subject=row.requester_subject, email=bound.email))
+    bound.subject = "their-id-there"
+    await db.commit()
+    await requests.approve(db, user(RUNNER), row.id, "view")
+    assert set(await viewer_projects(db, ASKER)) == {"lab"}
+
+
+async def test_what_the_new_account_was_given_itself_stays(hub) -> None:  # noqa: F811
+    db, first = await _viewed("lab", RUNNER)
+    (await db.execute(select(IdentityBinding))).scalar_one().subject = "somebody-else"
+    second = await requests.create(db, user(ASKER), "lab")
+    second.requester_subject = "somebody-else"
+    await db.commit()
+    await requests.approve(db, user(RUNNER), second.id, "view")
+    assert await _error(requests.approve(db, user(RUNNER), first.id, "full")) == (409, "identity_changed")
+    assert set(await viewer_projects(db, ASKER)) == {"lab"}
+
+
 async def test_two_weeks_after_a_failed_raise_view_only_can_still_be_raised(hub) -> None:  # noqa: F811
     db, row = await _viewed("synced", SYNCED_RUNNER)
     await requests.approve(db, user(SYNCED_RUNNER), row.id, "full")
@@ -189,6 +236,15 @@ async def test_two_weeks_after_a_failed_raise_view_only_can_still_be_raised(hub)
     assert (row.state, row.level, row.round) == ("approved", "view", 2)
     assert [v.request_id for v in (await listing.to_answer(db, user(SYNCED_RUNNER))).viewers] == [row.id]
     assert [r.level for r in (await listing.mine(db, user(ASKER))).requests] == ["view"]
+
+
+async def test_full_access_that_arrived_is_not_sent_again(hub) -> None:  # noqa: F811
+    db, row = await _approved()
+    await _tick(db, row)
+    await _arrives(db)
+    await _tick(db, row)
+    assert (row.state, row.level) == ("approved", "full")
+    assert await _error(requests.approve(db, user(SYNCED_RUNNER), row.id, "full")) == (409, "already_answered")
 
 
 # ── closing while OrcaHub is being told ────────────────────────────────────────────────────────
@@ -211,6 +267,24 @@ async def test_a_request_cannot_be_closed_while_it_is_being_sent(hub, monkeypatc
     assert row.state == "declined"
 
 
+@pytest.mark.parametrize("lease", [None, timedelta(seconds=-1)], ids=["not-taken-yet", "left-by-a-dead-worker"])
+async def test_a_request_nobody_is_sending_can_be_closed(hub, lease) -> None:  # noqa: F811
+    db, row = await _approved()
+    row.lease_until = lease and datetime.now(timezone.utc) + lease
+    await db.commit()
+    await requests.decline(db, user(SYNCED_RUNNER), row.id)
+    assert row.state == "declined" and hub.sent == []
+
+
+async def test_closing_a_second_request_leaves_the_view_only_of_the_first(hub) -> None:  # noqa: F811
+    db, first = await _viewed("synced", SYNCED_RUNNER)
+    second = await requests.create(db, user(ASKER), "synced")
+    await requests.approve(db, user(SYNCED_RUNNER), second.id, "full")
+    await requests.decline(db, user(SYNCED_RUNNER), second.id)
+    assert (first.state, first.level, second.state) == ("approved", "view", "declined")
+    assert (await db.execute(select(ClusterViewer.request_id))).scalars().all() == [first.id]
+
+
 @pytest.mark.parametrize("typed", ["", "a\x00b", "\x00", "a b", "a/b", "../a", "<b>", "\u202eabc", "ａｂｃ", "a" * 64])
 def test_an_id_no_registration_would_take_is_refused_before_the_database(typed: str) -> None:
     """Postgres stores no NUL, so one that got through was a 500."""
@@ -221,3 +295,13 @@ def test_an_id_no_registration_would_take_is_refused_before_the_database(typed: 
     with pytest.raises(ValidationError):
         AskForAccess(cluster_id=typed)
     AskForAccess(cluster_id="Jkt-edge_01.a")
+
+
+@pytest.mark.parametrize("state", ["delivering", "waiting", "failed"])
+async def test_asking_again_after_an_approval_shows_the_same_request_however_old(hub, state) -> None:  # noqa: F811
+    """The 14 days are for an answer. It was given, so a late delivery must not cost the person their place."""
+    db, row = await _approved()
+    row.state, row.expires_at = state, datetime.now(timezone.utc) - timedelta(days=1)
+    await db.commit()
+    assert (await requests.create(db, user(ASKER), "synced")).id == row.id
+    assert await _states(db) == {row.id: state}

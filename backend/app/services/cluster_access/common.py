@@ -69,3 +69,16 @@ async def viewer_of(db: Any, cluster_id: str, email: str) -> Optional[ClusterVie
             func.lower(ClusterViewer.user_email) == email.strip().lower(),
         )
     )
+
+
+async def end_view_of_the_account_that_asked(db: Any, row: ClusterAccessRequest) -> bool:
+    """End View Only given for this request or before it. The caller commits.
+
+    For an address that now belongs to another account: whatever it held when this request was made
+    was given to the one that asked. A grant given since, on another request, is the new account's own.
+    """
+    viewer = await viewer_of(db, row.cluster_id, row.requester_email)
+    if viewer is None or (viewer.request_id != row.id and aware(viewer.created_at) > aware(row.created_at)):
+        return False
+    await db.delete(viewer)
+    return True
