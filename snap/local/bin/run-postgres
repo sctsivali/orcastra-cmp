@@ -10,10 +10,15 @@ for dir in "$SOCK" "$D/postgres"; do
   if [ ! -d "$dir" ]; then mkdir -m 700 "$dir"; chown snap_daemon:snap_daemon "$dir"; fi
 done
 
-if [ ! -s "$PGDATA/PG_VERSION" ]; then
+# Root in the snap cannot look inside snap_daemon's 0700 directories, so every check on
+# PGDATA runs as its owner. Never delete PGDATA automatically: an unreadable or partial
+# cluster stops here for a human to inspect.
+if ! as_daemon /usr/bin/test -s "$PGDATA/PG_VERSION"; then
+  if as_daemon /usr/bin/test -e "$PGDATA"; then
+    log "ERROR: $PGDATA exists but has no PG_VERSION; refusing to initialise over it"
+    exit 1
+  fi
   log "initialising the database cluster in $PGDATA"
-  # A half-finished earlier attempt leaves PGDATA behind and initdb refuses to reuse it.
-  [ -e "$PGDATA" ] && as_daemon /bin/rm -rf "$PGDATA"
   # AppArmor blocks /dev/stdin here, so hand the password over in a private file owned by
   # snap_daemon (inside the 0700 postgres directory) and remove it right after.
   pwfile="$D/postgres/.initdb-pw"
