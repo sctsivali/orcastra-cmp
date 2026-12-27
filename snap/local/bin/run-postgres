@@ -12,9 +12,18 @@ done
 
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   log "initialising the database cluster in $PGDATA"
-  printf '%s' "$POSTGRES_PASSWORD" | as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" \
-    --pwfile=/dev/stdin --auth-local=scram-sha-256 --auth-host=scram-sha-256 \
+  # A half-finished earlier attempt leaves PGDATA behind and initdb refuses to reuse it.
+  [ -e "$PGDATA" ] && as_daemon /bin/rm -rf "$PGDATA"
+  # AppArmor blocks /dev/stdin here, so hand the password over in a private file owned by
+  # snap_daemon (inside the 0700 postgres directory) and remove it right after.
+  pwfile="$D/postgres/.initdb-pw"
+  printf '%s' "$POSTGRES_PASSWORD" | as_daemon /bin/sh -c 'umask 077; cat >"$1"' _ "$pwfile"
+  trap 'as_daemon /bin/rm -f "$pwfile"' EXIT
+  as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" \
+    --pwfile="$pwfile" --auth-local=scram-sha-256 --auth-host=scram-sha-256 \
     --encoding=UTF8 --locale=C.UTF-8
+  as_daemon /bin/rm -f "$pwfile"
+  trap - EXIT
   # PGDATA belongs to snap_daemon; root in a snap may not write there, so append as its owner.
   as_daemon /usr/bin/tee -a "$PGDATA/postgresql.conf" >/dev/null <<EOF
 
