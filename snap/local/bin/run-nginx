@@ -8,7 +8,7 @@ host="$(detect_host)"
 port="$(https_port)"
 certs="$D/certs"
 mkdir -p "$certs" "$D/nginx"/{tmp,logs}
-chown -R snap_daemon:snap_daemon "$D/nginx/tmp"
+[ "$(stat -c %U "$D/nginx/tmp")" = snap_daemon ] || chown snap_daemon:snap_daemon "$D/nginx/tmp"
 
 # Self-signed server certificate whose SAN matches the address operators open. Replace
 # server.crt/server.key with your own (and touch certs/custom) to keep them.

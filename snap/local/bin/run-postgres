@@ -6,19 +6,17 @@ load_env
 
 PGDATA="$D/postgres/17"
 SOCK="$RUN_DIR/pg"
-mkdir -p "$SOCK" "$D/postgres"
-chown snap_daemon:snap_daemon "$SOCK" "$D/postgres"
+for dir in "$SOCK" "$D/postgres"; do
+  if [ ! -d "$dir" ]; then mkdir -m 700 "$dir"; chown snap_daemon:snap_daemon "$dir"; fi
+done
 
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   log "initialising the database cluster in $PGDATA"
-  pwfile="$(mktemp -p "$D/postgres")"
-  printf '%s' "$POSTGRES_PASSWORD" >"$pwfile"
-  chown snap_daemon:snap_daemon "$pwfile"
-  chmod 600 "$pwfile"
-  as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" --pwfile="$pwfile" \
-    --auth-local=scram-sha-256 --auth-host=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8
-  rm -f "$pwfile"
-  cat >>"$PGDATA/postgresql.conf" <<EOF
+  printf '%s' "$POSTGRES_PASSWORD" | as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" \
+    --pwfile=/dev/stdin --auth-local=scram-sha-256 --auth-host=scram-sha-256 \
+    --encoding=UTF8 --locale=C.UTF-8
+  # PGDATA belongs to snap_daemon; root in a snap may not write there, so append as its owner.
+  as_daemon /usr/bin/tee -a "$PGDATA/postgresql.conf" >/dev/null <<EOF
 
 # Orcastra snap
 listen_addresses = '127.0.0.1'

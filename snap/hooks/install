@@ -33,7 +33,7 @@ EOF
   chmod 600 "$ENV_FILE"
 fi
 
-chown -R snap_daemon:snap_daemon "$D/postgres" "$D/redis"
-chmod 700 "$D/postgres"
+chmod 700 "$D/postgres" "$D/redis"
+chown snap_daemon:snap_daemon "$D/postgres" "$D/redis"
 
 snapctl get https-port >/dev/null 2>&1 && [ -n "$(snapctl get https-port)" ] || snapctl set https-port=6969
