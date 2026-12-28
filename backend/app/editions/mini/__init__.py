@@ -13,6 +13,8 @@ from app.editions.mini import audit, db_reconcile, housekeeping
 from app.editions.mini.authority import LocalAuthorityVerifier
 from app.editions.mini.directory import LocalDirectory
 from app.editions.mini.health_checks import AUDIT_LABEL, IDENTITY_LABEL, audit_check, identity_check
+from app.editions.mini.operator_endings import lowest_role_since
+from app.editions.mini.placement import admit_member
 from app.editions.mini.settings import mini_settings
 from app.editions.mini.verifier import CertificateTokenVerifier
 from app.editions.mini.version import CMP_BASE
@@ -64,12 +66,13 @@ def validate_settings(settings) -> None:
 
 
 def configure_app(app, settings) -> None:
-    from app.editions.mini.routers import audit_log, auth, operators
+    from app.editions.mini.routers import audit_log, auth, operator_access, operators
 
     prefix = settings.api_prefix
     app.include_router(auth.router, prefix=prefix)
     app.include_router(operators.router, prefix=prefix)
     app.include_router(operators.me_router, prefix=prefix)
+    app.include_router(operator_access.router, prefix=prefix)
     if mini_settings().audit_db_enabled:
         app.include_router(audit_log.router, prefix=prefix)
 
@@ -77,9 +80,7 @@ def configure_app(app, settings) -> None:
 async def on_startup(app) -> None:
     if mini_settings().audit_db_enabled:
         await audit.get_writer().start()
-        audit_logger = logging.getLogger("orcastra.audit")
-        if not any(isinstance(h, audit.AuditSink) for h in audit_logger.handlers):
-            audit_logger.addHandler(audit.AuditSink())
+        audit.attach_sink()
     housekeeping.start()
 
 
@@ -103,6 +104,9 @@ EDITION = Edition(
     db_reconcilers=(db_reconcile.reconcile,),
     host_health_checks={"identity": (IDENTITY_LABEL, identity_check), "logging": (AUDIT_LABEL, audit_check)},
     blocked_path_prefixes=BLOCKED,
+    admit_member=admit_member,
+    lowest_role_since=lowest_role_since,
+    organization_next_step="create one under Operators > Organizations to share it.",
     release_feeds=RELEASE_FEEDS,
     validate_settings=validate_settings,
     configure_app=configure_app,

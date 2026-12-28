@@ -16,9 +16,9 @@ import time
 import uuid as uuid_module
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import async_session_maker
@@ -89,13 +89,22 @@ def _snapshot(identity: LocalIdentity, certificates) -> IdentitySnapshot:
 
 
 async def _load(session, where) -> Optional[IdentitySnapshot]:
-    identity = (await session.execute(select(LocalIdentity).where(where))).scalar_one_or_none()
+    # As it is now, also when this session read it before.
+    identity = (await session.execute(
+        select(LocalIdentity).where(where).execution_options(populate_existing=True)
+    )).scalar_one_or_none()
     if identity is None:
         return None
     certificates = (await session.execute(
         select(LocalIdentityCertificate).where(LocalIdentityCertificate.identity_id == identity.id)
+        .execution_options(populate_existing=True)
     )).scalars().all()
     return _snapshot(identity, certificates)
+
+
+async def snapshot_in(session, uuid: str) -> Optional[IdentitySnapshot]:
+    """Read in the caller's transaction, past the memo."""
+    return await _load(session, LocalIdentity.uuid == uuid)
 
 
 async def snapshot_by_uuid(uuid: str) -> Optional[IdentitySnapshot]:
@@ -215,6 +224,11 @@ async def add_certificate(identity_id: int, *, fingerprint: str, serial: Optiona
     return CertificateState(cert.id, cert.status, cert.not_after, cert.renewed_from_id)
 
 
+async def hold_operators(db: Any) -> None:
+    """The lock every change to operators takes, until the transaction ends (placement.lock_operators)."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 0x4F505253})
+
+
 async def record_login(snapshot: IdentitySnapshot, fingerprint: str) -> None:
     """Stamp the login; the first use of a renewed certificate retires the one it replaced."""
     now = datetime.now(timezone.utc)
@@ -224,10 +238,18 @@ async def record_login(snapshot: IdentitySnapshot, fingerprint: str) -> None:
         if cert is not None:
             await s.execute(update(LocalIdentityCertificate).where(
                 LocalIdentityCertificate.id == cert.id).values(last_used_at=now))
-            if cert.renewed_from_id is not None:
+            replaced = cert.renewed_from_id is not None and any(
+                row.id == cert.renewed_from_id and row.status == "active" for row in snapshot.certs.values())
+            if replaced:
+                # important: the snapshot is from before the sign-in was audited. A Revoke that ended this
+                # certificate meanwhile kept the one it replaced, and retiring that too would leave none.
+                await hold_operators(s)
+                still = select(LocalIdentityCertificate.identity_id).where(
+                    LocalIdentityCertificate.id == cert.id, LocalIdentityCertificate.status == "active")
                 await s.execute(update(LocalIdentityCertificate).where(
                     LocalIdentityCertificate.id == cert.renewed_from_id,
                     LocalIdentityCertificate.status == "active",
+                    LocalIdentityCertificate.identity_id.in_(still),
                 ).values(status="superseded", revoked_at=now))
         await s.commit()
     forget(snapshot.uuid)
@@ -237,9 +259,12 @@ async def retire_overlapping(overlap_hours: int) -> int:
     """Supersede certificates a renewal replaced once the overlap has passed unused."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=overlap_hours)
     async with async_session_maker() as s:
+        await hold_operators(s)
         renewed = select(LocalIdentityCertificate.renewed_from_id).where(
             LocalIdentityCertificate.renewed_from_id.is_not(None),
             LocalIdentityCertificate.created_at < cutoff,
+            # A renewal that was revoked replaced nothing.
+            LocalIdentityCertificate.status != "revoked",
         )
         result = await s.execute(update(LocalIdentityCertificate).where(
             LocalIdentityCertificate.id.in_(renewed), LocalIdentityCertificate.status == "active",

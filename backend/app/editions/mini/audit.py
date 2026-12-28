@@ -228,6 +228,19 @@ class AuditSink(logging.Handler):
             pass
 
 
+def attach_sink() -> None:
+    """Send the audit records of this process to the chain, whatever log level it runs with.
+
+    important: a security event is refused when its record was not produced, so a process without this
+    (a command run on the host) can change no operator, and one with LOG_LEVEL above INFO signs nobody in.
+    """
+    audit_logger = logging.getLogger("orcastra.audit")
+    if not audit_logger.isEnabledFor(logging.INFO):
+        audit_logger.setLevel(logging.INFO)
+    if not any(isinstance(handler, AuditSink) for handler in audit_logger.handlers):
+        audit_logger.addHandler(AuditSink())
+
+
 def _with_request_context(data: Dict[str, Any]) -> Dict[str, Any]:
     from app.core.request_context import get_request_context
 
@@ -242,7 +255,8 @@ def _with_request_context(data: Dict[str, Any]) -> Dict[str, Any]:
 
 async def security_event(action: str, *, target_type: str, target_id: str, result: str = "success",
                          details: Optional[Dict[str, Any]] = None, actor_user_id: Optional[str] = None,
-                         severity: Optional[str] = None, session=None) -> str:
+                         severity: Optional[str] = None, organization_id: Optional[int] = None,
+                         session=None) -> str:
     """Write a security event to stdout and the chain; raises if the chain row cannot be written.
 
     The record goes through the CMP activity logger (same shape, same stdout line), captured here
@@ -255,6 +269,7 @@ async def security_event(action: str, *, target_type: str, target_id: str, resul
         event_id = get_activity_logger().log_activity(
             action=action, target_type=target_type, target_id=target_id, result=result,
             details=details, actor_user_id=actor_user_id, severity=severity,
+            target_organization_id=organization_id,
         )
         captured = _capture.get() or []
     finally:

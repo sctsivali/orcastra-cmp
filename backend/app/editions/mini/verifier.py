@@ -6,7 +6,9 @@ A token is accepted only when all of these hold, checked in this order:
   ``cnf`` (a copied token without the certificate's private key is refused);
 - the identity is active, still holds the token's role, and the token is not older than the
   identity's ``tokens_valid_after`` (a revoke, role change or delete refuses every older token);
-- that certificate is active on the identity and unexpired.
+- that certificate is active on the identity and unexpired;
+- the email belongs to this identity in identity_bindings, where the shared code that compares a
+  person with their address (access requests) reads it.
 Any read that cannot run refuses: a database error is a 503, never a pass.
 """
 
@@ -21,15 +23,21 @@ from fastapi import HTTPException, status
 from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocket
 
-from app.core.auth import AuthenticatedUser
+from app.core.auth import AuthenticatedUser, enforce_identity_binding
 from app.editions.mini import identities, tokens
 from app.editions.mini.client_cert import now_utc, presented_certificate
 from app.editions.mini.settings import mini_settings
 
 logger = logging.getLogger(__name__)
 
+# An address stays with one identity for good, so this takes a restored or edited database.
+IDENTITY_MISMATCH = (
+    "This email address is stored for another operator. Someone with access to the host can reset it: "
+    "python -m app.services.identity_binding reset --email <address>, inside the backend container."
+)
 
-def _unauthorized(detail: str) -> HTTPException:
+
+def unauthorized(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_401_UNAUTHORIZED, detail=detail, headers={"WWW-Authenticate": "Bearer"})
 
 
@@ -70,14 +78,14 @@ class CertificateTokenVerifier:
         try:
             claims = tokens.decode(token, ms.local_jwt_secret)
         except jwt.ExpiredSignatureError:
-            raise _unauthorized("Token has expired")
+            raise unauthorized("Token has expired")
         except jwt.PyJWTError:
-            raise _unauthorized("Invalid token")
+            raise unauthorized("Invalid token")
         presented = presented_certificate(connection, ms)
         if presented is None:
-            raise _unauthorized("A client certificate is required")
+            raise unauthorized("A client certificate is required")
         if presented.thumbprint != claims["cnf"]["x5t#S256"]:
-            raise _unauthorized("The session belongs to another certificate")
+            raise unauthorized("The session belongs to another certificate")
         try:
             snapshot = await identities.snapshot_by_uuid(claims["sub"])
         except Exception as exc:  # noqa: BLE001 - an unreadable store refuses, it never admits
@@ -85,8 +93,15 @@ class CertificateTokenVerifier:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Identity store unavailable")
         refusal = session_refusal(snapshot, claims, presented.fingerprint)
         if refusal is not None:
-            raise _unauthorized(f"Session refused: {refusal}")
-        return user_from_claims(claims, snapshot)
+            raise unauthorized(f"Session refused: {refusal}")
+        user = user_from_claims(claims, snapshot)
+        try:
+            await enforce_identity_binding(user, settings)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"code": "identity_mismatch", "message": IDENTITY_MISMATCH})
+        return user
 
     async def admit_socket(self, user: AuthenticatedUser, websocket: WebSocket) -> Optional[str]:
         claims = user.raw_claims or {}
