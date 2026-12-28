@@ -19,6 +19,8 @@ costs one attribute read:
 - ``release_feeds``: where the release notice reads this edition's manifest.
 - ``blocked_path_prefixes``: API paths of Full features the edition does not offer; they answer
   404 before any route runs (included routers cannot be removed after mounting).
+- ``admit_member``: decides whether an address may be added to an organization, before the row is
+  written; it raises the HTTPException to answer with. Anything it writes commits with the row.
 - ``organization_next_step``: how somebody without an organization gets one, as the end of the
   sentence a registration answers with.
 - ``validate_settings``, ``configure_app``, ``on_startup``, ``on_shutdown``, ``health_fields``:
@@ -38,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Protocol, Set, Tuple
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps this module import-cycle free
+    from sqlalchemy.ext.asyncio import AsyncSession
     from starlette.requests import HTTPConnection
     from starlette.websockets import WebSocket
 
@@ -78,6 +81,8 @@ class Edition:
     # (source, url) feeds of this edition's release manifest, tried in order; RELEASE_FEED_URL
     # still overrides them. Hosts must be among the release check's public hosts.
     release_feeds: Tuple[Tuple[str, str], ...] = ()
+    # (session, caller, organization id, address)
+    admit_member: Optional[Callable[["AsyncSession", "AuthenticatedUser", int, str], Awaitable[None]]] = None
     organization_next_step: Optional[str] = None
     validate_settings: Optional[Callable[["Settings"], None]] = None
     configure_app: Optional[Callable[[Any, "Settings"], None]] = None

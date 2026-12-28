@@ -481,3 +481,38 @@ def test_an_edition_without_orcahub_names_its_own_next_step():
         "The cluster is registered under your name. Your account is not linked to an organization yet: "
         "create one under Operators to share it."
     )
+
+
+# ---------------------------------------------------------------------------
+# Who may be added to an organization
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("refuses", [False, True])
+def test_an_edition_decides_who_may_be_added_before_the_row_is_written(refuses):
+    from app.routers import organizations
+    from app.models.db_models import OrganizationMember
+    from sqlalchemy import select
+    from tests import _cluster_access_world as access
+
+    asked = []
+
+    async def admit(_db, caller, organization_id, address):
+        asked.append((caller.email, organization_id, address))
+        if refuses:
+            raise HTTPException(404, detail="Operator not found")
+
+    use_edition(Edition(name="other", admit_member=admit))
+
+    async def add():
+        db = await access.world()
+        body = organizations.MemberAddRequest(user_email="new@example.test")
+        try:
+            await organizations.add_member(access.LOCAL, body, access.user(access.RUNNER), db)
+        except HTTPException as exc:
+            assert (exc.status_code, exc.detail) == (404, "Operator not found")
+        return (await db.execute(select(OrganizationMember.role).where(
+            OrganizationMember.user_email == "new@example.test"))).scalars().all()
+
+    assert asyncio.run(add()) == ([] if refuses else ["member"])
+    assert asked == [(access.RUNNER, access.LOCAL, "new@example.test")]

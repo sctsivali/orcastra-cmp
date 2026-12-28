@@ -28,6 +28,7 @@ from app.core import org_scope
 from app.core.org_scope import get_owned_clusters_ignoring_admin, verify_cluster_access
 from app.core.sale_term import reaches_only_by_purchase
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL, the_party_holds_it_whole
+from app.editions import current_edition
 from app.services import cluster_bind_preview
 from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.key_party_bound import forget_cluster_bounds
@@ -379,6 +380,9 @@ async def add_member(
         if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         await _require_organization(svc, org_id)
+        admit_member = current_edition().admit_member
+        if admit_member is not None:
+            await admit_member(db, user, org_id, body.user_email)
 
         try:
             member = await svc.add_member(
