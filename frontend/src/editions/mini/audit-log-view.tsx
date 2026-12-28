@@ -6,6 +6,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
+import { ActivityIllustration } from "@/components/illustrations/scenes/activity";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PartialReadNotice } from "@/components/ui/partial-read-notice";
 import { ReadErrorState } from "@/components/ui/read-error-state";
@@ -194,9 +196,9 @@ function AuditLogContent() {
           {isLoading ? (
             <LoadingLottiePage />
           ) : isError && !data ? (
-            <ReadErrorState noun="audit events" error={error} onRetry={() => void refetch()} />
+            <ReadErrorState illustration={DisconnectedIllustration} noun="audit events" error={error} onRetry={() => void refetch()} />
           ) : (data?.rows.length ?? 0) === 0 ? (
-            <EmptyState icon={ScrollText} title="No audit events" description="Nothing was recorded in this time range." />
+            <EmptyState icon={ScrollText} illustration={ActivityIllustration} title="No audit events" description="Nothing was recorded in this time range." />
           ) : (
             <>
               <Table data-testid="mini-audit-table">
@@ -212,7 +214,7 @@ function AuditLogContent() {
                 </TableHeader>
                 <TableBody>
                   {paged.length === 0 ? (
-                    <TableEmptyRow colSpan={6} title="No event matches the current filters" />
+                    <TableEmptyRow colSpan={6} illustration={NoMatchIllustration} title="No event matches the current filters" />
                   ) : (
                     paged.map((row) => (
                       <TableRow key={row.id} data-row-key={row.id}>

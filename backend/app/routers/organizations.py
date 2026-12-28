@@ -28,11 +28,13 @@ from app.core import org_scope
 from app.core.org_scope import get_owned_clusters_ignoring_admin, verify_cluster_access
 from app.core.sale_term import reaches_only_by_purchase
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL, the_party_holds_it_whole
+from app.editions import current_edition
 from app.services import cluster_bind_preview
+from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.lxd.registry import registered_cluster_ids
 from app.services.organization_service import OrganizationService
-from app.services.organization_roster import refuse_a_synced_partner, user_runs_org
+from app.services.organization_roster import refuse_a_kept_partner, user_runs_org, user_runs_roster
 from app.services.shared_cluster_audit import (
     SharedClusterGuardError,
     audit_shared_cluster,
@@ -375,9 +377,12 @@ async def add_member(
 
     async with _guard_organization_write(db, org_id):
         # important: the caller must run the organization; a tenant row can see it too.
-        if not await user_runs_org(db, org_id, user.email, role):
+        if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         await _require_organization(svc, org_id)
+        admit_member = current_edition().admit_member
+        if admit_member is not None:
+            await admit_member(db, user, org_id, body.user_email)
 
         try:
             member = await svc.add_member(
@@ -400,17 +405,17 @@ async def update_member(
     user: AuthenticatedUser = Depends(require_partner()),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update member role. Partner (own org) or Admin."""
+    """Update member role. Partner (own org) or Admin; a partner's row, the creator or Admin."""
     svc = OrganizationService(db)
     role = _get_user_role(user)
 
     async with _guard_organization_write(db, org_id):
-        if not await user_runs_org(db, org_id, user.email, role):
+        if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         if role != "admin":
-            await refuse_a_synced_partner(db, member_email, org_id)
+            await refuse_a_kept_partner(db, user.email, member_email, org_id)
 
-        member = await svc.update_member_role(org_id, member_email, "member")
+        member = await svc.update_member_role(org_id, member_email, "member", changed_by=user.email)
         if not member:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
     return MemberResponse.model_validate(member)
@@ -423,17 +428,21 @@ async def remove_member(
     user: AuthenticatedUser = Depends(require_partner()),
     db: AsyncSession = Depends(get_db),
 ):
-    """Remove member from organization. Partner (own org) or Admin."""
+    """Remove member from organization. Partner (own org) or Admin.
+
+    A partner is removed by an Admin, or by the organization's creator where OrcaHub does not manage
+    it (403, or 409 where it does). Anybody may leave an organization OrcaHub does not manage.
+    """
     svc = OrganizationService(db)
     role = _get_user_role(user)
 
     async with _guard_organization_write(db, org_id):
-        if not await user_runs_org(db, org_id, user.email, role):
+        if not await user_runs_roster(db, org_id, user.email, role):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         if role != "admin":
-            await refuse_a_synced_partner(db, member_email, org_id)
+            await refuse_a_kept_partner(db, user.email, member_email, org_id)
 
-        if not await svc.remove_member(org_id, member_email):
+        if not await svc.remove_member(org_id, member_email, removed_by=user.email):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
 
 
@@ -455,6 +464,10 @@ async def list_cluster_bindings(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
 
     clusters = await svc.list_clusters(org_id)
+    if role == Role.PARTNER.value:
+        # A seller sees the organization of a buyer it created, but not which servers the buyer has.
+        hidden = (await buyers_own_out_of_reach(db, user)).get(org_id, set())
+        clusters = [c for c in clusters if c.cluster_id not in hidden]
     if role == Role.TENANT.value:
         # important: a tenant sees only the bindings its own grants reach, the same scope every
         # scoped route enforces, and not who registered them. Otherwise a binding whose sale ended,
@@ -501,7 +514,7 @@ async def bind_decision(db: AsyncSession, user: AuthenticatedUser, role: str, or
     be granted. Personally registered clusters count as owned, so the org-less partner bootstrap
     (reconcile_personal_clusters) still works.
     """
-    if not await user_runs_org(db, org_id, user.email, role):
+    if not await user_runs_org(db, org_id, user.email, role, cluster_id=cluster_id):
         return BindDecision(refusal="No access to this organization")
     owned = await get_owned_clusters_ignoring_admin(user, db)
     if role != "admin":
@@ -553,7 +566,7 @@ async def bind_cluster(
     svc = OrganizationService(db)
     role = _get_user_role(user)
 
-    if not await user_runs_org(db, org_id, user.email, role):
+    if not await user_runs_org(db, org_id, user.email, role, cluster_id=body.cluster_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
     await _require_organization(svc, org_id)
     decision = await bind_decision(db, user, role, org_id, body.cluster_id)
@@ -561,7 +574,7 @@ async def bind_cluster(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=decision.refusal)
 
     async with _guard_cluster_write(db, body.cluster_id):
-        if not await user_runs_org(db, org_id, user.email, role):
+        if not await user_runs_org(db, org_id, user.email, role, cluster_id=body.cluster_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
         try:
             binding = await svc.bind_cluster(
@@ -662,7 +675,7 @@ async def unbind_cluster(
         # important: the caller must run the organization. Seeing it takes any member row, so a
         # partner who only bought from another partner could otherwise unbind that partner's
         # clusters.
-        if not await user_runs_org(db, org_id, user.email, role):
+        if not await user_runs_org(db, org_id, user.email, role, cluster_id=cluster_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
 
         if not await svc.unbind_cluster(org_id, cluster_id):

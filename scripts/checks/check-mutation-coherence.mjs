@@ -477,11 +477,11 @@ const CUSTOM_RECONCILIATION_SITES = {
   },
   "frontend/src/app/my-keys/page.tsx:api.myKeys.create": {
     impact: "key.write",
-    markers: ['queryKey: ["my-keys"]'],
+    markers: ['queryKey: queryKeys.myKeys'],
   },
   "frontend/src/app/my-keys/page.tsx:api.myKeys.delete": {
     impact: "key.write",
-    markers: ['queryKey: ["my-keys"]'],
+    markers: ['queryKey: queryKeys.myKeys'],
   },
   "frontend/src/components/extensions/webhook-panel.tsx:extensionsAPI.redeliver": {
     impact: "extension.write",
@@ -1167,6 +1167,36 @@ for (const absolutePath of sourceFiles(join(root, "frontend/src"))) {
   if (!/refetchOnMount:\s*false/.test(text)) continue;
   if (!REFETCH_ON_MOUNT_FALSE_ALLOWED[path]) {
     failures.push(`${path}: refetchOnMount: false keeps an invalidated list stale until a reload`);
+  }
+}
+
+// A read nobody is watching (a sidebar warm-up) that began before a write must not land after it
+// as fresh. Run against the installed React Query, because the outcome depends on its cancel order.
+{
+  const frontendRequire = createRequire(join(root, "frontend/package.json"));
+  const typescript = frontendRequire("typescript");
+  const { QueryClient } = frontendRequire("@tanstack/react-query");
+  const source = readFileSync(join(root, "frontend/src/lib/mutation-coherence.ts"), "utf8");
+  const module = { exports: {} };
+  new Function("require", "module", "exports", typescript.transpileModule(source, {
+    compilerOptions: { target: typescript.ScriptTarget.ES2022, module: typescript.ModuleKind.CommonJS },
+  }).outputText)(frontendRequire, module, module.exports);
+  for (const held of [undefined, "older rows"]) {
+    const client = new QueryClient();
+    const queryKey = ["networks", "actor"];
+    if (held) client.setQueryData(queryKey, held, { updatedAt: 1 });
+    let answer;
+    const warm = client.fetchQuery({ queryKey, queryFn: () => new Promise((resolve) => { answer = resolve; }), staleTime: 1000 });
+    warm.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await module.exports.reconcileMutationImpact(client, "network.write");
+    answer("rows from before the write");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = client.getQueryState(queryKey);
+    if (state?.data !== held || (held && !state.isInvalidated)) {
+      failures.push("a warm-up read that began before a write was kept as fresh after it");
+    }
+    client.clear();
   }
 }
 

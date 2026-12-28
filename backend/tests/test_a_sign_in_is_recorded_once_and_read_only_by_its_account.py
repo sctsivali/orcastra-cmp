@@ -256,7 +256,7 @@ async def test_a_partner_reads_no_sign_in_times(monkeypatch: pytest.MonkeyPatch)
     async def runs(_db: Any, _email: str) -> set:
         return {1}
 
-    monkeypatch.setattr(user_groups, "run_orgs", runs)
+    monkeypatch.setattr(user_groups, "run_rosters", runs)
     partner = AuthenticatedUser(user_id="p", email="p@example.test", groups=["role_partner"])
     listed = await user_groups.list_user_groups(user=partner, db=db)
     assert listed and all(e.last_sign_in_at is None for e in listed)

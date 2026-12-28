@@ -12,6 +12,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Loader2, Terminal as TerminalIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InvalidLinkPage } from "@/components/console/invalid-link-page";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { SessionStatusBadge } from "@/components/terminal/session-status";
 import { TerminalView, asConnectionStatus, type TerminalViewHandle } from "@/components/terminal/terminal-view";
@@ -121,21 +122,13 @@ function TerminalPage() {
   }, [isShell]);
 
   if (!instanceName || !host) {
-    return (
-      <div className="flex h-[100dvh] items-center justify-center bg-background px-6 text-center">
-        <p className="text-sm text-muted-foreground">This terminal link is missing the instance or its cluster.</p>
-      </div>
-    );
+    return <InvalidLinkPage>This terminal link is missing the instance or its cluster.</InvalidLinkPage>;
   }
 
   // important: the name comes from the URL and reaches the terminal, so a link that is not a real
   // instance name stops here, before any socket opens.
   if (!LXD_NAME_PATTERN.test(instanceName)) {
-    return (
-      <div className="flex h-[100dvh] items-center justify-center bg-background px-6 text-center">
-        <p className="text-sm text-muted-foreground">This terminal link is not valid.</p>
-      </div>
-    );
+    return <InvalidLinkPage>This terminal link is not valid.</InvalidLinkPage>;
   }
 
   return (

@@ -1,91 +1,28 @@
 const { test, expect } = require("@playwright/test");
 const {
-  BASE_URL,
   authenticate,
   capture,
   expectCleanHarness,
   expectNoHorizontalOverflow,
   installApiFixtures,
-  namesActor,
   NO_ROLE_VERDICT,
 } = require("./support/fixtures.cjs");
 const { installSettingsFixtures, expectCleanSettingsHarness } = require("./support/settings-fixtures.cjs");
+const { SCENE, FALLBACK, SHOWN, installBranding, hint, visibleScenes, expectDecorative, expectFitted } = require("./support/illustrations.cjs");
 
 // Card illustrations (components/illustrations): decoration that names a card's subject. A scene is
 // hidden from assistive technology and takes no focus, sits in its own slot inside the card's
-// padding without covering text, lines up with the scenes beside it at one weight, paints its
-// theme's tokens, does not move after it lands, and is absent from the first byte of HTML when the
+// padding (or, as a poster, fills a panel flush with the card's edge) without covering text, lines
+// up with the scenes beside it at one weight, paints its theme's inks, does not move after it lands, and is absent from the first byte of HTML when the
 // organization hides it, with the card's classic icon back and no gap. The choice lives only in
 // Settings > Personalization and is off until an organization or the deployment turns it on; the
 // theme menu offers none.
 
-const SCENE = '[data-slot="card-illustration"]';
-const FALLBACK = '[data-slot="illustration-fallback"]';
-const HINT = "orcastra-personalization";
-// The hero face, read from illustrations.css: #46309A on light, #B7A6FF on dark.
-const HERO_FACE = { light: "rgb(70, 48, 154)", dark: "rgb(183, 166, 255)" };
+// The brand ink, read from illustrations.css: #4B36A3 on light, #8B78E6 on dark.
+const INDIGO = { light: [69, 52, 152], dark: [125, 107, 214] };
 
 const themeOf = (testInfo) => (testInfo.project.name.includes("dark") ? "dark" : "light");
 const isMobile = (testInfo) => testInfo.project.name.startsWith("mobile");
-// Scenes are off by default, so a spec that looks at them has the organization turn them on.
-const SHOWN = { organization: { illustrations: "show" } };
-
-/**
- * The preference reads, and the organization's branding row with its write, answered from state the
- * way services/branding applies them: a PUT replaces the organization's settings and moves the
- * version, so the sidebar and the hint re-read. Registered after installApiFixtures, so these routes
- * answer first.
- */
-async function installBranding(page, role, { organization = {} } = {}) {
-  const state = { organization: { ...organization }, revision: 0, writes: [], foreignActor: [] };
-  const version = () => `e2e-illustrations-${state.revision}`;
-  const orgRow = () => ({
-    organization_id: 17,
-    settings: state.organization,
-    updated_by: null,
-    updated_at: null,
-    effective: state.organization,
-    inherits_from: "default",
-    provider: null,
-    followers_count: 0,
-    version: version(),
-  });
-  const watch = (route) => {
-    if (!namesActor(route.request(), role)) state.foreignActor.push(route.request().url());
-  };
-  await page.route("**/api/v1/user-preferences", (route) => {
-    watch(route);
-    return route.request().method() === "GET"
-      ? route.fulfill({ json: { theme: "system", lastModified: null } })
-      : route.fallback();
-  });
-  await page.route("**/api/v1/organizations/my-preferences", (route) => {
-    watch(route);
-    return route.fulfill({ json: { organization_id: 17, subject: "organization", source: "organization", settings: state.organization, updated_at: null, version: version() } });
-  });
-  await page.route("**/api/v1/organizations/my-preferences/version", (route) => {
-    watch(route);
-    return route.fulfill({ json: { organization_id: 17, updated_at: null, version: version() } });
-  });
-  await page.route(/\/api\/v1\/organizations$/, (route) => {
-    watch(route);
-    return route.request().method() === "GET"
-      ? route.fulfill({ json: [{ id: 17, name: "QA organization", is_member: true }] })
-      : route.fallback();
-  });
-  await page.route("**/api/v1/organizations/17/preferences", (route) => {
-    watch(route);
-    const method = route.request().method();
-    if (method === "GET") return route.fulfill({ json: orgRow() });
-    if (method !== "PUT") return route.fallback();
-    const body = route.request().postDataJSON();
-    state.writes.push(body);
-    state.organization = { ...body.settings };
-    state.revision += 1;
-    return route.fulfill({ json: orgRow() });
-  });
-  return state;
-}
 
 // Home reads the fleet's instances and projects. The shared fixtures answer the instance list
 // behind monitoringInstanceList; the project list is answered here.
@@ -96,71 +33,18 @@ async function answerProjects(page) {
     : route.fallback());
 }
 
-async function hint(context, choice) {
-  await context.addCookies([{ name: HINT, value: encodeURIComponent(JSON.stringify({ il: choice })), url: BASE_URL, sameSite: "Lax" }]);
-}
-
 async function openHome(page) {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Platform Features" })).toBeVisible({ timeout: 20_000 });
   await page.waitForLoadState("networkidle");
 }
 
-function visibleScenes(page) {
-  return page.locator(SCENE).evaluateAll((nodes) =>
-    nodes.filter((node) => getComputedStyle(node).display !== "none" && node.getBoundingClientRect().width > 0).length);
-}
-
-async function expectDecorative(page) {
-  const report = await page.locator(SCENE).evaluateAll((nodes) => nodes.map((node) => ({
-    ariaHidden: node.getAttribute("aria-hidden"),
-    focusable: node.getAttribute("focusable"),
-    tabStops: node.querySelectorAll("a, button, input, [tabindex]").length,
-    text: node.textContent.trim(),
-    pointer: getComputedStyle(node).pointerEvents,
-  })));
-  expect(report.length, "the page draws scenes").toBeGreaterThan(0);
-  for (const scene of report) {
-    expect(scene).toEqual({ ariaHidden: "true", focusable: "false", tabStops: 0, text: "", pointer: "none" });
-  }
-}
-
-/**
- * Every visible scene sits in its own slot at least 12px inside its card (no bleed into the edge) and
- * covers no text in it: each text run's box (a Range over the text node, so a long label is measured
- * where it wraps) against the scene's box.
- */
-async function expectFitted(page) {
-  const problems = await page.locator(SCENE).evaluateAll((nodes) => nodes
-    .filter((node) => getComputedStyle(node).display !== "none" && node.getBoundingClientRect().width > 0)
-    .flatMap((node) => {
-      const card = node.closest(".rounded-xl, .rounded-lg");
-      if (!card) return ["a scene outside any card"];
-      const s = node.getBoundingClientRect();
-      const c = card.getBoundingClientRect();
-      const out = [];
-      const inset = Math.min(s.left - c.left, c.right - s.right, s.top - c.top, c.bottom - s.bottom);
-      if (inset < 12) out.push(`a ${Math.round(s.width)}px scene is ${Math.round(inset)}px from its card's edge`);
-      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-        if (!text.textContent.trim() || node.contains(text)) continue;
-        const range = document.createRange();
-        range.selectNodeContents(text);
-        for (const r of range.getClientRects()) {
-          const overlap = Math.min(r.right, s.right) - Math.max(r.left, s.left) > 1 && Math.min(r.bottom, s.bottom) - Math.max(r.top, s.top) > 1;
-          if (overlap) out.push(`"${text.textContent.trim().slice(0, 30)}" sits under a scene`);
-        }
-      }
-      return out;
-    }));
-  expect(problems).toEqual([]);
-}
-
 /**
  * Cards of one kind in one row hold their scenes alike: the slot at the same offset from the card's
  * top and right edge, the objects standing on one ground line, and every silhouette at a similar
  * weight. The weight is the share of the slot the objects paint (contact shadows left out), read by
- * drawing the scene with its computed paint onto a canvas.
+ * drawing the scene with its computed paint onto a canvas. A poster paints its whole panel, so only
+ * its place is compared.
  */
 async function expectRows(page, kind) {
   const cards = await page.locator(kind).evaluateAll(async (nodes) => {
@@ -169,9 +53,8 @@ async function expectRows(page, kind) {
       const from = svg.querySelectorAll("*");
       clone.querySelectorAll("*").forEach((el, i) => {
         const cs = getComputedStyle(from[i]);
-        el.setAttribute("style", `display:${cs.display};fill:${cs.fill};stroke:${cs.stroke};stroke-width:${cs.strokeWidth};stroke-dasharray:${cs.strokeDasharray};vector-effect:non-scaling-stroke`);
+        el.setAttribute("style", `display:${cs.display};fill:${cs.fill};stroke:${cs.stroke};stroke-width:${cs.strokeWidth};stroke-dasharray:${cs.strokeDasharray}`);
       });
-      clone.querySelectorAll(".illo-shadow").forEach((el) => el.remove());
       const r = svg.getBoundingClientRect();
       const [w, h] = [Math.round(r.width), Math.round(r.height)];
       clone.removeAttribute("class");
@@ -202,10 +85,10 @@ async function expectRows(page, kind) {
       const s = svg.getBoundingClientRect();
       let ground = -Infinity;
       for (const shape of svg.querySelectorAll("polygon, polyline, path, ellipse, circle")) {
-        if (shape.closest(".illo-shadow") || getComputedStyle(shape).display === "none") continue;
+        if (shape.closest(".illo-backdrop") || getComputedStyle(shape).display === "none") continue;
         ground = Math.max(ground, shape.getBoundingClientRect().bottom);
       }
-      out.push({ top: Math.round(c.top), slotTop: s.top - c.top, gutter: c.right - s.right, ground: ground - c.top, weight: await paint(svg) });
+      out.push({ top: Math.round(c.top), slotTop: s.top - c.top, gutter: c.right - s.right, ground: ground - c.top, poster: svg.dataset.size === "poster", weight: await paint(svg) });
     }
     return out;
   });
@@ -218,6 +101,7 @@ async function expectRows(page, kind) {
     for (const card of row) {
       expect(Math.abs(card.slotTop - first.slotTop), `${kind}: slots share a top line`).toBeLessThanOrEqual(1);
       expect(Math.abs(card.gutter - first.gutter), `${kind}: slots share a right gutter`).toBeLessThanOrEqual(1);
+      if (card.poster) continue;
       expect(Math.abs(card.ground - first.ground), `${kind}: objects stand on one ground line`).toBeLessThanOrEqual(2);
       expect(card.weight / median, `${kind}: a silhouette weighs about as much as its neighbours`).toBeGreaterThanOrEqual(0.65);
       expect(card.weight / median, `${kind}: a silhouette weighs about as much as its neighbours`).toBeLessThanOrEqual(1.35);
@@ -259,8 +143,8 @@ async function expectKpiTiles(page) {
 }
 
 /**
- * Launcher cards (Home features, Settings, footers): the 168px scene beside the text, 96px below a
- * 440px card, and the classic icon in its place below 300px. Data cards (Technologies): the small
+ * Launcher cards (Home features, Settings, footers): a poster panel 34% of the card wide, from 104px
+ * to 240px, and the classic icon in its place below 300px. Data cards (Technologies): the small
  * scene beside the title down to 260px, then the icon tile.
  */
 async function expectSideScenes(page, kind) {
@@ -273,7 +157,6 @@ async function expectSideScenes(page, kind) {
       shown: getComputedStyle(scene).display !== "none",
       icon: fallback ? getComputedStyle(fallback).display !== "none" : null,
       sceneWidth: Math.round(s.width),
-      size: scene.dataset.size,
     };
   }));
   expect(cards.length, `the page has ${kind} cards`).toBeGreaterThan(0);
@@ -281,16 +164,25 @@ async function expectSideScenes(page, kind) {
   for (const card of cards) {
     expect(card.shown, `a ${card.width}px card`).toBe(card.width >= (launcher ? 300 : 260));
     if (card.icon !== null) expect(card.icon, `a ${card.width}px card shows its icon in the scene's place`).toBe(!card.shown);
-    if (card.shown && launcher && card.width < 440) expect(card.sceneWidth, `a ${card.width}px card steps its scene down`).toBe(96);
-    if (card.shown && launcher && card.width >= 440) expect(card.sceneWidth).toBe({ md: 168, lg: 192 }[card.size]);
+    if (card.shown && launcher) {
+      const share = Math.min(240, Math.max(104, (card.width - 2) * 0.34));
+      expect(Math.abs(card.sceneWidth - share), `a ${card.width}px card gives its poster ${Math.round(share)}px`).toBeLessThanOrEqual(1);
+    }
     if (card.shown && !launcher) expect(card.sceneWidth).toBe(88);
   }
   await expectRows(page, kind);
   return cards;
 }
 
-async function heroFill(page) {
-  return page.locator(`${SCENE} .illo-face.illo-ink.illo-left`).first().evaluate((node) => getComputedStyle(node).fill);
+/** The painted colour of an ink, as [r, g, b]. */
+async function ink(page, tone) {
+  const fill = await page.locator(`${SCENE} .illo-fill.illo-${tone}`).first().evaluate((node) => getComputedStyle(node).fill);
+  return fill.match(/[\d.]+/g).slice(0, 3).map(Number);
+}
+
+function expectInk(actual, expected, message) {
+  // The token is an HSL triplet rounded to a tenth, so a channel can land one step off its hex.
+  actual.forEach((channel, i) => expect(Math.abs(channel - expected[i]), `${message}: ${actual}`).toBeLessThanOrEqual(1));
 }
 
 async function sceneBoxes(page) {
@@ -315,7 +207,7 @@ test("admin: Home fills each feature card, the call to action and the totals wit
   await expectFitted(page);
   await expectKpiTiles(page);
   await expectSideScenes(page, ".illo-launch");
-  expect(await heroFill(page), "the hero face paints the theme's token").toBe(HERO_FACE[themeOf(testInfo)]);
+  expectInk(await ink(page, "indigo"), INDIGO[themeOf(testInfo)], "the brand ink paints the theme's token");
   const fallbacks = await page.locator(FALLBACK).evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).display));
   expect(fallbacks, "the classic icons wait behind the scenes").toEqual(Array(6).fill("none"));
 
@@ -380,6 +272,22 @@ test("an organization that hides scenes gets the classic cards from the first by
 
   await expectNoHorizontalOverflow(page);
   await capture(page, testInfo, "home-hidden");
+  await expectCleanHarness(api);
+});
+
+test("a rebranded accent turns the indigo and leaves the other inks as mixed", async ({ page }, testInfo) => {
+  await authenticate(page.context(), "partner");
+  const api = await installApiFixtures(page, "partner", HOME);
+  await answerProjects(page);
+  await installBranding(page, "partner", SHOWN);
+  await openHome(page);
+  const drawn = { slate: await ink(page, "slate"), "slate-deep": await ink(page, "slate-deep"), ochre: await ink(page, "ochre") };
+
+  await installBranding(page, "partner", { organization: { ...SHOWN.organization, colors: { accentColor: "#c62828" } } });
+  await openHome(page);
+  await expect.poll(async () => { const [r, , b] = await ink(page, "indigo"); return r > b; }, { message: "a red brand prints its own ink red" }).toBe(true);
+  for (const [tone, colour] of Object.entries(drawn)) expect(await ink(page, tone), `${tone} stays as mixed`).toEqual(colour);
+  await capture(page, testInfo, "home-red-accent");
   await expectCleanHarness(api);
 });
 
@@ -552,7 +460,7 @@ test("partner: first-run empty states in Settings draw their scene above the tex
     await expect(scene, `${title} draws its scene`).toHaveCount(1);
     const [s, h] = [await scene.boundingBox(), await heading.boundingBox()];
     expect(s.y + s.height, `${title}: the scene sits above its heading`).toBeLessThanOrEqual(h.y + 1);
-    expect(s.width, `${title}: the empty-state scene is the medium size`).toBe(168);
+    expect(s.width, `${title}: the empty-state scene is the medium size`).toBe(192);
     await expectDecorative(page);
     await expectFitted(page);
     await expectNoHorizontalOverflow(page);
@@ -605,7 +513,7 @@ test("partner: the API key counters carry their scenes, and their icons where a 
   await expectCleanSettingsHarness(api);
 });
 
-test("partner: an inventory list draws its scene on a first run, never for a filter that matched nothing", async ({ page }, testInfo) => {
+test("partner: an inventory list draws its scene on a first run, and the shared search scene for a filter that matched nothing", async ({ page }, testInfo) => {
   await authenticate(page.context(), "partner");
   const api = await installApiFixtures(page, "partner");
   await installBranding(page, "partner", SHOWN);
@@ -619,6 +527,7 @@ test("partner: an inventory list draws its scene on a first run, never for a fil
   await expectDecorative(page);
   await expectFitted(page);
   await capture(page, testInfo, "networks-first-run");
+  const firstRun = await page.locator(SCENE).filter({ visible: true }).innerHTML();
   if (!isMobile(testInfo)) {
     // Beside the sidebar at 768px the table scrolls sideways; the row stays in the visible area.
     await page.setViewportSize({ width: 768, height: 900 });
@@ -630,6 +539,9 @@ test("partner: an inventory list draws its scene on a first run, never for a fil
   await page.goto("/inventory/networks?q=no-such-network");
   await expect(page.getByText("No networks found", { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText("No network matches the current filters.")).toBeVisible();
-  expect(await visibleScenes(page), "a filter that matched nothing keeps the icon").toBe(0);
+  expect(await visibleScenes(page), "a filter that matched nothing has one scene of its own").toBe(1);
+  expect(await page.locator(SCENE).filter({ visible: true }).innerHTML(), "and it is not the first-run scene").not.toBe(firstRun);
+  await expectFitted(page);
+  await capture(page, testInfo, "networks-no-match");
   await expectCleanHarness(api);
 });

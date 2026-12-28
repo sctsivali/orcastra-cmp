@@ -54,6 +54,11 @@ class TestNextResponse extends Response {
     response.forwardedRequestHeaders = request?.headers;
     return response;
   }
+  static rewrite(url, init) {
+    const response = TestNextResponse.next(init);
+    response.rewrittenTo = url.pathname;
+    return response;
+  }
 }
 const middleware = load("frontend/src/middleware.ts", {
   "next-auth": { __esModule: true, default: () => ({ auth: (callback) => callback }) },
@@ -73,7 +78,11 @@ for (const path of ["/settings", ...tabs.SETTINGS_TABS.map((tab) => `/settings/$
   assert.match(passed.headers.get("content-security-policy"), new RegExp(`script-src 'self' 'nonce-${nonce.replace(/[+/=]/g, "\\$&")}' 'strict-dynamic'`), path);
 }
 for (const path of ["/settings/not-a-tab", "/settings/integrations/unknown"]) {
-  assert.equal((await middleware({ method: "GET", nextUrl: new URL(`https://qa.invalid${path}`), headers: new Headers() })).status, 404);
+  // Sent to an address no route answers, where Next renders app/not-found.tsx with a 404 status
+  // (e2e/settings-navigation-cache.spec.cjs reads the status from the built server).
+  const refused = await middleware({ method: "GET", nextUrl: new URL(`https://qa.invalid${path}`), headers: new Headers() });
+  assert.equal(refused.rewrittenTo, "/no-such-page", path);
+  assert.ok(refused.forwardedRequestHeaders.get("x-nonce"), path);
 }
 
 const empty = { organization_id: 17, updated_at: null };

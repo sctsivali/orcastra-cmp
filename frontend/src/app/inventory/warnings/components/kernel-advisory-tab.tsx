@@ -26,6 +26,7 @@ import { warningClusterValue } from "@/lib/warning-facets";
 import type { KernelAdvisoryState, KernelAdvisoryWarning } from "@/types/kernel-advisory";
 import { warningSeverityDisplay, warningSeverityLabel } from "./warning-severity";
 import { plural } from "@/lib/utils";
+import { AllClearIllustration, DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const STATE_ORDER: KernelAdvisoryState[] = ["exposed", "unverified", "patched"];
 
@@ -126,6 +127,7 @@ function KernelAdvisoryTable({
           filters.activeFilterCount > 0 ? (
             <EmptyState
               icon={ShieldAlert}
+              illustration={NoMatchIllustration}
               title="No kernel CVE matches the current filters"
               description={`${plural(filters.activeFilterCount, "filter")} active. This does not mean every kernel is patched.`}
               action={
@@ -137,12 +139,14 @@ function KernelAdvisoryTable({
           ) : failed ? (
             <EmptyState
               icon={ShieldAlert}
+              illustration={DisconnectedIllustration}
               title="Could not assess kernel CVEs"
               description="This is not an all-clear. Refresh the page, or read a cluster's kernels from its card."
             />
           ) : (
             <EmptyState
               icon={ShieldCheck}
+              illustration={AllClearIllustration}
               title="No open kernel CVEs"
               description="Every cluster member that answered runs a kernel with the known fixes"
             />

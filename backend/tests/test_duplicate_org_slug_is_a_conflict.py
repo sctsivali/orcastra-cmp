@@ -107,6 +107,7 @@ class _Body:
     organization_slug = "acme"
     members: Optional[List[Any]] = None
     policy_name: Optional[str] = None
+    user_emails = ("buyer@example.com",)
 
 
 def _api_key() -> Dict[str, Any]:

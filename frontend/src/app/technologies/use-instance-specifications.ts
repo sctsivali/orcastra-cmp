@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { queryKeys } from "@/hooks/use-lxd";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { instanceAPI } from "@/lib/api";
 import { DYNAMIC_DATA_CONFIG, POLL_MS } from "@/lib/query-config";
@@ -17,8 +18,8 @@ export function useInstanceSpecifications() {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
 
   return useQuery({
-    queryKey: ["instanceSpecifications", scopeKey],
-    queryFn: () => instanceAPI.specifications(),
+    queryKey: queryKeys.instanceSpecificationsFor(scopeKey),
+    queryFn: ({ signal }) => instanceAPI.specifications({ signal }),
     enabled: isAuthenticated,
     // The endpoint caches this scoped fan-out for 30 seconds. Polling faster cannot make it
     // newer and only produces duplicate reads.

@@ -248,13 +248,13 @@ def _session_audit_org_conditions() -> List[object]:
     """
     from sqlalchemy import and_, false, or_
     from app.core.org_scope import (
-        get_current_allowed_clusters,
+        get_current_held_clusters,
         get_current_visible_projects,
         get_tenant_acl,
     )
 
     conditions: List[object] = []
-    allowed = get_current_allowed_clusters()
+    allowed = get_current_held_clusters()
     if allowed is not None:
         conditions.append(SessionAuditLog.host.in_(allowed or {"__none__"}))
 
@@ -552,8 +552,8 @@ async def list_active_tracked_sessions(
         # tenant ACL, which is what verify_cluster_access enforces. get_user_allowed_clusters()
         # returns only the org-derived clusters, so a tenant narrowed off a cluster by its ACL
         # would see the sessions there, an admin's break-glass session included.
-        from app.core.org_scope import get_current_allowed_clusters
-        allowed = get_current_allowed_clusters()
+        from app.core.org_scope import get_current_held_clusters
+        allowed = get_current_held_clusters()
         # None means unrestricted (admin). An empty set must match nothing, never fall open.
         allowed_clusters = None if allowed is None else (allowed or {"__none__"})
         user_email = None

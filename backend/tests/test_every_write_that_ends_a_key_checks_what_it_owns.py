@@ -15,9 +15,13 @@ from pathlib import Path
 from typing import Dict, Set
 
 APP = Path(__file__).resolve().parents[1] / "app"
-ENDING_CALLS = {"delete_api_key_from_vault", "destroy_install_credential", "revoke_install_credential"}
+ENDING_CALLS = {
+    "delete_api_key_from_vault", "destroy_install_credential", "revoke_install_credential", "_write_revoked",
+}
 ENDING_FLAGS = {("is_revoked", True), ("is_active", False)}
 REFUSAL = "_refuse_ending_an_owner"
+# Writes what its callers decided. They are found by their call to it and listed in CHECKED.
+WRITER = "routers/integrations.py:_write_revoked"
 
 # Each function that ends a key, and why its organizations are accounted for.
 CHECKED: Dict[str, str] = {
@@ -25,7 +29,11 @@ CHECKED: Dict[str, str] = {
         "refuses a key that owns an active OrcaHub organization, inside the key's ownership lock",
     "routers/integrations.py:delete_api_key":
         "refuses a key that owns an active OrcaHub organization before the add-on claim check",
+    "routers/integrations.py:revoke_key_for_a_removal":
+        "nobody is there to decide, so it refuses a key that owns any organization at all, inside the "
+        "key's ownership lock, and the key is kept until its secret is replaced",
 }
+REFUSES_WITH: Dict[str, str] = {"routers/integrations.py:revoke_key_for_a_removal": "owned_org_ids_to_lock"}
 # Ends an add-on credential. The decision about its organizations is made by the caller named in
 # ADD_ON_CALLERS, which the last test pins.
 ADD_ON_PATHS: Dict[str, str] = {
@@ -87,14 +95,14 @@ def _calls(fn: ast.AST) -> Set[str]:
 
 
 def test_every_function_that_ends_a_key_is_reviewed() -> None:
-    assert set(_enders()) == set(CHECKED) | set(ADD_ON_PATHS)
+    assert set(_enders()) == {WRITER} | set(CHECKED) | set(ADD_ON_PATHS)
     assert not set(CHECKED) & set(ADD_ON_PATHS)
 
 
 def test_the_checked_ones_refuse_before_they_write() -> None:
     enders = _enders()
     for where in CHECKED:
-        assert REFUSAL in _calls(enders[where]), f"{where} no longer checks what the key owns"
+        assert REFUSES_WITH.get(where, REFUSAL) in _calls(enders[where]), f"{where} no longer checks what the key owns"
 
 
 def test_withdrawing_a_sync_capability_is_checked_too() -> None:

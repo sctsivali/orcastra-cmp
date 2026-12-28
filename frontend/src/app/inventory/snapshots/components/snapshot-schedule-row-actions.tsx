@@ -7,6 +7,7 @@ import { DestructiveConfirmDialog } from "@/components/ui/destructive-confirm-di
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
 import { useToast } from "@/hooks/use-toast";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import {
   useDeleteSnapshotSchedule,
   usePauseSnapshotSchedule,
@@ -26,6 +27,7 @@ import { scheduleState } from "./snapshot-schedule-vocabulary";
 export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule }) {
   const { toast } = useToast();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const pause = usePauseSnapshotSchedule();
   const resume = useResumeSnapshotSchedule();
   const runNow = useRunSnapshotScheduleNow();
@@ -37,7 +39,9 @@ export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule })
 
   const state = scheduleState(schedule);
   const paused = state === "paused";
-  const unavailableReason = isReadOnly ? "The dashboard is in read-only mode" : undefined;
+  const unavailableReason = isReadOnly
+    ? "The dashboard is in read-only mode"
+    : viewOnlyReason(schedule.host);
 
   async function fire(
     run: () => Promise<{ message: string }>,

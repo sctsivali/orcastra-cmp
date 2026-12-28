@@ -21,9 +21,36 @@ test.beforeAll(async ({}, testInfo) => {
       entry.bytes += chunk.length;
     });
     req.on("end", () => {
+      if (req.url.startsWith("/api/v1/proxy-probe/cut")) {
+        // Fails half way: more is promised than is sent.
+        res.writeHead(200, { "content-type": "application/json", "content-length": 90_000 });
+        res.write(JSON.stringify({ items: "x".repeat(40_000) }));
+        setTimeout(() => res.destroy(), 100);
+        return;
+      }
+      if (req.url.startsWith("/api/v1/proxy-probe/events")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${"x".repeat(4_000)}\n\n`);
+        setTimeout(() => res.end("data: last\n\n"), 3_000);
+        return;
+      }
+      if (req.url.startsWith("/api/v1/proxy-probe/file")) {
+        const bytes = Buffer.alloc(5_000, 7);
+        res.writeHead(200, {
+          "content-type": "application/octet-stream", "content-length": bytes.length,
+          "content-disposition": "attachment; filename=qa.bin",
+        });
+        res.end(bytes);
+        return;
+      }
+      if (req.url.startsWith("/api/v1/proxy-probe/empty")) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       if (req.url.startsWith("/api/v1/proxy-probe/large")) {
         // Past every compression threshold the proxy ever had, with an exact length.
-        const body = JSON.stringify({ items: Array.from({ length: 200 }, (_, n) => ({ n, name: "x".repeat(40) })) });
+        const body = JSON.stringify({ items: Array.from({ length: 200 }, (_, n) => ({ n, name: "é✓x".repeat(14) })) });
         res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
         res.end(body);
         return;
@@ -215,5 +242,42 @@ test("a large JSON answer reaches the page whole and readable", async ({ page })
   }, ACTOR);
   expect(answer.status).toBe(200);
   expect(answer.items, "the page parsed the body").toBe(200);
-  expect(answer.encoding, "nothing claims an encoding the body does not have").toBeNull();
+  expect(answer.encoding, "a large JSON answer is compressed").toBe("gzip");
+});
+
+test("only a plain JSON read is compressed, and a body that breaks off never reads as whole", async ({ page }) => {
+  await authenticate(page.context(), "partner");
+  await page.goto("/healthz");
+  const answers = await page.evaluate(async (actorHeader) => {
+    const headers = { [actorHeader]: encodeURIComponent("partner@e2e.invalid") };
+    const get = async (path, init = {}) => {
+      const res = await fetch(`/api/v1/proxy-probe/${path}`, { headers, ...init });
+      return { res, encoding: res.headers.get("content-encoding"), status: res.status };
+    };
+    const secret = await get("large/api-keys");
+    const post = await get("large", { method: "POST", body: "{}" });
+    const head = await get("large", { method: "HEAD" });
+    const file = await get("file");
+    const empty = await get("empty");
+    const events = await get("events");
+    const started = performance.now();
+    const first = await events.res.body.getReader().read();
+    const cut = await get("cut").then(({ res }) => res.text()).then(() => "whole", () => "failed");
+    return {
+      secret: [secret.encoding, (await secret.res.json()).items.length],
+      post: [post.encoding, (await post.res.json()).items.length],
+      head: [head.encoding, (await head.res.text()).length],
+      file: [file.encoding, (await file.res.arrayBuffer()).byteLength],
+      empty: [empty.status, empty.encoding],
+      events: [events.encoding, first.value.length > 1_000, performance.now() - started < 2_000],
+      cut,
+    };
+  }, ACTOR);
+  expect(answers.secret, "a path that can carry a secret").toEqual([null, 200]);
+  expect(answers.post, "a write").toEqual([null, 200]);
+  expect(answers.head[1], "a HEAD has no body").toBe(0);
+  expect(answers.file, "a download").toEqual([null, 5_000]);
+  expect(answers.empty).toEqual([204, null]);
+  expect(answers.events, "an event stream arrives as it is sent").toEqual([null, true, true]);
+  expect(answers.cut).toBe("failed");
 });

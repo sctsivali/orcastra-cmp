@@ -30,6 +30,7 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import type { ExtensionInstall } from "@/types/api";
 import { NodeLink } from "@/components/ui/node-link";
 import { ExtensionsIllustration } from "@/components/illustrations/scenes/catalog";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const COLUMN_COUNT = 6;
 
@@ -164,6 +165,7 @@ function InstalledTableContent({
     return (
       <EmptyState
         icon={RotateCcw}
+        illustration={DisconnectedIllustration}
         title="Could not load installations"
         description={error.message}
         action={
@@ -235,6 +237,7 @@ function InstalledTableContent({
             <TableEmptyRow
               colSpan={COLUMN_COUNT}
               icon={Puzzle}
+              illustration={NoMatchIllustration}
               title="No installation matches the current filters"
               description={`${plural(filters.activeFilterCount, "filter")} active`}
             />

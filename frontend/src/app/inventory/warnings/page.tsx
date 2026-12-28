@@ -73,6 +73,7 @@ import {
 } from "@/lib/warning-facets";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { NodeLink } from "@/components/ui/node-link";
+import { AllClearIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const toTime = (v: string | null | undefined): number | null => {
   if (!v) return null;
@@ -469,6 +470,7 @@ function WarningsContent() {
         <CardContent className="p-0 md:p-6 md:pt-0">
           {sortedWarnings.length === 0 ? (
             <EmptyState
+              illustration={platformFilters.activeFilterCount > 0 ? NoMatchIllustration : AllClearIllustration}
               title={
                 platformFilters.activeFilterCount > 0
                   ? "No warning matches the current filters."
@@ -593,6 +595,7 @@ function WarningsContent() {
                 certFilters.activeFilterCount > 0 ? (
                   <EmptyState
                     icon={Shield}
+                    illustration={NoMatchIllustration}
                     title="No certificate issue matches the current filters"
                     description={`${plural(certFilters.activeFilterCount, "filter")} active. This is not a clean bill of health.`}
                     action={
@@ -604,6 +607,7 @@ function WarningsContent() {
                 ) : (
                   <EmptyState
                     icon={Shield}
+                    illustration={AllClearIllustration}
                     title="No certificate issues found"
                     description="All certificates are healthy"
                   />
@@ -713,6 +717,7 @@ function WarningsContent() {
                 nodeFilters.activeFilterCount > 0 ? (
                   <EmptyState
                     icon={Wifi}
+                    illustration={NoMatchIllustration}
                     title="No offline cluster matches the current filters"
                     description={`${plural(nodeFilters.activeFilterCount, "filter")} active. This does not mean every cluster is online.`}
                     action={
@@ -724,6 +729,7 @@ function WarningsContent() {
                 ) : (
                   <EmptyState
                     icon={Wifi}
+                    illustration={AllClearIllustration}
                     title="No connectivity issues detected"
                     description="All clusters are online"
                   />

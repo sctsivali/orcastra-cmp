@@ -58,6 +58,7 @@ import { CreateGroupDialog } from "@/components/groups/create-group-dialog";
 import { EditGroupDialog } from "@/components/groups/edit-group-dialog";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { ReadOnlyBanner } from "@/components/read-only-banner";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
@@ -67,6 +68,7 @@ import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { plural } from "@/lib/utils";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // filter-coverage: no project dimension. permissions[].url carries ?project= when LXD scopes
 // it (projectsFromUsedBy parses that shape), but group permissions in practice are `/1.0`
@@ -112,6 +114,7 @@ function GroupsContent() {
   const unsupportedNodes: string[] = (data as any)?.unsupported_nodes ?? [];
   const deleteGroupMutation = useDeleteGroup();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -301,6 +304,7 @@ function GroupsContent() {
                   <TableEmptyRow
                     colSpan={6}
                     icon={Users}
+                    illustration={NoMatchIllustration}
                     title="No groups found"
                     description={
                       filters.activeFilterCount > 0
@@ -344,7 +348,7 @@ function GroupsContent() {
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem 
                             onClick={() => handleEdit(group)}
-                            disabled={isReadOnly}
+                            disabled={isReadOnly || Boolean(viewOnlyReason(group.node))}
                           >
                             <Edit className="h-4 w-4 mr-2" />
                             Edit Group
@@ -361,7 +365,7 @@ function GroupsContent() {
                           <DropdownMenuItem 
                             onClick={() => handleDelete(group)}
                             className="text-destructive focus:text-destructive"
-                            disabled={isReadOnly}
+                            disabled={isReadOnly || Boolean(viewOnlyReason(group.node))}
                           >
                             <Trash2 className="h-4 w-4 mr-2" />
                             Delete Group

@@ -36,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { NodeStatus } from "@/types";
 import { useUpdateNodeTags, useUpdateNodeDisplayName } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { cn } from "@/lib/utils";
@@ -79,7 +80,9 @@ export function NodeStatusCard({ node, onViewDetails, onTagsUpdate }: NodeStatus
   const { navigate } = useNavigationProgress();
   const updateNodeTags = useUpdateNodeTags();
   const updateNodeDisplayName = useUpdateNodeDisplayName();
-  const { isReadOnly } = useReadOnlyMode();
+  const { isReadOnly: deploymentReadOnly } = useReadOnlyMode();
+  const lookOnly = useViewOnlyClusters().viewOnlyReason(node.name);
+  const isReadOnly = deploymentReadOnly || Boolean(lookOnly);
   // important: only partner and admin mount this card (components/dashboard.tsx; a tenant gets
   // TenantClusterStatusCards, and /nodes is require_partner()). The isPartner gates below stay
   // as a second line: the endpoint, the raw connection error, the rename action and the upgrade
@@ -237,6 +240,7 @@ export function NodeStatusCard({ node, onViewDetails, onTagsUpdate }: NodeStatus
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem 
                       className="cursor-pointer"
+                      disabled={Boolean(lookOnly)}
                       onSelect={(e) => {
                         e.preventDefault();
                         setNewDisplayName(node.display_name || node.name);

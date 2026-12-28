@@ -19,6 +19,8 @@ import { formatDateTimeSeconds, formatLabel, toMillis } from "@/lib/utils";
 import { APIError } from "@/types/api";
 import type { ClusterLogEntry } from "@/types/tasks";
 import { useAccountTable } from "./use-account-table";
+import { ActivityIllustration, TasksIllustration } from "@/components/illustrations/scenes/activity";
+import { AccessGateIllustration, DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const READ = 100;
 // The cluster log answers at most this many lines per read.
@@ -74,13 +76,18 @@ export function MyActivity() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>My Activity</CardTitle>
-        <CardDescription>
-          What you did in this dashboard in the last {ACTIVITY_DAYS} days: sign-ins, changes to
-          instances, keys and settings, and anything refused. Work the dashboard does by itself is
-          not listed.
-        </CardDescription>
+      <CardHeader className="illo-card">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle>My Activity</CardTitle>
+            <CardDescription>
+              What you did in this dashboard in the last {ACTIVITY_DAYS} days: sign-ins, changes to
+              instances, keys and settings, and anything refused. Work the dashboard does by itself is
+              not listed.
+            </CardDescription>
+          </div>
+          <ActivityIllustration size="sm" className="-mt-1" />
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {query.isPending ? (
@@ -90,14 +97,16 @@ export function MyActivity() {
         ) : turnedOff ? (
           <EmptyState
             icon={History}
+            illustration={AccessGateIllustration}
             title="The activity log is turned off on this server"
             description="Your administrator can turn it on."
           />
         ) : query.isError ? (
-          <ReadErrorState noun="activity" error={query.error} onRetry={() => void query.refetch()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="activity" error={query.error} onRetry={() => void query.refetch()} />
         ) : entries.length === 0 ? (
           <EmptyState
             icon={History}
+            illustration={TasksIllustration}
             title={`Nothing in the last ${ACTIVITY_DAYS} days`}
             description="Changes you make and your sign-ins are listed here."
           />
@@ -120,6 +129,7 @@ export function MyActivity() {
                     <TableEmptyRow
                       colSpan={ACTIVITY.columns.length}
                       icon={History}
+                      illustration={NoMatchIllustration}
                       title="Nothing matches the current filters"
                       action={
                         <Button variant="outline" size="sm" onClick={() => filters.clearAll()}>

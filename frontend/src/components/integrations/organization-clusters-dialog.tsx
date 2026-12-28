@@ -85,12 +85,12 @@ function consequences(preview: ClusterBindPreview): { tone: "info" | "warn"; tex
 }
 
 interface OrganizationClustersDialogProps {
-  organization: IntegrationOrganization;
+  organization: Pick<IntegrationOrganization, "id" | "name" | "slug" | "cluster_ids" | "cluster_bindings">;
   onOpenChange: (open: boolean) => void;
 }
 
 /**
- * The clusters a synced organization is bound to, for an administrator or a partner who runs it.
+ * The clusters an organization is bound to, for an administrator or a partner who runs it.
  *
  * A project its partners (or their keys, OrcaHub's included) create on a cluster another party
  * holds is recorded to the organization only where it is bound, which is what the refusal "None of

@@ -377,6 +377,9 @@ class OrganizationCluster(Base):
     # The administrator who granted a binding it did not register. A row with neither registrant
     # nor grantor on an OrcaHub organization is a sale provisioning made (core/sale_term.py).
     granted_by = Column(String(255), nullable=True)
+    # The registrant kept it from an organization they could have picked, so it moves only when they
+    # move it. False on an own-name row says that there was nothing to pick, or that nobody said.
+    own_name_chosen = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     registered_at = Column(
         DateTime(timezone=True),

@@ -54,6 +54,24 @@ def test_an_unpinned_cluster_is_probed_as_before(monkeypatch):
     assert calls == ["https://nuc2.invalid:8443/1.0/instances"]
 
 
+def test_the_trust_check_says_which_server_trusted_it(monkeypatch):
+    """Held to the certificate it just read, so the answer cannot come from another server."""
+    seen = {}
+
+    def fake_session_get(self, url, **kwargs):
+        seen["held_to"] = self.get_adapter(url).server_fingerprint
+        return _Response()
+
+    monkeypatch.setattr(connectivity.requests.Session, "get", fake_session_get)
+    monkeypatch.setattr(connectivity.PinState, "from_metadata", staticmethod(lambda metadata: None))
+    monkeypatch.setattr(connectivity, "fetch_server_fingerprint", lambda endpoint: "cd" * 32)
+    with patch("app.services.lxd_certs.connectivity.cert_files.materialize", return_value=("/c", "/k")), \
+         patch("app.services.lxd_certs.connectivity.health.is_tripped", return_value=False), \
+         patch("app.services.lxd_certs.connectivity.health.clear"):
+        probe = _certs().probe_connection("nuc2", identify=True)
+    assert (probe.trusted, probe.certificate, seen["held_to"]) == (True, "cd" * 32, "cd" * 32)
+
+
 def _certs():
     from app.services.lxd_cert_manager import LXDCertificateManager
 

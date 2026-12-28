@@ -51,6 +51,7 @@ const QUERY_FAMILY_KEYS = {
   personalization: [["user-preferences"], ["organization-preferences"]],
   tenantAccess: [["tenant-access-policies"], ["tenant-access-assignments"], ["tenant-access-orphan-rules"]],
   userGroups: [["user-groups"]],
+  clusterAccess: [["cluster-access"]],
   tasks: [["tasks"], ["task"], ["cluster-log"]],
   migrations: [["migrations"]],
   // Not ["vault-status"]: a plain re-read there can land on a worker still holding "sealed" for
@@ -205,7 +206,7 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
   },
   "network.write": {
     completion: "response",
-    queryFamilies: ["networks", "networkDetails", "ipam", "instances", "profiles"],
+    queryFamilies: ["networks", "networkDetails", "networkAcls", "ipam", "instances", "profiles"],
     apiCalls: ["api.networks.create", "api.networks.update", "api.networks.delete"],
   },
   "network-acl.write": {
@@ -215,7 +216,7 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
   },
   "profile.write": {
     completion: "response",
-    queryFamilies: ["profiles", "profileDetails", "instances", "instanceDetails", "instanceMetrics", "monitoring", "ipam", "projectUsage", "networkDetails", "networks", "storagePools", "storageVolumes", "nodes", "nodeResources", "regions"],
+    queryFamilies: ["profiles", "profileDetails", "instances", "instanceDetails", "instanceMetrics", "monitoring", "ipam", "projectUsage", "networkDetails", "networks", "networkAcls", "storagePools", "storageVolumes", "nodes", "nodeResources", "regions"],
     apiCalls: ["api.profiles.create", "api.profiles.update", "api.profiles.delete"],
   },
   "identity.write": {
@@ -254,6 +255,20 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
       "api.clusters.regenerateCert", "api.certificates.initiateRenewal",
       "api.certificates.verifyRenewal", "api.certificates.cancelPending",
       "api.certificates.cleanupPending", "api.certificates.removeTrust",
+    ],
+  },
+  "cluster-access.ask": {
+    completion: "response",
+    queryFamilies: ["clusterAccess"],
+    apiCalls: ["clusterAccessAPI.ask"],
+  },
+  "cluster-access.answer": {
+    completion: "response",
+    // Full Access in a local organization adds a member at once.
+    queryFamilies: ["clusterAccess", "userGroups", "organizations"],
+    apiCalls: [
+      "clusterAccessAPI.approve", "clusterAccessAPI.decline", "clusterAccessAPI.retry",
+      "clusterAccessAPI.removeViewer",
     ],
   },
   "cluster.location": {
@@ -496,9 +511,12 @@ export async function reconcileMutationImpact(
     unique.set(JSON.stringify(key), key);
   }
   await Promise.all(
-    [...unique.values()].map((queryKey) =>
-      queryClient.invalidateQueries({ queryKey, refetchType }),
-    ),
+    [...unique.values()].map((queryKey) => {
+      // important: a warm-up read nobody is watching may have started before the write. Left
+      // running it would land after the invalidation and pass the old rows off as fresh.
+      void queryClient.cancelQueries({ queryKey, type: "inactive", fetchStatus: "fetching" });
+      return queryClient.invalidateQueries({ queryKey, refetchType });
+    }),
   );
 }
 

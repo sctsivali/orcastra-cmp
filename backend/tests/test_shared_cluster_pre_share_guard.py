@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app.core import org_scope
 from app.routers import cluster_registration, integrations
+from app.services import cluster_parties
 from app.services import shared_cluster_audit as guard
 from app.services.organization_service import OrganizationService
 from app.models.db_models import OrganizationCluster
@@ -145,6 +146,14 @@ def test_clean_complete_inventory_allows_a_second_owner(monkeypatch):
     assert report.complete is True
 
 
+async def _none_are_a_buyers_own(_db, _email):
+    return {}
+
+
+async def _runs_two(_email, _db):
+    return [org_scope.OrgRow(2, "Two", "local", True)]
+
+
 def test_registration_refuses_a_foreign_existing_owner_before_daemon_io(monkeypatch):
     async def org_ids(_user, _db):
         return [2]
@@ -153,6 +162,8 @@ def test_registration_refuses_a_foreign_existing_owner_before_daemon_io(monkeypa
         raise AssertionError("an unauthorized registration must not read the daemon")
 
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
+    monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
+    monkeypatch.setattr(cluster_parties, "buyers_own_clusters", _none_are_a_buyers_own)
     monkeypatch.setattr(guard, "audit_shared_cluster", must_not_run)
     session = _Session([[[1, "first@example.test"]]])
     user = SimpleNamespace(
@@ -314,6 +325,28 @@ def test_admin_audit_is_value_free_even_when_daemon_payload_contains_secrets():
         assert forbidden not in encoded
 
 
+def test_the_audit_connects_to_a_cluster_this_process_has_not_seen_yet():
+    """Another worker registered it a moment ago; the share that follows is still checked."""
+    client = SimpleNamespace(
+        api=_API(),
+        host_info={"api_extensions": ["profiles_all_projects", "instance_all_projects"]},
+    )
+    pool, dialled = {}, []
+
+    def ensure_connection(cluster_id):
+        dialled.append(cluster_id)
+        pool[cluster_id] = client
+        return True
+
+    service = SimpleNamespace(
+        connection_manager=SimpleNamespace(get_client=pool.get), ensure_connection=ensure_connection
+    )
+    report = asyncio.run(guard.audit_shared_cluster("cluster-a", lxd_service=service))
+
+    assert report.complete is True
+    assert dialled == ["cluster-a"]
+
+
 def test_partial_daemon_inventory_is_reported_incomplete_without_raw_error():
     api = _API()
     api.instances = _Endpoint(["/1.0/instances/customer-secret"])
@@ -354,12 +387,10 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
     async def org_ids(_user, _db):
         return [2]
 
-    async def ordered_org_ids(_email, _db):
-        return [2]
-
     monkeypatch.setattr(guard, "audit_shared_cluster", safe)
     monkeypatch.setattr(org_scope, "get_user_org_ids", org_ids)
-    monkeypatch.setattr(org_scope, "_ordered_org_ids_for_email", ordered_org_ids)
+    monkeypatch.setattr(org_scope, "org_rows_for_email", _runs_two)
+    monkeypatch.setattr(cluster_parties, "buyers_own_clusters", _none_are_a_buyers_own)
 
     async def exercise():
         # Manual bind: audit owner 1, then insert owner 2.
@@ -377,15 +408,16 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
         assert bound.organization_id == 2
         assert manual.commits == 1
 
-        # Registration of an existing cluster is pre-bound before Vault is touched.
+        # Registering their own-name cluster again moves it to their organization, audited before
+        # Vault is touched.
         registration = _Session(
             [
-                [[1, "second@example.test"]],
-                [[1, 1, "second@example.test"]],
+                [[None, "second@example.test", None, None, False]],
+                [[1, None, "second@example.test"]],
             ]
         )
         async with guard.serialize_cluster_share(registration, "cluster-a"):
-            ids = await cluster_registration._guard_registration_binding(
+            destination = await cluster_registration._guard_registration_binding(
                 registration,
                 "cluster-a",
                 SimpleNamespace(
@@ -394,7 +426,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
                     groups=["partner"],
                 ),
             )
-        assert ids == [2]
+        assert destination.place.organization_id == 2
         assert registration.commits == 0
 
         # External provisioning uses the same guard before its flush. A key with no known minter
@@ -425,6 +457,7 @@ def test_all_four_binding_paths_enforce_a_clean_transition(monkeypatch):
         )
         reconcile = _Session(
             [
+                [unbound],
                 [unbound],
                 [],
                 [[7, None, "second@example.test"]],

@@ -81,6 +81,10 @@ async def test_a_partner_still_reads_the_whole_organization(monkeypatch) -> None
     async def runs(*_a) -> bool:
         return True
 
+    async def nothing_hidden(*_a) -> dict:
+        return {}
+
+    monkeypatch.setattr(organizations, "buyers_own_out_of_reach", nothing_hidden)
     # Every binding is listed to a partner; who registered or granted it only to one who runs the
     # organization (test_a_binding_list_names_people_only_to_those_who_run_the_organization.py).
     monkeypatch.setattr(organizations, "user_runs_org", runs)

@@ -69,7 +69,7 @@ from app.core.org_scope import (
 )
 from app.services import project_deletion, project_grants
 from app.services.key_party_bound import BIND_SCREEN
-from app.core.host_detail import project_for_tier
+from app.core.host_detail import needs_row_cut, project_for_tier
 from app.core.task_scope import caller_tier
 from app.core.registry_guard import require_known_registry
 from app.core.cache import PROJECT_CACHE_KINDS, get_cache_manager, get_resource_list_generation
@@ -190,12 +190,13 @@ def _parse_size_to_bytes(size_str: str) -> int:
 
 
 def _for_caller(response: ProjectListResponse) -> ProjectListResponse:
-    """The list as this caller may read it; a Tenant gets limits and its own instances only.
+    """The list as this caller may read it: a Tenant gets limits and its own instances only, and
+    someone who may only look at the cluster loses the free-form config.
 
     Applied on the way out, after the cache, so a body cached per scope stays whole.
     """
     tier = caller_tier()
-    if tier != "tenant":
+    if not needs_row_cut(tier):
         return response
     projects = [project_for_tier(project, response.host, tier) for project in response.projects]
     return response.model_copy(update={"projects": projects})

@@ -19,7 +19,7 @@ interface ReadErrorStateProps {
   noun: string;
   error: unknown;
   onRetry: () => void;
-  /** Only where the failure is the whole page; inside a table or a panel the icon is enough. */
+  /** DisconnectedIllustration on a page or a tab; inside a dialog or a side panel the icon is enough. */
   illustration?: React.ComponentType<IllustrationProps>;
 }
 

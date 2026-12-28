@@ -4,7 +4,8 @@ Request-scoped context variables restrict which clusters (and so which nodes, in
 and other resources) a caller can see, and which projects on a cluster several parties share.
 
 Admin:   sees all clusters (no filter)
-Partner: sees clusters bound to its organizations, held to its own projects on a shared cluster
+Partner: sees clusters bound to its organizations, held to its own projects on a shared cluster, and
+         reads the clusters it was given View Only on
 Tenant:  sees clusters named in its assigned access policies, narrowed further by their ACL
 """
 
@@ -15,11 +16,12 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select, or_, and_, func, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.auth import AuthenticatedUser, get_current_user
 from app.core.database import get_db
@@ -66,6 +68,12 @@ _purchase_only_clusters_var: contextvars.ContextVar[frozenset] = contextvars.Con
 # so `default` carries that party's instances. Empty for everyone else.
 _default_view_only_var: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
     "default_view_only", default=frozenset()
+)
+# Clusters this role_partner may look at only because whoever runs them gave it View Only
+# (core/view_only.py). They are in the allowed set of a request that reads and in no other, so every
+# write path refuses them without knowing about the grant. Empty for everyone else.
+_view_only_clusters_var: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "view_only_clusters", default=frozenset()
 )
 # Set by an interactive socket (console, terminal), where driving a guest counts as a change.
 _interactive_var: contextvars.ContextVar[bool] = contextvars.ContextVar("interactive_scope", default=False)
@@ -128,7 +136,8 @@ def get_scope_cache_key(base_key: str) -> str:
     Scoped user                        -> ``base_key:scope=<sha256-of-clusters>:acl=<sha256-of-rules>``
 
     The ACL is part of the key so two tenants with the same clusters but different policies never
-    share a cache entry. A project bound adds a ``:proj=`` suffix.
+    share a cache entry. A project bound adds a ``:proj=`` suffix, and clusters held by a View Only
+    grant a ``:view=`` one.
     """
     allowed = _allowed_clusters_var.get(None)
     if allowed is None:
@@ -147,7 +156,9 @@ def get_scope_cache_key(base_key: str) -> str:
         acl_digest = hashlib.sha256("|".join(acl_parts).encode()).hexdigest()[:12]
         return f"{base_key}:scope={scope_digest}:acl={acl_digest}{_project_bound_suffix()}"
 
-    return f"{base_key}:scope={scope_digest}{_project_bound_suffix()}"
+    viewed = sorted(_view_only_clusters_var.get() & allowed)
+    view = f":view={hashlib.sha256(','.join(viewed).encode()).hexdigest()[:12]}" if viewed else ""
+    return f"{base_key}:scope={scope_digest}{view}{_project_bound_suffix()}"
 
 
 def _project_bound_suffix() -> str:
@@ -187,6 +198,14 @@ def verify_cluster_access(cluster_id: str) -> None:
     if allowed is None:
         return
     if cluster_id not in allowed:
+        if cluster_id in _view_only_clusters_var.get():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"You have View Only access to cluster '{cluster_id}'. Ask the people who run it for "
+                    "Full Access to change anything."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: cluster '{cluster_id}' is not in your organization",
@@ -199,6 +218,21 @@ def verify_cluster_access(cluster_id: str) -> None:
                 "until the provider removes it."
             ),
         )
+
+
+def current_view_only_clusters() -> frozenset:
+    """For this request: the clusters the caller only reaches through a View Only grant."""
+    return _view_only_clusters_var.get()
+
+
+def get_current_held_clusters() -> Optional[set[str]]:
+    """The allowed clusters without the ones the caller may only look at (None = all).
+
+    For lists that name people, such as who opened a console: they are kept for whoever answers for
+    the cluster, not for someone who was let in to look at it.
+    """
+    allowed = get_current_allowed_clusters()
+    return None if allowed is None else set(allowed) - current_view_only_clusters()
 
 
 def set_allowed_clusters(clusters: Optional[set[str]]) -> None:
@@ -233,7 +267,13 @@ def check_tenant_permission(
         # No ACL means full access (Admin or Partner), except a change needing a grant above view
         # in a `default` another party also holds (console, files, credentials, power, snapshots).
         # Reads stay open.
-        return required_permission == "view" or not (default_is_view_only(cluster_id, project_name) and _is_change())
+        if required_permission == "view":
+            return True
+        # A View Only grant covers viewing alone, on a read too: a download or a credential reveal is
+        # a GET that asks for more.
+        if cluster_id in _view_only_clusters_var.get():
+            return False
+        return not (default_is_view_only(cluster_id, project_name) and _is_change())
 
     cluster_rules = acl.get(cluster_id)
     if not cluster_rules:
@@ -633,19 +673,32 @@ async def _resolve_user_org_names(
     return list(result.scalars().all())
 
 
-async def _ordered_org_ids_for_email(
-    user_email: str,
-    db: AsyncSession,
-) -> list[int]:
-    """Org IDs a user (by email) belongs to or created, owner (partner or admin) orgs first.
+class OrgRow(NamedTuple):
+    """An organization somebody belongs to or created."""
 
-    Shared by ``get_user_org_ids`` and ``reconcile_personal_clusters`` so the primary org that
-    owns a user's clusters is picked in one place.
-    """
+    id: int
+    name: str
+    source: str
+    created: bool
+    # The person's own member row; None when they only created the organization.
+    role: Optional[str] = None
+    invited_by: Optional[str] = None
+
+
+async def org_rows_for_email(user_email: str, db: AsyncSession) -> list[OrgRow]:
+    """Every active organization a user (by email) belongs to or created, lowest id first."""
     from app.models.db_models import Organization, OrganizationMember
 
     stmt = (
-        select(Organization.id, OrganizationMember.role, Organization.created_by)
+        select(
+            Organization.id,
+            Organization.name,
+            Organization.source,
+            Organization.created_by,
+            OrganizationMember.user_email,
+            OrganizationMember.role,
+            OrganizationMember.invited_by,
+        )
         .outerjoin(
             OrganizationMember,
             OrganizationMember.organization_id == Organization.id,
@@ -661,16 +714,25 @@ async def _ordered_org_ids_for_email(
     )
     result = await db.execute(stmt)
 
+    rows: dict[int, OrgRow] = {}
+    for org_id, name, source, created_by, member, role, invited_by in result.all():
+        # The creator's organization comes back once per member, so only their own row is read.
+        if member == user_email:
+            rows[org_id] = OrgRow(org_id, name, source, created_by == user_email, role, invited_by)
+        else:
+            rows.setdefault(org_id, OrgRow(org_id, name, source, True))
+    return [rows[org_id] for org_id in sorted(rows)]
+
+
+async def _ordered_org_ids_for_email(
+    user_email: str,
+    db: AsyncSession,
+) -> list[int]:
+    """Org IDs a user (by email) belongs to or created, owner (partner or admin) orgs first."""
     primary: list[int] = []
     secondary: list[int] = []
-    seen: set[int] = set()
-    for org_id, role, created_by in result.all():
-        if org_id in seen:
-            continue
-        seen.add(org_id)
-        is_owner = (role in ("partner", "admin")) or (created_by == user_email)
-        (primary if is_owner else secondary).append(org_id)
-
+    for row in await org_rows_for_email(user_email, db):
+        (primary if row.created or row.role in ("partner", "admin") else secondary).append(row.id)
     return primary + secondary
 
 
@@ -680,8 +742,8 @@ async def get_user_org_ids(
 ) -> list[int]:
     """The org IDs a user belongs to or created, owner (partner or admin) orgs first.
 
-    Uses the same role-agnostic membership predicate as ``get_user_allowed_clusters``, so the org
-    a cluster is bound to at registration cannot drift from cluster visibility and orphan it.
+    Uses the same role-agnostic membership predicate as ``get_user_allowed_clusters``. It says what
+    somebody belongs to, not who may receive their clusters (services/registration_organization.py).
     """
     return await _ordered_org_ids_for_email(user.email, db)
 
@@ -704,6 +766,16 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
         TenantPolicyRule,
     )
 
+    # important: provisioning makes the seller the creator of a new buyer's organization, so there the
+    # creator reaches only what was sold, never a cluster the buyer registered
+    # (cluster_parties.buyers_own_clusters). Without this a buyer's own server is the seller's too.
+    creator_reaches = and_(
+        Organization.created_by == user_email,
+        or_(
+            Organization.source != "orcahub",
+            and_(OrganizationCluster.registered_by.is_(None), OrganizationCluster.granted_by.is_(None)),
+        ),
+    )
     # important: a binding provisioning wrote for a sale (registered_by NULL on an OrcaHub
     # organization) exists only because a buyer bought something on that cluster, so it counts only
     # while the organization still has a live access rule there. Otherwise a buyer founder holding
@@ -740,7 +812,7 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
                     Organization.is_active == True,
                     or_(
                         OrganizationMember.user_email == user_email,
-                        Organization.created_by == user_email,
+                        creator_reaches,
                     ),
                     or_(
                         OrganizationCluster.registered_by.is_not(None),
@@ -831,7 +903,7 @@ async def org_to_hold_project_grant(
     # important: only an organization the user runs (created, or a partner row). A member row in an
     # organization the partner bought from would put the project's rule into that seller's own
     # dashboard policy, which only its runners may write.
-    runs = set(await cluster_parties.run_orgs(db, user_email))
+    runs = (await cluster_parties.orgs_run_on(db, user_email, {host}))[host]
     for org_id in ordered:
         if org_id in bound and org_id in runs:
             return org_id
@@ -1059,20 +1131,15 @@ async def partner_projects_on(db: AsyncSession, email: str, cluster_ids: Iterabl
     (services/key_party_bound.py) are this one function, so the two cannot drift. `default` is
     always in the set; whether it may be changed is the view-only rule's question.
     """
-    from app.models.db_models import (
-        OrganizationCluster,
-        OrganizationMember,
-        TenantAccessPolicy,
-        TenantPolicyAssignment,
-        TenantPolicyRule,
-    )
+    from app.models.db_models import OrganizationMember, TenantPolicyAssignment
 
     # important: the organizations the partner runs (created, or a partner row), not every
     # membership. A member row in an organization the partner bought from would otherwise lift the
     # bound to whatever that seller's policies name on its own cluster.
     from app.services import cluster_parties
 
-    org_ids = set(await cluster_parties.run_orgs(db, email))
+    wanted = set(cluster_ids)
+    org_ids = await cluster_parties.orgs_run_on(db, email, wanted)
     # Policies assigned to the caller's own member rows count too: a teammate added from the
     # dashboard holds a member row, runs nothing, and is given its projects by assignment. The
     # seller's other policies stay out.
@@ -1085,43 +1152,63 @@ async def partner_projects_on(db: AsyncSession, email: str, cluster_ids: Iterabl
             or_(TenantPolicyAssignment.expires_at.is_(None), TenantPolicyAssignment.expires_at > now),
         )
     )
-    mapping: dict[str, set[str]] = {}
-    for cluster_id in sorted(set(cluster_ids)):
-        allowed = {"default"}
-        stmt = (
-            select(TenantPolicyRule.project_name)
-            .join(
-                TenantAccessPolicy,
-                TenantAccessPolicy.id == TenantPolicyRule.policy_id,
-            )
-            .join(
-                OrganizationCluster,
-                and_(
-                    OrganizationCluster.organization_id
-                    == TenantAccessPolicy.organization_id,
-                    OrganizationCluster.cluster_id == TenantPolicyRule.cluster_id,
-                ),
-            )
-            .where(
-                and_(
-                    TenantPolicyRule.cluster_id == cluster_id,
-                    or_(
-                        TenantAccessPolicy.organization_id.in_(sorted(org_ids)),
-                        TenantPolicyRule.policy_id.in_(assigned),
-                    ),
-                )
-            )
-            .distinct()
-        )
-        named = set((await db.execute(stmt)).scalars().all())
-        # important: '*' does not lift the bound. project_name defaults to '*' on the model and
-        # the create schema, so any organization with a single tenant policy for this cluster
-        # would be unrestricted. A wildcard also cannot say which projects belong to this
-        # organization; on a cluster shared with another org it names theirs too.
-        allowed |= {n for n in named if n and n != "*"}
-        mapping[cluster_id] = allowed
+    return {
+        cluster_id: await projects_named_for(db, cluster_id, org_ids[cluster_id], also_policies=assigned)
+        for cluster_id in sorted(wanted)
+    }
 
-    return mapping
+
+async def projects_named_for(
+    db: AsyncSession, cluster_id: str, org_ids: Iterable[int], *, also_policies: Optional[Any] = None
+) -> set[str]:
+    """`default` plus every project the policies of these organizations name on a cluster they hold."""
+    from app.models.db_models import OrganizationCluster, TenantAccessPolicy, TenantPolicyRule
+
+    whose = TenantAccessPolicy.organization_id.in_(sorted(set(org_ids)))
+    if also_policies is not None:
+        whose = or_(whose, TenantPolicyRule.policy_id.in_(also_policies))
+    stmt = (
+        select(TenantPolicyRule.project_name)
+        .join(TenantAccessPolicy, TenantAccessPolicy.id == TenantPolicyRule.policy_id)
+        .join(
+            OrganizationCluster,
+            and_(
+                OrganizationCluster.organization_id == TenantAccessPolicy.organization_id,
+                OrganizationCluster.cluster_id == TenantPolicyRule.cluster_id,
+            ),
+        )
+        .where(TenantPolicyRule.cluster_id == cluster_id, whose)
+        .distinct()
+    )
+    named = set((await db.execute(stmt)).scalars().all())
+    # important: '*' does not lift the bound. project_name defaults to '*' on the model and the
+    # create schema, so any organization with a single tenant policy for this cluster would be
+    # unrestricted. A wildcard also cannot say which projects belong to this organization; on a
+    # cluster shared with another org it names theirs too.
+    return {"default"} | {name for name in named if name and name != "*"}
+
+
+def own_name_rows_to_settle(user_email: str) -> tuple[Any, ...]:
+    """The conditions for this person's own-name rows that a reconcile moves or drops.
+
+    A cluster they chose to keep is none of its business, until they gave that cluster to an
+    organization themselves: then the own-name row is only left over beside the organization's.
+    """
+    from app.models.db_models import OrganizationCluster
+
+    given = aliased(OrganizationCluster)
+    return (
+        OrganizationCluster.organization_id.is_(None),
+        OrganizationCluster.registered_by == user_email,
+        or_(
+            OrganizationCluster.own_name_chosen.is_(False),
+            select(given.id).where(
+                given.cluster_id == OrganizationCluster.cluster_id,
+                given.organization_id.is_not(None),
+                given.registered_by == user_email,
+            ).exists(),
+        ),
+    )
 
 
 async def reconcile_personal_clusters(
@@ -1133,16 +1220,21 @@ async def reconcile_personal_clusters(
     # consulted. An integration push passes the one org its key claimed.
     organization_id: Optional[int] = None,
 ) -> int:
-    """Bind a user's still-unbound (organization_id NULL) clusters to their primary org.
+    """Bind a user's still-unbound (organization_id NULL) clusters to an org they created.
+
+    important: only one they created (services/registration_organization.py). A row somebody else
+    wrote, a partner row included, would hand their clusters to whoever runs that org. A cluster they
+    chose to keep under their own name never moves, whichever org the caller names.
 
     Called once a partner is linked to an org (it creates an API key, or its org is synced from
     OrcaHub), so clusters it registered earlier become visible to org-mates and eligible for
     tenant policies and webhooks.
 
-    Idempotent: filtered on ``organization_id IS NULL``, and returns 0 when the user has no org
-    or no unbound clusters. A row whose cluster is already bound to the primary org is deleted
-    rather than duplicated (uq_org_cluster). The rebind is a plain UPDATE on a standalone row,
-    never routed through ``Organization.clusters``, so the delete-orphan cascade cannot fire.
+    Idempotent: filtered on ``organization_id IS NULL``, and returns 0 when the user created no org
+    or has no such cluster. A row whose cluster is already bound to the primary org is deleted
+    rather than duplicated (uq_org_cluster), and so is a kept one they gave to any org. The rebind
+    is a plain UPDATE on a standalone row, never routed through ``Organization.clusters``, so the
+    delete-orphan cascade cannot fire.
     """
     from app.models.db_models import OrganizationCluster
     from app.services.shared_cluster_audit import (
@@ -1150,36 +1242,45 @@ async def reconcile_personal_clusters(
         serialize_cluster_share,
     )
 
-    if organization_id is not None:
-        primary = organization_id
-    else:
-        org_ids = await _ordered_org_ids_for_email(user_email, db)
-        if not org_ids:
-            return 0
-        primary = org_ids[0]
-
     # PostgreSQL transaction advisory locks live until the commit below. Acquire several
     # cluster locks in one deterministic order so two concurrent reconciliations cannot form
     # an A-then-B / B-then-A deadlock.
     rows = sorted(
         (
             await db.execute(
-                select(OrganizationCluster).where(
-                    OrganizationCluster.organization_id.is_(None),
-                    OrganizationCluster.registered_by == user_email,
-                )
+                select(OrganizationCluster).where(*own_name_rows_to_settle(user_email))
             )
         ).scalars().all(),
         key=lambda row: (row.cluster_id, row.id or 0),
     )
     if not rows:
         return 0
+    if organization_id is not None:
+        primary = organization_id
+    else:
+        from app.services.registration_organization import created_organization
+
+        created = await created_organization(db, user_email)
+        if created is None:
+            return 0
+        primary = created
     # Read before the commit below expires the rows (and drops the deleted ones).
     touched = sorted({row.cluster_id for row in rows})
 
     rebound = 0
-    for row in rows:
-        async with serialize_cluster_share(db, row.cluster_id):
+    for row_id, cluster_id in [(row.id, row.cluster_id) for row in rows]:
+        async with serialize_cluster_share(db, cluster_id):
+            # important: read again under the lock. A registration that held it may have kept the
+            # cluster or moved it since, and the row from before would undo that.
+            row = (
+                await db.execute(
+                    select(OrganizationCluster)
+                    .where(OrganizationCluster.id == row_id, *own_name_rows_to_settle(user_email))
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                continue
             already_bound = (
                 await db.execute(
                     select(OrganizationCluster.id).where(
@@ -1188,7 +1289,7 @@ async def reconcile_personal_clusters(
                     )
                 )
             ).scalar_one_or_none()
-            if already_bound is not None:
+            if already_bound is not None or row.own_name_chosen:
                 # No new identity is created. Drop the obsolete ambiguous row without daemon I/O.
                 await db.delete(row)
             else:
@@ -1346,6 +1447,31 @@ async def _default_view_only(
     return frozenset(await cluster_parties.default_view_only_clusters(db, user.email or "", allowed))
 
 
+async def _open_view_only_clusters(user: "AuthenticatedUser", db: AsyncSession) -> None:
+    """Add the clusters this Partner was given View Only on, to a request that reads.
+
+    important: runs last, on the scope the caller's own rights set, so a cluster they reach another way
+    keeps its own rules. On a change the clusters are only remembered, for the refusal to explain.
+    """
+    from app.core.rbac import Role, get_highest_role, resolve_roles
+    from app.core.view_only import viewer_projects
+
+    _view_only_clusters_var.set(frozenset())
+    allowed = _allowed_clusters_var.get(None)
+    if allowed is None or db is None or get_highest_role(resolve_roles(user)) != Role.PARTNER:
+        return
+    grants = await viewer_projects(db, user.email or "", besides=allowed)
+    if not grants:
+        return
+    _view_only_clusters_var.set(frozenset(grants))
+    if _is_change():
+        return
+    _allowed_clusters_var.set(allowed | grants.keys())
+    bounds = {cluster: projects for cluster, projects in grants.items() if projects is not None}
+    own = {c: p for c, p in (_visible_projects_var.get(None) or {}).items() if c not in grants}
+    _visible_projects_var.set({**own, **bounds} or None)
+
+
 def purchase_only_clusters() -> frozenset:
     """For this request: the clusters a Partner reaches only through purchases."""
     return _purchase_only_clusters_var.get()
@@ -1376,6 +1502,7 @@ async def org_scope_dependency(
     _interactive_var.set(False)
     _read_only_clusters_var.set(frozenset())
     _default_view_only_var.set(frozenset())
+    _view_only_clusters_var.set(frozenset())
     if user is None:
         # Dev mode: no filter.
         _allowed_clusters_var.set(None)
@@ -1406,6 +1533,7 @@ async def org_scope_dependency(
 
     # A Tenant is narrowed to the clusters its ACL grants; an empty ACL means an empty scope.
     _allowed_clusters_var.set(_narrow_by_tenant_acl(allowed, acl))
+    await _open_view_only_clusters(user, db)
 
     # Org names for the audit log.
     from app.core.request_context import get_request_context
@@ -1429,6 +1557,7 @@ def set_org_scope_for_key_socket(host: str, project: str) -> None:
     _read_only_clusters_var.set(frozenset())
     _purchase_only_clusters_var.set(frozenset())
     _default_view_only_var.set(frozenset())
+    _view_only_clusters_var.set(frozenset())
 
 
 async def set_org_scope_for_ws(user: Optional["AuthenticatedUser"], *, interactive: bool = False) -> None:
@@ -1440,6 +1569,7 @@ async def set_org_scope_for_ws(user: Optional["AuthenticatedUser"], *, interacti
     _interactive_var.set(interactive)
     _read_only_clusters_var.set(frozenset())
     _default_view_only_var.set(frozenset())
+    _view_only_clusters_var.set(frozenset())
     if user is None:
         _allowed_clusters_var.set(None)
         _tenant_acl_var.set(None)
@@ -1479,6 +1609,7 @@ async def set_org_scope_for_ws(user: Optional["AuthenticatedUser"], *, interacti
         # important: the same narrowing as the HTTP dependency, through the same helper, so the
         # console, terminal and events sockets cannot drift from it.
         _allowed_clusters_var.set(_narrow_by_tenant_acl(allowed, acl))
+        await _open_view_only_clusters(user, db)
 
         # Org names for the audit log.
         from app.core.request_context import get_request_context

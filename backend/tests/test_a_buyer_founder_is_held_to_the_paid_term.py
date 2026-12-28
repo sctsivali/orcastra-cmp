@@ -162,7 +162,7 @@ async def test_the_bind_route_refuses_it(monkeypatch) -> None:
     async def owned(_user, _db):
         return {"sold"}
 
-    async def runs(*_args):
+    async def runs(*_args, **_kwargs):
         return True
 
     monkeypatch.setattr(organizations, "OrganizationService", _Svc)

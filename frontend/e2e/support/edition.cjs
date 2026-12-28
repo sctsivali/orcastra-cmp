@@ -9,15 +9,17 @@ const path = require("node:path");
 
 const EDITION_SOURCE = path.join(__dirname, "..", "..", "src", "lib", "edition.ts");
 
-function readEdition() {
+function readConstant(name, value) {
   const match = readFileSync(EDITION_SOURCE, "utf8").match(
-    /^export const EDITION(?::\s*string)?\s*=\s*"([a-z][a-z0-9_]*)";$/m,
+    new RegExp(`^export const ${name}(?::\\s*string)?\\s*=\\s*"(${value})";$`, "m"),
   );
-  if (!match) throw new Error(`${EDITION_SOURCE} no longer declares EDITION as a string literal`);
+  if (!match) throw new Error(`${EDITION_SOURCE} no longer declares ${name} as a string literal`);
   return match[1];
 }
 
-const EDITION = readEdition();
+const EDITION = readConstant("EDITION", "[a-z][a-z0-9_]*");
+// Where this edition answers access requests, so one spec covers the panel on every edition.
+const ACCESS_REQUESTS_HREF = readConstant("ACCESS_REQUESTS_HREF", "/[^\"]+");
 
 function editionModule(name) {
   if (EDITION === "full") return null;
@@ -25,4 +27,4 @@ function editionModule(name) {
   return existsSync(file) ? require(file) : null;
 }
 
-module.exports = { EDITION, editionModule };
+module.exports = { EDITION, ACCESS_REQUESTS_HREF, editionModule };

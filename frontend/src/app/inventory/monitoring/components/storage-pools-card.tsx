@@ -15,6 +15,7 @@ import { useByteFormat } from "@/hooks/use-byte-format";
 import { formatLabel } from "@/lib/utils";
 import { usageLevel, usagePercent } from "@/lib/usage-tone";
 import type { StoragePoolMetrics } from "@/types/api";
+import { EmptyPoolsIllustration } from "@/components/illustrations/scenes/onboarding";
 
 interface StoragePoolsCardProps {
   pools: StoragePoolMetrics[];
@@ -119,6 +120,7 @@ export function StoragePoolsCard({ pools, selectedNode, labelOf }: StoragePoolsC
         {rows.length === 0 ? (
           <EmptyState
             icon={Database}
+            illustration={EmptyPoolsIllustration}
             title="No storage pools"
             description={
               scopeLabel

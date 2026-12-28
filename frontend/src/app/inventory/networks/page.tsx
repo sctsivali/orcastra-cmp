@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -46,6 +47,7 @@ import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { networkStatusDisplay } from "@/lib/resource-status";
 import { NetworksIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** One key for a row and for the create dialog's report of what it made. */
 const networkRowKey = (n: { node?: string | null; project?: string | null; name: string }) =>
@@ -232,7 +234,7 @@ function NetworksContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh networks"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/networks", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Only Partner+ can create; the dialog is mounted for them alone and guards
@@ -289,7 +291,7 @@ function NetworksContent() {
                 <TableEmptyRow
                   colSpan={columnCount}
                   icon={NetworkIcon}
-                  illustration={filters.activeFilterCount > 0 ? undefined : NetworksIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : NetworksIllustration}
                   title={filters.activeFilterCount > 0 ? "No networks found" : "No networks yet"}
                   description={
                     filters.activeFilterCount > 0

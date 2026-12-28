@@ -39,6 +39,7 @@ from app.services.monitoring_usage import (
     select_consumers,
     summary as usage_summary,
 )
+from app.services.lxd import status_share
 from app.services.lxd.cpu_allocation import allocation_ratio
 from app.services.lxd_service import (
     LXDService,
@@ -117,6 +118,10 @@ COLLECTED_SCOPE_KEY = "dashboard:scope=all"
 COLLECTED_DASHBOARD_TTL = 120
 
 
+# A dashboard built from older statuses is still kept this long, so one page's reads share it.
+_MIN_FRESH_SECONDS = 5
+
+
 def _dashboard_ttl(scope_key: str) -> int:
     return COLLECTED_DASHBOARD_TTL if scope_key == COLLECTED_SCOPE_KEY else _DASHBOARD_CACHE_TTL
 
@@ -162,7 +167,12 @@ async def get_monitoring_dashboard(
 
         # The fleet's instances and every cluster's status, in parallel, each status read
         # bounded on its own (services/monitoring_sweep.py).
-        fleet = await read_fleet(lxd_service, timer)
+        read_started, capacity_before = time.time(), status_share.generation(cache)
+        # A visitor's own dashboard takes the statuses the collector just read; a forced one never.
+        known, known_at = ({}, None) if fresh else status_share.take(cache, lxd_service.get_node_names())
+        fleet = await read_fleet(lxd_service, timer, known)
+        if scope_key == COLLECTED_SCOPE_KEY and not known:
+            status_share.publish(cache, fleet.statuses, started=read_started, before=capacity_before)
         all_vms, connected_nodes = fleet.vms, fleet.connected
         node_statuses_list = fleet.statuses
         # An unreadable registry with nothing known is not a fleet of zeros. The background
@@ -387,7 +397,8 @@ async def get_monitoring_dashboard(
         elapsed_time = time.time() - start_time
         
         response = MonitoringDashboardResponse(
-            timestamp=datetime.now(timezone.utc),
+            # The oldest reading in the body, so shared statuses are not shown as current.
+            timestamp=datetime.fromtimestamp(known_at, timezone.utc) if known_at else datetime.now(timezone.utc),
             
             # Cluster Overview
             total_nodes=len(node_statuses_list),
@@ -462,6 +473,8 @@ async def get_monitoring_dashboard(
         # would only keep host figures at rest under its key.
         if (
             connected_nodes
+            # A point is stamped now, and shared statuses are up to a sweep old.
+            and not known
             and not tenant_acl_active()
             and _resource_generation(cache, _MONITORING_CACHE_KIND) == monitoring_generation
             and claim_history_slot(
@@ -507,11 +520,11 @@ async def get_monitoring_dashboard(
         # refused by swr.serve through the monitoring generation.
         if not connected_nodes:
             logger.warning("Not caching monitoring dashboard: no cluster answered")
-        return Built(
-            value=response,
-            body=response.model_dump(),
-            fresh_for=_dashboard_ttl(scope_key) if connected_nodes else None,
-        )
+        # Shared statuses have used up part of the TTL already.
+        ttl = _dashboard_ttl(scope_key)
+        if known_at is not None:
+            ttl = max(_MIN_FRESH_SECONDS, ttl - int(time.time() - known_at))
+        return Built(value=response, body=response.model_dump(), fresh_for=ttl if connected_nodes else None)
 
     # The collector rebuilds through here with fresh=True every cycle. swr.serve reads the cache
     # before any lock, so a reader never waits behind that rebuild; only a real miss or another

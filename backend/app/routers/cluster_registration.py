@@ -5,7 +5,7 @@ re-pin certificates, and deregister. Vault holds each cluster's record and certi
 
 import logging
 import asyncio
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -17,6 +17,8 @@ from app.models.schemas import (
     CertificateRegenerateRequest,
     ClusterRegisterRequest,
     ClusterRegisterResponse,
+    RegistrationOrganizations,
+    RegistrationPlace,
     ClusterAuthCheckRequest,
     ClusterAuthCheckResponse,
     ClusterInfo,
@@ -55,7 +57,7 @@ from app.core.type_utils import (
     resolve_cluster_type,
     resolve_clustered,
 )
-from app.services import cluster_generations
+from app.services import cluster_generations, registration_organization, same_server
 from app.services.cluster_records import forget_cluster_records
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.activity_logger import get_activity_logger
@@ -63,6 +65,7 @@ from app.services.registration_budget import spend_registration_budget
 from app.services.lxd_certs import lifetime as cert_lifetime
 from app.services.lxd_certs import pending as pending_certs
 from app.services.lxd_certs import trust_cleanup
+from app.services.lxd_certs.pinning import CONFIRMED_FIELD
 from app.services.lxd_certs.storage import stored_location, stored_location_fields
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR
 from app.services.lxd_certs import trust_cleanup_store as trust_store
@@ -152,6 +155,17 @@ def _owns_a_binding(rows, org_ids, email: str) -> bool:
     )
 
 
+async def _orgs_that_may_own(db: AsyncSession, cluster_id: str, user: AuthenticatedUser) -> List[int]:
+    """The caller's organizations, without a buyer's that registered this cluster for itself."""
+    from app.core.org_scope import get_user_org_ids
+    from app.services.cluster_parties import buyers_own_clusters
+
+    buyers_own = await buyers_own_clusters(db, user.email)
+    return [
+        org_id for org_id in await get_user_org_ids(user, db) if cluster_id not in buyers_own.get(org_id, ())
+    ]
+
+
 async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: AuthenticatedUser) -> bool:
     """Whether this register call is the cluster's owner (or an Admin) registering it again.
 
@@ -162,7 +176,6 @@ async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: A
     """
     from sqlalchemy import select as sa_select
 
-    from app.core.org_scope import get_user_org_ids
     from app.core.rbac import Role, get_highest_role, resolve_roles
     from app.models.db_models import Organization, OrganizationCluster
 
@@ -177,15 +190,17 @@ async def _continues_its_registration(db: AsyncSession, cluster_id: str, user: A
         return False
     if get_highest_role(resolve_roles(user)) == Role.ADMIN:
         return True
-    return _owns_a_binding(rows, await get_user_org_ids(user, db), user.email)
+    return _owns_a_binding(rows, await _orgs_that_may_own(db, cluster_id, user), user.email)
 
 
 async def _guard_registration_binding(
     db: AsyncSession,
     cluster_id: str,
     user: AuthenticatedUser,
-) -> list[int]:
-    """Audit a prospective additional owner before any Vault mutation.
+    organization_id: Optional[int] = None,
+    own_name: bool = False,
+) -> registration_organization.Destination:
+    """Where the cluster will belong, after auditing a prospective additional owner.
 
     The caller holds the cluster configuration lock until the later binding commit. Keeping the
     write after Vault metadata means a failed remote preparation cannot silently add an
@@ -194,12 +209,11 @@ async def _guard_registration_binding(
 
     from sqlalchemy import select as sa_select
 
-    from app.core.org_scope import get_user_org_ids
     from app.core.rbac import Role, get_highest_role, resolve_roles
     from app.models.db_models import Organization, OrganizationCluster
 
-    org_ids = await get_user_org_ids(user, db)
-    prospective_org = org_ids[0] if org_ids else None
+    org_ids = await _orgs_that_may_own(db, cluster_id, user)
+    offered = await registration_organization.places(db, user.email)
 
     rows = (
         await db.execute(
@@ -207,11 +221,18 @@ async def _guard_registration_binding(
                 OrganizationCluster.organization_id,
                 OrganizationCluster.registered_by,
                 Organization.source,
+                Organization.name,
+                OrganizationCluster.own_name_chosen,
             )
             .outerjoin(Organization, Organization.id == OrganizationCluster.organization_id)
             .where(OrganizationCluster.cluster_id == cluster_id)
         )
     ).all()
+    chosen = registration_organization.choose(
+        offered, organization_id, own_name,
+        already_own=registration_organization.holds_own_name(rows, user.email),
+    )
+    own_name_chosen = own_name and offered.leaves_a_choice
     if not rows:
         # important: an id still in the Vault registry with no binding is an orphan. Registering it
         # again would rewrite its endpoint and certificate for whoever still uses it, so only an
@@ -233,7 +254,9 @@ async def _guard_registration_binding(
                         "An administrator can register it again."
                     ),
                 )
-        return org_ids
+        return registration_organization.Destination(
+            registration_organization.settled(chosen), offered, own_name_chosen
+        )
     owns_existing_identity = _owns_a_binding(rows, org_ids, user.email)
     if (
         get_highest_role(resolve_roles(user)) != Role.ADMIN
@@ -241,26 +264,33 @@ async def _guard_registration_binding(
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This cluster is already owned by another organization.",
+            # The code lets the page offer to ask the people who run it (routers/cluster_access.py).
+            detail={
+                "error": "cluster_owned_by_another",
+                "message": "This cluster is already owned by another organization.",
+            },
         )
     # important: a registration rewrites the cluster's endpoint and certificate for every holder, and
     # owns_existing_identity counts any membership. A tenant row never owns a cluster, so registering
     # one that exists needs the whole cluster through the caller's party (core/whole_cluster_access).
     await refuse_unless_the_party_holds_it_whole(cluster_id, db, user)
-    if prospective_org is not None and any(row[0] == prospective_org for row in rows):
-        return org_ids
-    if prospective_org is None and any(row[0] is None for row in rows):
-        # The registration flow refuses a second unbound claimant, so no owner identity is
-        # created and there is no share transition to audit.
-        return org_ids
+    place = registration_organization.keep_the_holder(
+        chosen, offered, rows, email=user.email, asked=own_name or organization_id is not None,
+        kept=any(row[0] is None and row[4] for row in rows),
+    )
+    destination = registration_organization.Destination(place, offered, own_name_chosen)
+    if any(row[0] == place.organization_id for row in rows):
+        # Nothing is added: the organization holds it already, or the registration flow refuses a
+        # second unbound claimant. No owner identity is created and there is nothing to audit.
+        return destination
 
     await assert_cluster_safe_to_share(
         db,
         cluster_id,
-        prospective_organization_id=prospective_org,
+        prospective_organization_id=place.organization_id,
         prospective_registered_by=user.email,
     )
-    return org_ids
+    return destination
 
 
 async def _lifetime_plan(choice: Any, cert_manager: LXDCertificateManager) -> cert_lifetime.LifetimePlan:
@@ -290,6 +320,29 @@ async def certificate_lifetimes(
         return await cert_lifetime.run(cert_lifetime.options, cert_manager.vault, label="cert.lifetime.options")
     except cert_lifetime.LifetimeRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get(
+    "/registration-organizations",
+    response_model=RegistrationOrganizations,
+    summary="Organizations a new cluster can belong to",
+    description=(
+        "Where the caller may register a cluster and where it goes when the request names nothing. An entry "
+        "without an id is the caller's own name. There is no default for a partner of an organization they "
+        "did not create: they have to say."
+    ),
+)
+async def registration_organizations(
+    response: Response,
+    _rbac: AuthenticatedUser = Depends(require_partner()),
+    db: AsyncSession = Depends(get_db),
+) -> RegistrationOrganizations:
+    response.headers["Cache-Control"] = "no-store"
+    offered = await registration_organization.places(db, _rbac.email)
+    return RegistrationOrganizations(
+        default=RegistrationPlace(**vars(offered.default)) if offered.default else None,
+        options=[RegistrationPlace(**vars(place)) for place in offered.options],
+    )
 
 
 @router.post(
@@ -327,15 +380,20 @@ async def register_cluster(
         cluster_id = request.cluster_id
         # The lifetime is checked before anything is written, so a refused one registers nothing.
         lifetime_plan = await _lifetime_plan(request.certificate_lifetime, cert_manager)
+        # Before the lock below, which would otherwise keep a database connection while a server
+        # somebody typed takes its time.
+        server = await same_server.look(request.endpoint, _rbac)
 
         try:
             pending_serialization = serialize_cluster_share(db, cluster_id)
             await pending_serialization.__aenter__()
             share_serialization = pending_serialization
-            org_ids = await _guard_registration_binding(
+            destination = await _guard_registration_binding(
                 db,
                 cluster_id,
                 _rbac,
+                request.organization_id,
+                request.own_name,
             )
         except SharedClusterGuardError as exc:
             raise HTTPException(
@@ -343,21 +401,24 @@ async def register_cluster(
                 detail=exc.as_detail(),
             ) from exc
 
+        await same_server.hold(db, server)
+        registered = await same_server.registered_clusters(cert_manager)
+        server_fields = await same_server.refuse_a_second_registration(
+            db, _rbac, cert_manager,
+            cluster_id=cluster_id,
+            server=server,
+            registered=registered,
+            confirmed=request.same_server_confirmed,
+        )
+
         # Which registration this is (services/cluster_generations.py), in this transaction and
         # under the share lock. An id the registry lists right now, registered again by its owner
         # or an Admin (ex; a new endpoint), keeps its registration and every API key grant made
         # for it. Anything else starts a new one, which no earlier grant reaches.
-        # important: from Vault itself. A remembered registry could call a deregistered id live.
-        read = await asyncio.to_thread(cert_manager.read_registry, False)
-        if getattr(read, "source", None) != "vault":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="The cluster registry could not be read. Try again in a moment.",
-            )
         await cluster_generations.begin_registration(
             db,
             cluster_id,
-            live=cluster_id in set(read.cluster_ids)
+            live=cluster_id in registered
             and await _continues_its_registration(db, cluster_id, _rbac),
         )
         
@@ -384,7 +445,8 @@ async def register_cluster(
             zone=request.zone or "",
             cluster_type=cluster_type,
             merchant_id=request.merchant_id or "",
-            location=location_data
+            location=location_data,
+            server=server_fields,
         )
         
         # Also save to node metadata store for quick access
@@ -396,49 +458,62 @@ async def register_cluster(
         # Save empty secrets (for compatibility)
         cert_manager.save_cluster_secrets(cluster_id=cluster_id, trust_password=None)
         
-        # Step 2b: bind the cluster to the registrant's organization so it appears in org-scoped
-        # queries. Runs before cache invalidation so the binding exists when caches repopulate.
-        # important: use the same membership predicate as cluster visibility (get_user_org_ids),
-        # so the binding cannot drift from the scope query.
-        org_bind_warning: Optional[str] = None
+        # Step 2b: record who holds the cluster, so it appears in org-scoped queries. Runs before
+        # cache invalidation so the binding exists when caches repopulate.
+        place = destination.place
+        under_own_name = False
         try:
             from sqlalchemy import select as sa_select
             from app.models.db_models import OrganizationCluster
 
-            if org_ids:
-                # Bind to the primary org, once.
-                primary_org_id = org_ids[0]
+            if place.organization_id is not None:
                 existing = await db.execute(
                     sa_select(OrganizationCluster.id).where(
-                        OrganizationCluster.organization_id == primary_org_id,
+                        OrganizationCluster.organization_id == place.organization_id,
                         OrganizationCluster.cluster_id == cluster_id,
                     )
                 )
                 if not existing.scalar_one_or_none():
-                    db.add(OrganizationCluster(
-                        organization_id=primary_org_id,
-                        cluster_id=cluster_id,
-                        registered_by=_rbac.email,
-                    ))
+                    unbound = (
+                        await db.execute(
+                            sa_select(OrganizationCluster).where(
+                                OrganizationCluster.organization_id.is_(None),
+                                OrganizationCluster.cluster_id == cluster_id,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if unbound is not None and unbound.registered_by == _rbac.email:
+                        # Their own name becomes the organization. A row beside it would leave them
+                        # a second holder, and the others who run it without the whole cluster.
+                        unbound.organization_id = place.organization_id
+                        unbound.own_name_chosen = False
+                    else:
+                        db.add(OrganizationCluster(
+                            organization_id=place.organization_id,
+                            cluster_id=cluster_id,
+                            registered_by=_rbac.email,
+                        ))
                     logger.info(
-                        f"Auto-bound cluster {cluster_id} to org {primary_org_id} "
+                        f"Bound cluster {cluster_id} to org {place.organization_id} "
                         f"for user {_rbac.email}"
                     )
             else:
-                # A partner with no synced org yet still records ownership (org_id NULL), so the
-                # registrant can see and grant API-key access to their own cluster;
-                # reconcile_personal_clusters binds it to their org once it is synced.
+                # Under the registrant's own name (org_id NULL), so they can see the cluster and
+                # grant API-key access to it. reconcile_personal_clusters binds it to an org once they
+                # run one, unless they chose to keep it from one.
                 # important: filter on exactly the columns of uq_org_cluster_null, a partial
                 # unique index on cluster_id where organization_id IS NULL. Filtering on
                 # registered_by too would miss a row another user holds, and the INSERT would
                 # then violate the index.
                 existing = await db.execute(
-                    sa_select(OrganizationCluster.registered_by).where(
+                    sa_select(OrganizationCluster).where(
                         OrganizationCluster.organization_id.is_(None),
                         OrganizationCluster.cluster_id == cluster_id,
                     )
                 )
-                holder = existing.scalar_one_or_none()
+                own_row = existing.scalar_one_or_none()
+                holder = own_row.registered_by if own_row is not None else None
+                under_own_name = holder is None or holder == _rbac.email
                 if holder is not None and holder != _rbac.email:
                     logger.warning(
                         f"Cluster {cluster_id} already has unbound ownership recorded for "
@@ -449,16 +524,14 @@ async def register_cluster(
                         organization_id=None,
                         cluster_id=cluster_id,
                         registered_by=_rbac.email,
+                        own_name_chosen=destination.own_name_chosen,
                     ))
                     logger.info(
                         f"Recorded unbound ownership of cluster {cluster_id} "
-                        f"for user {_rbac.email} (no organization yet)"
+                        f"for user {_rbac.email} (own name)"
                     )
-                org_bind_warning = (
-                    "Cluster registered and visible to you. Your account is not linked "
-                    "to an organization yet - complete the OrcaHub integration to assign "
-                    "it to your organization."
-                )
+                elif destination.own_name_chosen:
+                    own_row.own_name_chosen = True
             # Commit even when the binding already existed. PostgreSQL transaction advisory
             # locks are released only at transaction end, and configuration writes must not
             # remain blocked during certificate generation after ownership is settled.
@@ -488,6 +561,9 @@ async def register_cluster(
         if cache:
             cache.invalidate_resource_cache("clusters", "regions")
             cache.invalidate_capacity_cache()
+            # A reused id must not open on the lists its previous registration left, should the
+            # clearance at deregistration have failed.
+            cache.invalidate_cluster_reachability(cluster_id)
             # The cluster list also reads the vault_list cache.
             vault_list_path = settings.vault_clusters_path.replace("/data/", "/metadata/")
             cache.delete("vault_list", vault_list_path)
@@ -542,8 +618,9 @@ async def register_cluster(
             )
             if issued_lifetime is not None and issued_lifetime.shortened:
                 register_message = f"{register_message} {cert_lifetime.shortened_notice(issued_lifetime)}"
-            if org_bind_warning:
-                register_message = f"{register_message} {org_bind_warning}"
+            whose = destination.sentence(under_own_name=under_own_name)
+            if whose:
+                register_message = f"{register_message} {whose}"
 
             activity_logger.log_activity(
                 action="cluster.register",
@@ -558,7 +635,8 @@ async def register_cluster(
                     "cluster_type": cluster_type,
                     "certificate_generated": True,
                     **(cert_lifetime.audit_fields(issued_lifetime) if issued_lifetime is not None else {}),
-                }
+                },
+                target_organization_id=place.organization_id,
             )
             
             return ClusterRegisterResponse(
@@ -570,6 +648,9 @@ async def register_cluster(
                 trust_added=False,
                 certificate=certificate_pem,
                 cluster_type=cluster_type,
+                organization_id=place.organization_id,
+                organization_name=place.name,
+                own_name=under_own_name,
                 **(cert_lifetime.response_fields(issued_lifetime) if issued_lifetime is not None else {}),
             )
                 
@@ -635,7 +716,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
     """Blocking. Probe the cluster and, when it trusts the certificate, record what it is."""
     # use_breaker=False: an operator-initiated check probes for real rather than replay a
     # 60-second-old failure.
-    auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False)
+    auth_probe = cert_manager.probe_connection(cluster_id, use_breaker=False, identify=True)
     connected, message = auth_probe.trusted, auth_probe.message
     
     if connected:
@@ -665,8 +746,10 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                 
                 # Update metadata in Vault and node_metadata store
                 settings = get_settings()
+                # important: uncached. The whole record is written back below, and an older body
+                # would undo what a registration recorded about its server a moment ago.
                 vault_metadata = cert_manager.vault.vault_read(
-                    f"{settings.vault_clusters_path}/{cluster_id}/metadata"
+                    f"{settings.vault_clusters_path}/{cluster_id}/metadata", use_cache=False
                 )
                 current_type = vault_metadata.get("type")
                 current_clustered = vault_metadata.get("clustered")
@@ -683,6 +766,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                     current_type != detected_type
                     or current_clustered != final_clustered
                     or current_endpoint != clean_endpoint
+                    or vault_metadata.get(CONFIRMED_FIELD) != (auth_probe.certificate or "")
                 ):
                     logger.info(
                         f"Updating cluster metadata for {cluster_id}: "
@@ -691,6 +775,7 @@ def _authenticate_cluster(cluster_id: str, cert_manager: LXDCertificateManager) 
                     )
                     vault_metadata["type"] = detected_type
                     vault_metadata["clustered"] = final_clustered
+                    vault_metadata[CONFIRMED_FIELD] = auth_probe.certificate or ""
                     # Heal a stored endpoint with a trailing slash while the record is being
                     # written; the probe normalizes on read anyway.
                     vault_metadata["endpoint"] = clean_endpoint

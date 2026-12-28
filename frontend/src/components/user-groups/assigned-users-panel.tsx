@@ -31,6 +31,8 @@ import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { TenantAccessDialog } from "@/components/tenant-access-dialog";
+import { EndedAccessNotice } from "@/components/user-groups/ended-access-notice";
+import { MemberRemovalsNotice } from "@/components/user-groups/member-removals-notice";
 import { ResetIdentityDialog } from "@/components/user-groups/reset-identity-dialog";
 import { api, integrationsAPI } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
@@ -45,6 +47,7 @@ import type {
   IntegrationOrganization, UserGroupEntry, UserGroupOrganization, UserGroupRole,
 } from "@/types";
 import { UsersIllustration } from "@/components/illustrations/scenes/onboarding";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * Every assigned user across every organization the caller runs, in one list that grows with the
@@ -186,12 +189,13 @@ function AssignedUsersPanelContent() {
     onSuccess: (answer) => {
       void reconcileMutationImpact(queryClient, "user-group.write").catch(() => undefined);
       setAssignOpen(false);
-      // Two outcomes the list cannot show by itself. An administrator with no organization has
-      // no membership row, so it never appears here, and a role the identity provider did not
-      // confirm is saved here but not yet in force.
+      // Outcomes the list cannot show by itself. An administrator with no organization has no
+      // membership row, so it never appears here, a role the identity provider did not confirm is
+      // saved here but not yet in force, and OrcaHub may have left the person out.
       const notes: string[] = [];
       if (answer.organization_id == null) notes.push("An administrator with no organization is not listed here.");
       if (!answer.authentik_synced) notes.push("The identity provider did not confirm the role. The account may not exist there yet.");
+      if (answer.orcahub_note) notes.push(answer.orcahub_note);
       toast({
         title: `${formatLabel(answer.role)} role assigned to ${answer.user_email}`,
         description: notes.join(" ") || undefined,
@@ -204,9 +208,11 @@ function AssignedUsersPanelContent() {
     onSuccess: (answer, userEmail) => {
       void reconcileMutationImpact(queryClient, "user-group.write").catch(() => undefined);
       setRemoving(null);
-      toast(answer.kept.length > 0
-        ? { title: `${userEmail} partly removed`, description: answer.detail }
-        : { title: `${userEmail} removed` });
+      const notes = [answer.kept.length > 0 ? answer.detail : null, answer.orcahub_note].filter(Boolean);
+      toast({
+        title: answer.kept.length > 0 ? `${userEmail} partly removed` : `${userEmail} removed`,
+        description: notes.join(" ") || undefined,
+      });
     },
     // important: read the list again on a refusal too. An administrator's removal commits the
     // membership rows before it asks the identity provider, so a 502 can follow a removal that
@@ -281,13 +287,15 @@ function AssignedUsersPanelContent() {
         </div>
       </CardHeader>
       <CardContent>
+        <MemberRemovalsNotice />
+        <EndedAccessNotice />
         {usersLoading ? (
           <div className="flex items-center justify-center py-12" role="status">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />
             <span className="ml-2 text-muted-foreground">Loading users…</span>
           </div>
         ) : usersError && !users ? (
-          <ReadErrorState noun="users" error={usersError} onRetry={() => void refetchUsers()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="users" error={usersError} onRetry={() => void refetchUsers()} />
         ) : userRows.length === 0 ? (
           <EmptyState
             icon={Users}
@@ -316,6 +324,7 @@ function AssignedUsersPanelContent() {
                     <TableEmptyRow
                       colSpan={USER_COLUMN_COUNT + (isAdmin ? 1 : 0)}
                       icon={Users}
+                      illustration={NoMatchIllustration}
                       title="No user matches the current filters"
                       description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(userRows.length, "user")}.`}
                       action={
@@ -555,8 +564,9 @@ function AssignedUsersPanelContent() {
             <AlertDialogTitle>Remove User</AlertDialogTitle>
             <AlertDialogDescription>
               {isAdmin
-                ? <>Remove <strong>{removing}</strong> from every organization and identity provider role group? This cannot be undone.</>
-                : <>Remove <strong>{removing}</strong> from the organizations you run? This cannot be undone.</>}
+                ? <>Remove <strong>{removing}</strong> from every organization and identity provider role group?</>
+                : <>Remove <strong>{removing}</strong> from the organizations you run?</>}
+              {" "}The API keys and cluster certificates they made for clusters they lose stop working. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {removeMutation.error && (

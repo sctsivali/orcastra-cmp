@@ -222,6 +222,54 @@ async def test_an_answer_the_handler_refuses_to_cache_leaves_the_old_entry(cache
     assert cache.get(swr.NAMESPACE, _key()) == {"tag": "a", "n": 1}
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_a_newer_read_that_cannot_be_kept_ends_the_long_window(cache, clock, monkeypatch, fresh):
+    """The clusters answered something else, so the old list may not be shown for the rest of the hour."""
+    monkeypatch.setattr(swr, "_accepted_staleness", lambda: 3600)
+    whole = swr.Built(value={"tag": "a"}, body={"tag": "a"}, fresh_for=30, max_stale=3600)
+
+    async def build_whole():
+        return whole
+
+    await _serve(cache, build_whole)
+    clock.now += 60
+    await _serve(cache, _Builder(tag="partial", fresh_for=None), fresh=fresh)
+    await _settle()
+    clock.now += swr.SWR_MAX_STALE_SECONDS
+    again = await _serve(cache, _Builder(tag="partial", fresh_for=None))
+    assert again.state == swr.MISS and again.value["tag"] == "partial"
+
+
+async def test_a_superseded_list_goes_when_its_replacement_cannot_be_kept(cache, clock, monkeypatch):
+    monkeypatch.setattr(swr, "_accepted_staleness", lambda: 3600)
+    await _serve(cache, _Builder())
+    monkeypatch.setattr(swr, "_superseded", lambda *_: True)
+    assert (await _serve(cache, _Builder(tag="partial", fresh_for=None))).state == swr.STALE
+    await _settle()
+    assert cache.get(swr.NAMESPACE, _key()) is None
+
+
+async def test_a_read_older_than_the_entry_leaves_it_alone(cache, clock):
+    release = asyncio.Event()
+
+    async def slow_partial():
+        await release.wait()
+        return swr.Built(value={}, body={}, fresh_for=None)
+
+    older = asyncio.create_task(swr._build_and_store(cache, _key(), BASE, slow_partial, None, "things"))
+    await asyncio.sleep(0)
+    clock.now += 5
+    newer = swr.Built(value={"n": 2}, body={"n": 2}, fresh_for=30, max_stale=3600)
+
+    async def build_newer():
+        return newer
+
+    await swr._build_and_store(cache, _key(), BASE, build_newer, None, "things")
+    release.set()
+    await older
+    assert _stored(cache)["m"] == 3600
+
+
 async def test_a_failed_background_read_keeps_the_entry_and_leaks_no_task(cache, clock):
     await _serve(cache, _Builder())
     clock.now += 31

@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional, TypeVar
 
 from pydantic import BaseModel
 
+from app.core.org_scope import current_view_only_clusters
 from app.core.task_scope import Tier
 from app.core.tenant_visibility import (
     filter_visible_lxd_references,
@@ -97,12 +98,55 @@ def tenant_effective(effective: Optional[Model]) -> Optional[Model]:
     })
 
 
+def _viewed(cluster_id: Optional[str]) -> bool:
+    return bool(cluster_id) and cluster_id in current_view_only_clusters()
+
+
+def needs_row_cut(tier: Tier) -> bool:
+    """Whether a list has to be cut row by row for this caller.
+
+    important: someone who may only look at a cluster keeps the host's side of it, and loses from
+    every `config` block what a Tenant loses. LXD keeps storage credentials, BGP passwords and
+    free-form user.* keys in those blocks, and any of them could open a way to change the cluster.
+    """
+    return not sees_host_detail(tier) or bool(current_view_only_clusters())
+
+
+def _with_config(model: Model, config: Mapping[str, Any]) -> Model:
+    """The same object on a cluster the caller runs, and with this config on one they only view."""
+    return model.model_copy(update={"config": config}) if _viewed(getattr(model, "node", None)) else model
+
+
+def _viewed_devices(devices: Optional[Mapping[str, Mapping[str, Any]]]) -> Optional[dict]:
+    """Devices without their free-form keys, which a note or a token can sit in."""
+    if devices is None:
+        return None
+    return {
+        name: {key: value for key, value in (device or {}).items() if not key.startswith("user.")}
+        for name, device in devices.items()
+    }
+
+
+def _allowed(config: Optional[Mapping[str, Any]], keys: frozenset, prefixes: tuple = ()) -> dict:
+    return {key: value for key, value in (config or {}).items() if key in keys or key.startswith(prefixes)}
+
+
 def vm_for_tier(vm: Model, tier: Tier) -> Model:
     """An instance row for a Tenant: no LXD endpoint, no cluster member, and config and devices
-    cut to what describes the instance rather than its host."""
-    if sees_host_detail(tier):
-        return vm
+    cut to what describes the instance rather than its host.
+
+    Someone who may only look at the cluster keeps the host's side and loses the config a Tenant
+    loses: cloud-init and environment can hold a password that would let them change the guest.
+    """
     config = getattr(vm, "config", None)
+    if sees_host_detail(tier):
+        if not _viewed(getattr(vm, "host", None)):
+            return vm
+        return vm.model_copy(update={
+            "config": None if config is None else tenant_config(config),
+            "devices": _viewed_devices(getattr(vm, "devices", None)),
+            "expanded_devices": _viewed_devices(getattr(vm, "expanded_devices", None)),
+        })
     return vm.model_copy(update={
         "host_endpoint": None,
         "location": None,
@@ -114,7 +158,7 @@ def vm_for_tier(vm: Model, tier: Tier) -> Model:
 
 
 def vm_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if not needs_row_cut(tier):
         return response
     rows = [vm_for_tier(vm, tier) for vm in getattr(response, "vms")]
     return response.model_copy(update={"vms": rows})
@@ -169,7 +213,7 @@ def pool_for_tier(pool: Model, tier: Tier) -> Model:
     same reason.
     """
     if sees_host_detail(tier):
-        return pool
+        return _with_config(pool, {})
     # The description is the operator's note about the pool and often names its backend.
     return pool.model_copy(update={
         "config": {}, "driver": None, "status": None, "description": "",
@@ -189,14 +233,11 @@ def volume_for_tier(volume: Model, tier: Tier) -> Model:
     Its size and snapshot settings stay; `location` is the cluster member that holds it, which
     `vm_for_tier` already withholds for an instance.
     """
+    config = _allowed(getattr(volume, "config"), TENANT_VOLUME_CONFIG_KEYS, TENANT_VOLUME_CONFIG_PREFIXES)
     if sees_host_detail(tier):
-        return volume
-    config = getattr(volume, "config") or {}
+        return _with_config(volume, config)
     return volume.model_copy(update={
-        "config": {
-            key: value for key, value in config.items()
-            if key in TENANT_VOLUME_CONFIG_KEYS or key.startswith(TENANT_VOLUME_CONFIG_PREFIXES)
-        },
+        "config": config,
         "location": None,
         # A Partner creates volumes, so the description is the operator's note.
         "description": "",
@@ -205,25 +246,31 @@ def volume_for_tier(volume: Model, tier: Tier) -> Model:
 
 
 def volume_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if not needs_row_cut(tier):
         return response
     rows = [volume_for_tier(volume, tier) for volume in getattr(response, "volumes")]
     return response.model_copy(update={"volumes": rows})
 
 
 def pool_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if not needs_row_cut(tier):
         return response
     rows = [pool_for_tier(pool, tier) for pool in getattr(response, "pools")]
     return response.model_copy(update={"pools": rows})
 
 
 def profile_for_tier(profile: Model, tier: Tier) -> Model:
-    """A profile for a Tenant: the same config and device allowlist as an instance."""
+    """A profile for a Tenant: the same config and device allowlist as an instance. On a cluster the
+    caller may only look at, the config is cut the same way."""
+    config = tenant_config(getattr(profile, "config") or {})
     if sees_host_detail(tier):
-        return profile
+        if not _viewed(getattr(profile, "node", None)):
+            return profile
+        return profile.model_copy(update={
+            "config": config, "devices": _viewed_devices(getattr(profile, "devices", None)),
+        })
     return profile.model_copy(update={
-        "config": tenant_config(getattr(profile, "config") or {}),
+        "config": config,
         "devices": tenant_devices(getattr(profile, "devices") or {}),
         # The provider's note, as on a project, a pool, a volume and a network.
         "description": "",
@@ -231,7 +278,7 @@ def profile_for_tier(profile: Model, tier: Tier) -> Model:
 
 
 def profile_list_for_tier(response: Model, tier: Tier) -> Model:
-    if sees_host_detail(tier):
+    if not needs_row_cut(tier):
         return response
     rows = [profile_for_tier(profile, tier) for profile in getattr(response, "profiles")]
     return response.model_copy(update={"profiles": rows})
@@ -245,9 +292,13 @@ def project_for_tier(project: Model, host: str, tier: Tier) -> Model:
     card reads limits.* only (`components/dashboard/project-card.tsx`). used_by goes through the
     request's tenant filter, so this runs on the request path, never inside a shared cache build.
     """
-    if sees_host_detail(tier):
-        return project
     config = getattr(project, "config") or {}
+    if sees_host_detail(tier):
+        if not _viewed(host):
+            return project
+        return project.model_copy(update={
+            "config": {key: value for key, value in config.items() if not key.startswith("user.")},
+        })
     return project.model_copy(update={
         "config": {key: value for key, value in config.items() if key.startswith("limits.")},
         "used_by": filter_visible_lxd_references(host, list(getattr(project, "used_by") or [])),
@@ -272,11 +323,11 @@ TENANT_NETWORK_STATE_KEYS = ("addresses", "counters", "mtu", "state", "type")
 
 def network_for_tier(network: Model, tier: Tier) -> Model:
     """A network as a Tenant may read it."""
+    config = _allowed(getattr(network, "config"), TENANT_NETWORK_CONFIG_KEYS)
     if sees_host_detail(tier):
-        return network
-    config = getattr(network, "config") or {}
+        return _with_config(network, config)
     return network.model_copy(update={
-        "config": {key: value for key, value in config.items() if key in TENANT_NETWORK_CONFIG_KEYS},
+        "config": config,
         # The description is the operator's note about the network and often names its uplink.
         "description": "",
     })
@@ -286,7 +337,7 @@ def acl_for_tier(acl: Model, tier: Tier) -> Model:
     """A network ACL as a Tenant may read it: the rules, which decide its own instance's traffic.
     The descriptions, each rule's included, and the free-form config are the provider's notes."""
     if sees_host_detail(tier):
-        return acl
+        return _with_config(acl, {})
     return acl.model_copy(update={
         "description": "",
         "config": {},

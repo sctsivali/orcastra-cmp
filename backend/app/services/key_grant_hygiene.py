@@ -115,8 +115,17 @@ def read_key_metadata_for_report(vault_client: Any, key_id: str) -> Tuple[Option
         return None, "missing" if getattr(exc, "status_code", None) == 404 else "unreadable"
 
 
-async def apply_cleanup(db: Any, vault_client: Any, key_id: str, stale: Stale, reason: str) -> List[str]:
-    """Drop the stale ids from one key under its ownership lock; returns the ids dropped."""
+async def apply_cleanup(
+    db: Any, vault_client: Any, key_id: str, stale: Stale, reason: str, *, may_empty: bool = False,
+    details: Optional[Mapping[str, Any]] = None, organization_id: Optional[int] = None,
+    still: Optional[Callable[[Mapping[str, Any]], bool]] = None,
+) -> List[str]:
+    """Drop the stale ids from one key under its ownership lock; returns the ids dropped.
+
+    `may_empty` writes a key that is left without any cluster, for a caller that decided it should be.
+    `still` judges the key as it is under the lock, and False leaves it alone: whoever chose this key
+    read it before. `organization_id` names the organization it is about in the activity log.
+    """
     from app.routers.integrations import VAULT_INTEGRATIONS_PATH, evict_api_key_cache
     from app.core.cache import get_cache_manager
     from app.services.activity_logger import get_activity_logger
@@ -124,8 +133,8 @@ async def apply_cleanup(db: Any, vault_client: Any, key_id: str, stale: Stale, r
 
     async with serialize_key_ownership(db, key_id):
         metadata = await asyncio.to_thread(read_key_metadata, vault_client, key_id)
-        cleanup = plan_cleanup(key_id, metadata, stale)
-        if cleanup is None or not cleanup.writable:
+        cleanup = plan_cleanup(key_id, metadata, stale) if still is None or still(metadata) else None
+        if cleanup is None or not (cleanup.writable or (may_empty and cleanup.left_empty and not cleanup.add_on)):
             await db.commit()
             return []
         metadata["cluster_permissions"] = [g for g in _grants(metadata) if not (g.get("cluster_id") and stale(g))]
@@ -142,7 +151,9 @@ async def apply_cleanup(db: Any, vault_client: Any, key_id: str, stale: Stale, r
         target_type="api_key",
         target_id=key_id,
         result="success",
-        details={"clusters": cleanup.drop, "reason": reason},
+        target_organization_id=organization_id,
+        details={"clusters": cleanup.drop, "reason": reason, **(details or {})},
+        system=details is not None,
     )
     logger.info("Removed %s from the grant of API key %s (%s)", cleanup.drop, key_id, reason)
     return cleanup.drop

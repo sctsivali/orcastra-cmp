@@ -15,7 +15,7 @@ const dashboard = read("frontend/src/components/dashboard.tsx");
 const tenantCards = read(
   "frontend/src/components/node-status/tenant-cluster-status-cards.tsx",
 );
-const nav = read("frontend/src/components/sidebar/nav-config.tsx");
+const nav = read("frontend/src/components/sidebar/warm-routes.ts");
 const sidebar = read("frontend/src/components/sidebar/sidebar.tsx");
 const hooks = read("frontend/src/hooks/use-lxd.ts");
 
@@ -39,9 +39,9 @@ if (/useNodesStatus|NodeDetailModal|api\.nodes\.status|\.resources\(/.test(tenan
 if (
   !nav.includes("if (canViewNodeInventory)") ||
   !nav.includes("queryKeys.nodesFor(actorScope)") ||
-  !nav.includes("api.nodes.status()") ||
+  !nav.includes("api.nodes.status(read)") ||
   !nav.includes("queryKeys.nodeAvailabilityFor(actorScope)") ||
-  !nav.includes("api.nodes.availability()")
+  !nav.includes("api.nodes.availability(read)")
 ) {
   failures.push("Home prefetch must split scoped operator inventory from tenant availability.");
 }

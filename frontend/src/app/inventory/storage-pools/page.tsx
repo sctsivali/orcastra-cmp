@@ -2,6 +2,7 @@
 
 import type { StoragePoolInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -40,6 +41,7 @@ import { PoolCapacityCell, poolCapacity, type PoolCapacity } from "./components/
 import { PageReadError } from "@/components/ui/read-error-state";
 import { NodeLink } from "@/components/ui/node-link";
 import { storagePoolStatusDisplay } from "@/lib/resource-status";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 interface PoolInfo {
   name: string;
@@ -228,7 +230,7 @@ function StoragePoolsContent() {
         </div>
         <RefreshButton
           label="Refresh storage pools"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/storage/pools", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>
@@ -279,7 +281,7 @@ function StoragePoolsContent() {
                 <TableEmptyRow
                   colSpan={(nodes.length > 0 ? 7 : 6) - (isPartner ? 0 : 3)}
                   icon={Database}
-                  illustration={filters.activeFilterCount > 0 ? undefined : EmptyPoolsIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : EmptyPoolsIllustration}
                   title={filters.activeFilterCount > 0 ? "No storage pools found" : "No storage pools yet"}
                   description={
                     filters.activeFilterCount > 0

@@ -74,6 +74,7 @@ import { ReadErrorState } from "@/components/ui/read-error-state";
 import { IllustrationFallback } from "@/components/illustrations/illustration-frame";
 import { KeyVaultIllustration } from "@/components/illustrations/scenes/catalog";
 import { KeysActiveIllustration, KeysExpiredIllustration, KeysRevokedIllustration } from "@/components/illustrations/scenes/kpi";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * Filters for the API key list: which keys are lapsed, which still reach a cluster, which predate
@@ -394,7 +395,7 @@ function IntegrationsSettingsContent() {
             Keys external applications use to reach this control plane
           </p>
         </div>
-        <ReadErrorState noun="API keys" error={keysError} onRetry={() => refetchKeys()} />
+        <ReadErrorState illustration={DisconnectedIllustration} noun="API keys" error={keysError} onRetry={() => refetchKeys()} />
       </div>
     );
   }
@@ -523,6 +524,7 @@ function IntegrationsSettingsContent() {
           {pagedKeys.length === 0 ? (
             <EmptyState
               icon={Key}
+              illustration={NoMatchIllustration}
               title="No API key matches the current filters"
               description={`${plural(filters.activeFilterCount, "filter")} active on ${plural(apiKeys.length, "key")}.`}
               action={

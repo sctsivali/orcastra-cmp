@@ -41,6 +41,7 @@ import { useRequireRole } from "@/hooks/use-require-role";
 import { Role } from "@/types/rbac";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { ReadOnlyBanner } from "@/components/read-only-banner";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
@@ -48,6 +49,7 @@ import { TableToolbar } from "@/components/ui/table-toolbar";
 import { useTableFilters } from "@/hooks/use-table-filters";
 import { defineTable, fromSort } from "@/lib/table-filter";
 import { NodeLink } from "@/components/ui/node-link";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const IDENTITIES = defineTable<any>()({
   searchPlaceholder: "Search identities",
@@ -89,6 +91,7 @@ function IdentitiesContent() {
   const hasIncus = Object.values(((data as any)?.node_engines ?? {}) as Record<string, string>).includes("incus");
   const deleteIdentityMutation = useDeleteIdentity();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -199,7 +202,7 @@ function IdentitiesContent() {
           {identities.length === 0 ? (
             <EmptyState illustration={KeyVaultIllustration} title="No identities found" />
           ) : sortedIdentities.length === 0 ? (
-            <EmptyState title="No identities match your search criteria" />
+            <EmptyState illustration={NoMatchIllustration} title="No identities match your search criteria" />
           ) : (
             <>
               <Table>
@@ -266,7 +269,7 @@ function IdentitiesContent() {
                             <DropdownMenuItem 
                               onClick={() => handleDeleteClick(identity)}
                               className="text-destructive focus:text-destructive"
-                              disabled={isReadOnly}
+                              disabled={isReadOnly || Boolean(viewOnlyReason(identity.node))}
                             >
                               <Trash2 className="h-4 w-4 mr-2" />
                               Delete Identity

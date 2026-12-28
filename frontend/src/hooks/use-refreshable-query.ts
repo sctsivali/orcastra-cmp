@@ -90,8 +90,11 @@ export function useRefreshableQuery<TData, TError = Error>(
     }
   }, [refetch]);
 
-  // Spreading the result opts out of React Query's tracked-properties
-  // optimisation. These are page-level list queries whose consumers already read
-  // data, isLoading, isError and dataUpdatedAt, so nothing measurable is lost.
-  return { ...query, refreshNow };
+  // important: a proxy, never `{ ...query, refreshNow }`. A spread reads every property, which
+  // subscribes the page to all of them and renders its whole table at the start and end of each
+  // poll. Reading through leaves React Query to track what the page really uses.
+  return new Proxy(query, {
+    get: (target, key) => (key === "refreshNow" ? refreshNow : Reflect.get(target, key)),
+    has: (target, key) => key === "refreshNow" || Reflect.has(target, key),
+  }) as RefreshableQueryResult<TData, TError>;
 }

@@ -25,7 +25,7 @@ SCOPE = "org-a"
 class _GenerationCache:
     def __init__(self, seeded: dict[tuple[str, str], Any] | None = None) -> None:
         self.store = dict(seeded or {})
-        self.generations = {"monitoring": "monitoring-before", "cluster_members": "members-before"}
+        self.generations = {"monitoring": "monitoring-before", "capacity": "capacity-before", "cluster_members": "members-before"}
         self.writes: list[tuple[str, str, Any, int | None]] = []
 
     def get(self, namespace: str, key: str) -> Any:

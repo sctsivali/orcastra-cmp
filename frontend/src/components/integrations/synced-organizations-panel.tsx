@@ -37,6 +37,7 @@ import { retryUnlessUnavailable } from "@/lib/read-error";
 import type { IntegrationOrganization } from "@/types/api";
 import { plural } from "@/lib/utils";
 import { OrganizationsIllustration } from "@/components/illustrations/scenes/onboarding";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** Organization, Slug, Clusters, Owner Key, Owner State, and Actions when the caller has any. */
 const columnCount = (withActions: boolean) => (withActions ? 6 : 5);
@@ -178,7 +179,7 @@ function SyncedOrganizationsContent() {
     body = <Skeleton className="h-40 rounded-lg" />;
   } else if (orgsQuery.error && !orgsQuery.data) {
     body = (
-      <ReadErrorState noun="synced organizations" error={orgsQuery.error} onRetry={() => void orgsQuery.refetch()} />
+      <ReadErrorState illustration={DisconnectedIllustration} noun="synced organizations" error={orgsQuery.error} onRetry={() => void orgsQuery.refetch()} />
     );
   } else if (rows.length === 0) {
     body = (
@@ -218,6 +219,7 @@ function SyncedOrganizationsContent() {
               <TableEmptyRow
                 colSpan={columnCount(withActions)}
                 icon={Building2}
+                illustration={NoMatchIllustration}
                 title="No organization matches the current filters"
                 description={`${plural(filters.activeFilterCount, "filter")} active`}
               />

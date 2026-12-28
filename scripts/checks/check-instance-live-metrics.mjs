@@ -26,7 +26,7 @@ const files = {
   hooks: "frontend/src/hooks/use-lxd.ts",
   types: "frontend/src/types/api.ts",
   stream: "frontend/src/hooks/use-instance-stream.ts",
-  sidebar: "frontend/src/components/sidebar/nav-config.tsx",
+  sidebar: "frontend/src/components/sidebar/warm-routes.ts",
   // The one rule editor Access Policies and Tenant Access share.
   ruleEditor: "frontend/src/components/access-policies/rule-editor.tsx",
   pendingCreates: "frontend/src/lib/pending-creates.ts",

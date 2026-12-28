@@ -74,7 +74,7 @@ async def test_an_organization_already_on_the_cluster_says_so(audited) -> None:
 
 
 async def test_a_partner_refused_the_bind_is_refused_the_preview_and_told_nothing_else(audited, monkeypatch) -> None:
-    async def runs(_db: Any, _org: int, _email: str, _role: str) -> bool:
+    async def runs(_db: Any, _org: int, _email: str, _role: str, **_k: Any) -> bool:
         return True
 
     monkeypatch.setattr(organizations, "user_runs_org", runs)
@@ -87,7 +87,7 @@ async def test_a_partner_refused_the_bind_is_refused_the_preview_and_told_nothin
 
 
 async def test_a_partner_who_does_not_run_the_organization_is_refused(audited, monkeypatch) -> None:
-    async def runs(_db: Any, _org: int, _email: str, _role: str) -> bool:
+    async def runs(_db: Any, _org: int, _email: str, _role: str, **_k: Any) -> bool:
         return False
 
     monkeypatch.setattr(organizations, "user_runs_org", runs)
@@ -97,7 +97,7 @@ async def test_a_partner_who_does_not_run_the_organization_is_refused(audited, m
 
 
 async def test_the_candidates_for_a_partner_are_the_clusters_its_party_holds_whole(audited, monkeypatch) -> None:
-    async def runs(_db: Any, _org: int, _email: str, _role: str) -> bool:
+    async def runs(_db: Any, _org: int, _email: str, _role: str, **_k: Any) -> bool:
         return True
 
     async def not_bought(*_a: Any, **_k: Any) -> bool:
@@ -132,7 +132,7 @@ async def test_a_bind_and_an_unbind_forget_the_key_bounds_and_the_shared_lists(s
     async def lock(_db: Any, _cluster: str):
         yield
 
-    async def runs(*_a: Any) -> bool:
+    async def runs(*_a: Any, **_k: Any) -> bool:
         return True
 
     async def exists(self: Any, org_id: int) -> Any:

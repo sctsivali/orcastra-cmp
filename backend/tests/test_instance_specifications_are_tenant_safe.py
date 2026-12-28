@@ -912,7 +912,7 @@ def test_partner_gpu_owners_are_redacted_on_node_cold_cache_and_resource_paths(m
     class _Service:
         calls = 0
 
-        async def check_nodes_status_async(self):
+        async def check_nodes_status_async(self, known=None):
             self.calls += 1
             return [status]
 

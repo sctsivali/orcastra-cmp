@@ -7,6 +7,7 @@ reconcile prunes only organizations this key owns, so one key cannot purge anoth
 roster.
 """
 
+from datetime import datetime
 from itertools import combinations
 from typing import Any, Dict, Iterable, List, Optional
 from unittest.mock import AsyncMock
@@ -237,12 +238,34 @@ async def test_admin_removal_route_reports_unconfirmed_authentik_revoke(
             return False
 
     class Deleted:
+        def tuples(self) -> "Deleted":
+            return self
+
         @staticmethod
         def all() -> list:
-            return [(1,)]
+            return [(1, "tenant@example.test", datetime(2026, 1, 1))]
+
+    class Ids:
+        def __init__(self, *ids: int) -> None:
+            self.ids = list(ids)
+
+        def scalars(self) -> "Ids":
+            return self
+
+        def tuples(self) -> "Ids":
+            return self
+
+        def all(self) -> list:
+            return self.ids
 
     class FakeDb:
-        execute = AsyncMock(return_value=Deleted())
+        # Their requests, the organizations they are in, the rows removed, the clusters those hold,
+        # the keys to end, their View Only there, which organizations OrcaHub manages, any View Only
+        # left, and whatever else they made: earlier rows without an organization, the open ones, the new one.
+        execute = AsyncMock(side_effect=[
+            Ids(), Ids(1), Deleted(), Ids(), None, None, Ids(), Ids(), None, Ids(), None, None,
+        ])
+        flush = AsyncMock()
         commit = AsyncMock()
 
     monkeypatch.setattr(user_groups, "resolve_roles", lambda _user: [Role.ADMIN])
@@ -334,7 +357,7 @@ async def test_an_admin_pushed_into_a_fresh_org_keeps_role_admin(
     authentik: Dict[str, Any], role: str
 ) -> None:
     db = await _fresh_org()
-    synced, _ = await integrations._upsert_synced_members(db, _push("admin@example.test", role), KEY)
+    synced, *_rest = await integrations._upsert_synced_members(db, _push("admin@example.test", role), KEY)
     assert synced == 1
     assert authentik["svc"].changes == []
     assert authentik["svc"].legacy_calls == [], "sync_user_role must never run for an integration"
@@ -352,7 +375,7 @@ async def test_a_partner_pushed_as_tenant_keeps_role_partner(authentik: Dict[str
 async def test_removing_an_admin_keeps_role_admin(authentik: Dict[str, Any]) -> None:
     db = await _fresh_org()
     await integrations._upsert_synced_members(db, _push("admin@example.test", "TENANT"), KEY)
-    _, removed = await integrations._upsert_synced_members(
+    _, removed, *_rest = await integrations._upsert_synced_members(
         db, _push("admin@example.test", "TENANT", action="remove"), KEY
     )
     assert removed == 1
@@ -368,7 +391,7 @@ async def test_last_org_removal_keeps_baseline_role(authentik: Dict[str, Any]) -
     await integrations._upsert_synced_members(
         db, _push("tenant@example.test", "TENANT", action="remove"), KEY
     )
-    _, repeated_removal = await integrations._upsert_synced_members(
+    _, repeated_removal, *_rest = await integrations._upsert_synced_members(
         db, _push("tenant@example.test", "TENANT", action="remove"), KEY
     )
     assert repeated_removal == 0

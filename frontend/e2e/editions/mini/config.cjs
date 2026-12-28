@@ -27,6 +27,30 @@ const NOT_IN_MINI = [
       "a partner is offered only the tenant role",
       "a refused removal stays in the dialog and says why",
       "tenant deep link with ?section=policies returns to General without privileged reads",
+      "a change OrcaHub did not take is said in the confirmation",
+    ],
+  },
+  {
+    reason: "The notice on Settings > User Groups. Mini shows the same one on Operators (operator-endings.spec.cjs).",
+    file: "ended-access.spec.cjs",
+    titles: [
+      "admin sees which connection key needs a new secret and what does not answer",
+      "partner sees which connection key needs a new secret and what does not answer",
+      "an ending without trouble says nothing, and one that got stuck appears by itself",
+      "a list that cannot be read is not taken for an empty one",
+      "the removal dialog says that their keys stop working",
+    ],
+  },
+  {
+    reason: "Removals waiting for OrcaHub (no OrcaHub federation).",
+    file: "member-removals.spec.cjs",
+    titles: [
+      "admin sees what waits for OrcaHub and what OrcaHub refused",
+      "partner sees what waits for OrcaHub and what OrcaHub refused",
+      "the notice shows when nobody is left in the list, and goes once OrcaHub took it",
+      "a list that cannot be read is not taken for an empty one",
+      "nothing is said when nothing waits",
+      "a long list stays inside the notice and can be scrolled with the keyboard",
     ],
   },
   {

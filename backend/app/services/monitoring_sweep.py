@@ -85,14 +85,20 @@ def _not_answering(name: str, reason: str) -> NodeStatus:
 
 
 async def read_statuses(
-    lxd_service: Any, names: List[str]
+    lxd_service: Any, names: List[str], known: Optional[Dict[str, NodeStatus]] = None
 ) -> Tuple[List[NodeStatus], Dict[str, int], Dict[str, str]]:
-    """Each cluster's status, read in parallel and bounded per cluster."""
+    """Each cluster's status, read in parallel and bounded per cluster.
+
+    A cluster in `known` (status_share) was read a moment ago and is not asked again.
+    """
+    known = known or {}
     gate = asyncio.Semaphore(_STATUS_PER_SWEEP)
     status_ms: Dict[str, int] = {}
     timed_out: Dict[str, str] = {}
 
     async def one(name: str) -> NodeStatus:
+        if name in known:
+            return known[name]
         async with gate:
             started = time.monotonic()
             try:
@@ -126,11 +132,13 @@ async def read_statuses(
     return list(statuses), status_ms, timed_out
 
 
-async def read_fleet(lxd_service: Any, timer: SweepTimer) -> FleetRead:
+async def read_fleet(
+    lxd_service: Any, timer: SweepTimer, known: Optional[Dict[str, NodeStatus]] = None
+) -> FleetRead:
     """The fleet's instances and every cluster's status, read concurrently and timed."""
     names = list(lxd_service.get_node_names())
     inventory = timer.timed("inventory", lxd_service.read_fleet_inventory())
-    status = timer.timed("status", read_statuses(lxd_service, names))
+    status = timer.timed("status", read_statuses(lxd_service, names, known))
     fleet, (statuses, status_ms, status_timed_out) = await asyncio.gather(inventory, status)
     timed_out = {**fleet.timed_out, **status_timed_out}
     return FleetRead(list(fleet.vms), list(fleet.connected), statuses, status_ms, timed_out)

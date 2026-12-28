@@ -29,6 +29,7 @@ from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_path import safe_segment
 from app.core.person_names import is_self
 from app.core.org_scope import (
+    current_view_only_clusters,
     check_tenant_permission,
     get_current_allowed_clusters,
     org_scope_dependency,
@@ -106,6 +107,19 @@ def actor_email_filter(actor: Optional[str], user: AuthenticatedUser) -> Optiona
     return user.email
 
 
+def by_actor(model: Any, actor: Optional[str], user: AuthenticatedUser) -> List[Any]:
+    """WHERE terms of the actor filter."""
+    email = actor_email_filter(actor, user)
+    if not email:
+        return []
+    terms = [model.actor_email == email]
+    viewed = current_view_only_clusters()
+    if viewed and not is_self(email, user.email):
+        # Who acted on a cluster they may only look at is not shown, so a filter must not confirm it.
+        terms.append(or_(model.cluster_id.is_(None), model.cluster_id.notin_(sorted(viewed))))
+    return terms
+
+
 def utc_bound(value: datetime) -> datetime:
     # A bare ISO stamp in the query is read as UTC; asyncpg refuses a naive datetime against a
     # timestamptz column.
@@ -150,17 +164,13 @@ async def list_tasks(
         verify_cluster_access(cluster_id)
     statuses = csv_filter(status, TASK_STATUSES, "status")
     kinds = csv_filter(kind, TASK_KINDS, "kind")
-    actor_email = actor_email_filter(actor, _rbac)
-
-    filters: List[Any] = []
+    filters: List[Any] = by_actor(TaskJournal, actor, _rbac)
     if statuses:
         filters.append(TaskJournal.status.in_(statuses))
     if cluster_id:
         filters.append(TaskJournal.cluster_id == cluster_id)
     if project:
         filters.append(TaskJournal.project == project)
-    if actor_email:
-        filters.append(TaskJournal.actor_email == actor_email)
     if kinds:
         filters.append(TaskJournal.kind.in_(kinds))
     if since is not None:

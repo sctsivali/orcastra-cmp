@@ -27,6 +27,7 @@ import {
 } from "./node-status/cluster-grid-toolbar";
 import { EmptyClustersIllustration } from "@/components/illustrations/scenes/onboarding";
 import { cn, collectedAtMs } from "@/lib/utils";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const nodeId = (node: NodeStatus) => node.name;
 
@@ -233,7 +234,7 @@ function NodeStatusCardsContent({ onRefresh }: NodeStatusCardsProps) {
         {isError && !data ? (
           // A read that failed is not an empty fleet: a 503 while Vault is sealed or a 429 must
           // never read as "No clusters yet" with a Register Node button under it.
-          <ReadErrorState noun="clusters" error={error} onRetry={() => refetch()} />
+          <ReadErrorState illustration={DisconnectedIllustration} noun="clusters" error={error} onRetry={() => refetch()} />
         ) : registeredCount === 0 ? (
           <EmptyState
             icon={Server}
@@ -253,6 +254,7 @@ function NodeStatusCardsContent({ onRefresh }: NodeStatusCardsProps) {
           // would otherwise blame the search.
           <EmptyState
             icon={AlertTriangle}
+            illustration={DisconnectedIllustration}
             title="No cluster is online"
             description="Every registered cluster is offline or still pending. The summary above says why."
           />
@@ -260,6 +262,7 @@ function NodeStatusCardsContent({ onRefresh }: NodeStatusCardsProps) {
           // A filter that matches nothing gets its own state, with a way back out.
           <EmptyState
             icon={Server}
+            illustration={NoMatchIllustration}
             title="No cluster matches the current filters"
             description="Try a different search, or clear a filter."
             action={

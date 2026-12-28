@@ -191,10 +191,14 @@ def test_no_metadata_writer_can_drop_the_capabilities_field() -> None:
         "_validate_api_key_blocking",
         "_store_app_url_in_vault",
         "update_api_key_permissions",
-        "revoke_api_key",
+        "_record_who_was_shown_the_secret",
     }
     # Takes an already-built metadata dict from its caller rather than composing one.
-    PASSES_THROUGH = {"save_api_key_to_vault"}
+    PASSES_THROUGH = {"save_api_key_to_vault", "_write_revoked"}
+    # What hands `_write_revoked` that dict has to have read the stored one.
+    for caller in ("revoke_api_key", "revoke_key_for_a_removal"):
+        (fn,) = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == caller]
+        assert "get_api_key_from_vault" in ast.unparse(fn), f"{caller} no longer reads the key it revokes"
 
     offenders = []
     for node in ast.walk(tree):

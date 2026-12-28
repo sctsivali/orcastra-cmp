@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo } from "react";
 
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useNodeAvailability, useNodeNames } from "@/hooks/use-lxd";
 import { clusterStatusMeta, clusterSublabel, type ClusterStatusMeta } from "@/lib/cluster-status";
 import type { SearchableSelectOption } from "@/components/ui/searchable-select";
@@ -25,6 +26,8 @@ export interface UseNodePickerOptionsParams {
    * recent past, and an operator often has to work on the one that is broken.
    */
   disableUntrusted?: boolean;
+  /** Disable clusters the caller was given View Only on. Default true; a filter passes false. */
+  disableViewOnly?: boolean;
   /** Disable every cluster that is known not to be online. Create mutations use this. */
   disableUnreachable?: boolean;
   /** Show the cluster endpoint as the option's second line. Default true. */
@@ -107,6 +110,7 @@ export function useNodePickerOptions(
     clusterType,
     leading,
     disableUntrusted = true,
+    disableViewOnly = true,
     disableUnreachable = false,
     showEndpoint = true,
     disableTypes,
@@ -114,6 +118,7 @@ export function useNodePickerOptions(
 
   const names = useNodeNames();
   const { availability, byName } = useAvailabilityByName();
+  const { viewOnlyReason } = useViewOnlyClusters();
 
   // Reachability failing must not look like the fleet failing. With no status the names render
   // plainly; painting every cluster Offline would turn a monitoring outage into an apparent
@@ -142,6 +147,8 @@ export function useNodePickerOptions(
         disableTypes && row?.node_type && disableTypes.types.includes(row.node_type.toLowerCase()),
       );
 
+      const lookOnly = disableViewOnly ? viewOnlyReason(name) : undefined;
+
       // The label is the display name an operator gave the cluster. The id is what a create
       // request sends and what every table and URL uses, so it stays visible: two clusters can
       // share one endpoint, and with the id hidden nothing would tell them apart.
@@ -159,8 +166,9 @@ export function useNodePickerOptions(
         status: meta
           ? { label: meta.label, tone: meta.tone }
           : undefined,
-        statusReason: (wrongType ? disableTypes?.reason : undefined) ?? row?.reason ?? undefined,
+        statusReason: lookOnly ?? (wrongType ? disableTypes?.reason : undefined) ?? row?.reason ?? undefined,
         disabled:
+          Boolean(lookOnly) ||
           wrongType ||
           (disableUntrusted && untrusted) ||
           (disableUnreachable && Boolean(meta && !meta.reachable)),
@@ -183,9 +191,11 @@ export function useNodePickerOptions(
     clusterType,
     disableUntrusted,
     disableUnreachable,
+    disableViewOnly,
     showEndpoint,
     leading,
     disableTypes,
+    viewOnlyReason,
   ]);
 
   const statusOf = useCallback(

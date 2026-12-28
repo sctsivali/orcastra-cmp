@@ -2,6 +2,7 @@
 
 import type { StorageVolumeInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useMemo, useRef, useState } from "react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +25,7 @@ import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreacha
 import { useTableSort } from "@/hooks/use-table-sort";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { Role } from "@/types/rbac";
 import { UploadCloud, Disc, Rocket, Trash2 } from "lucide-react";
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
@@ -48,6 +50,7 @@ import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { IsoImagesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** One key for a row and for the upload dialog's report of what it wrote. */
 const isoRowKey = (v: { node?: string | null; project?: string | null; pool?: string | null; name: string }) =>
@@ -115,6 +118,7 @@ function IsoImagesContent() {
 
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canUpload = hasRole(Role.PARTNER);
   // The same gate as upload, and the same gate the DELETE endpoint applies. A tenant gets no
   // actions column at all rather than a column of reasons it cannot act.
@@ -251,7 +255,8 @@ function IsoImagesContent() {
     if (!node) return [];
 
     const attached = attachedTo(volume);
-    const readOnlyReason = isReadOnly ? "Disabled in read-only mode" : undefined;
+    const readOnlyReason =
+      viewOnlyReason(node) ?? (isReadOnly ? "Disabled in read-only mode" : undefined);
     return [
       {
         id: "create-vm",
@@ -320,7 +325,7 @@ function IsoImagesContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh ISO images"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/storage/volumes", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Partner+ only; the upload endpoint requires Partner. */}
@@ -378,7 +383,7 @@ function IsoImagesContent() {
               {paginated.length === 0 ? (
                 // A filtered-empty list gets its own row: "yet" with a scene would read as a first run.
                 filters.activeFilterCount > 0 ? (
-                  <TableEmptyRow colSpan={columnCount} icon={Disc} title="No ISO images match the filters" />
+                  <TableEmptyRow colSpan={columnCount} icon={Disc} illustration={NoMatchIllustration} title="No ISO images match the filters" />
                 ) : (
                   <TableEmptyRow
                     colSpan={columnCount}

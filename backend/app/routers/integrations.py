@@ -24,7 +24,12 @@ from pylxd.exceptions import LXDAPIException
 from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.lxd.proxy_path_params import assert_path_params
 from app.services.lxd.project_scope import resolve_owner
-from app.services import api_key_usage, cluster_generations, instance_grants, project_deletion, raw_proxy_audit
+from app.services import (
+    api_key_usage, cluster_generations, ended_access, instance_grants, member_removals, project_deletion,
+    raw_proxy_audit,
+)
+from app.services.cluster_access import sweeper
+from app.services.cluster_parties import RUNNING_ROLES
 from app.services.integration_cluster_checks import (
     cluster_display_names_sync as _cluster_display_names_sync,
     cluster_infos_sync as _cluster_infos_sync,
@@ -186,7 +191,7 @@ from app.core.storage_bucket_keys import assert_bucket_keys_unreached
 from app.core.lxd_segment import lxd_segment
 from app.core.lxd_body_names import assert_body_names_addressable
 from app.core.api_key_errors import MISSING_API_KEY_DETAIL
-from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
+from app.core.blocking import BlockingPoolFull, BlockingTimeout, map_in_threads, run_blocking
 from app.core.url_safety import assert_url_is_fetchable
 from app.core.error_sanitizer import sanitize_error
 from app.core.json_body import body_spec, read_json_body
@@ -696,6 +701,22 @@ class SyncDataResponse(BaseModel):
     organizations_synced: int = Field(default=0, description="Number of organizations synced")
     members_synced: int = Field(default=0, description="Number of members synced")
     members_removed: int = Field(default=0, description="Number of members removed")
+    members_remove_failed: int = Field(
+        default=0,
+        description=(
+            "Removals named in this push that were not carried out and should be sent again. A member "
+            "already gone, an organization unknown here and a member added in Orcastra do not count."
+        ),
+    )
+    members_held: int = Field(
+        default=0,
+        description=(
+            "Members named in this push that were left out on purpose: they were removed in Orcastra and "
+            "the app has not taken that removal yet, or took it within the last minute. "
+            "members_synced and members_held add up to the members sent to be added, unless some could "
+            "not be written. Send the list again later: whether they come back is decided then."
+        ),
+    )
 
 
 def _public_location_data(location_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1197,16 +1218,22 @@ def save_api_key_to_vault(
         raise HTTPException(status_code=500, detail="Could not save API key")
 
 
-def save_api_key_secret_to_vault(vault_client, key_id: str, secret_hash: str, raw_secret: str) -> None:
-    """Replace a key's secret document and nothing else, which is all a rotation writes.
+def save_api_key_secret_to_vault(
+    vault_client, key_id: str, secret_hash: str, raw_secret: str, shown_to: Optional[str]
+) -> None:
+    """Replace a key's secret document and nothing else.
 
-    The grant is a separate document and stays untouched, so a rotation cannot drop the
+    `shown_to` is who receives the new secret. It is written with the secret, so the two never disagree:
+    a removal ends the keys of whoever knows their secret, not of whoever created them
+    (services/ended_access.py).
+
+    The grant is a separate document and stays untouched, so this cannot drop the
     `capabilities` field or any other part of it. The raw copy is what the OrcaHub callbacks sign
     with.
     """
     vault_client.vault_kv_put(
         f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/secret",
-        {"hash": secret_hash, "raw": raw_secret},
+        {"hash": secret_hash, "raw": raw_secret, "shown_to": shown_to, "shown_at": utc_isoformat(now_utc())},
     )
 
 
@@ -1237,6 +1264,10 @@ def get_api_key_from_vault(vault_client, key_id: str, *, use_cache: bool = True)
         secret_data = vault_client.vault_read(
             f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/secret"
         )
+        if secret_data.get("shown_to"):
+            metadata = {
+                **metadata, "secret_shown_to": secret_data["shown_to"], "secret_shown_at": secret_data.get("shown_at"),
+            }
         return metadata, secret_data.get("hash", "")
     except Exception as e:
         if _vault_did_not_answer(e):
@@ -1296,14 +1327,12 @@ def list_api_keys_from_vault(vault_client) -> List[Dict[str, Any]]:
         response.raise_for_status()
         keys = response.json().get("data", {}).get("keys", [])
 
-        all_metadata = []
-        for key_id in keys:
+        def read_one(key_id: str) -> Any:
             key_id = key_id.rstrip("/")
             try:
-                metadata = vault_client.vault_read(
+                return vault_client.vault_read(
                     f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata"
                 )
-                all_metadata.append(metadata)
             except Exception as e:
                 # A key whose document went away is skipped, and so is one document Vault cannot
                 # serve while it answered the LIST. Vault going away part way (sealed, or no
@@ -1318,9 +1347,10 @@ def list_api_keys_from_vault(vault_client) -> List[Dict[str, Any]]:
                     logger.warning(f"API key {key_id} went away during the listing and is left out")
                 else:
                     logger.error(f"API key {key_id} could not be read and is left out of the list: {e}")
-                continue
-        
-        return all_metadata
+                return left_out
+
+        left_out = object()
+        return [metadata for metadata in map_in_threads(read_one, keys) if metadata is not left_out]
     except Exception as e:
         logger.warning(f"Failed to list API keys from Vault: {e}")
         # important: an unanswered LIST is not an empty key store. Answered as one, a sealed
@@ -2104,25 +2134,35 @@ async def _upsert_synced_organizations(
     return synced
 
 
+class SyncedMembers(NamedTuple):
+    synced: int
+    removed: int
+    remove_failed: int
+    held: int
+
+
 async def _upsert_synced_members(
     db: AsyncSession,
     members: List["SyncMember"],
     api_key_id: str,
     key_creator: Optional[str] = None,
     pushed_organizations: Tuple[str, ...] = (),
-) -> tuple[int, int]:
+    received_at: Optional[datetime] = None,
+) -> SyncedMembers:
     """
     Upsert organization members pushed from external app.
     Maps external org UUID → local org id via (source=orcahub, external_id).
     Pushes role changes to Authentik.
-    Returns (synced_count, removed_count).
     """
     from app.services.authentik_sync import get_authentik_sync
 
     synced = 0
     removed = 0
+    remove_failed = 0
     sync_svc = get_authentik_sync()
     upserted_emails: set[str] = set()
+    received_at = received_at or datetime.now(timezone.utc)
+    held = 0
 
     for m in members:
         try:
@@ -2149,9 +2189,12 @@ async def _upsert_synced_members(
                     "Refusing member sync into organization %s: owned by api key %s, caller is %s",
                     org.slug, org.api_key_id or "<none>", api_key_id,
                 )
+                remove_failed += m.action == "remove"
                 continue
 
+            await member_removals.hold_rosters(db, [org.id])
             if m.action == "remove":
+                await member_removals.forget(db, org.id, m.email)
                 # Idempotent: an already-absent member is a no-op success.
                 existing = (await db.execute(
                     select(OrganizationMember).where(
@@ -2161,12 +2204,29 @@ async def _upsert_synced_members(
                         )
                     )
                 )).scalar_one_or_none()
-                if existing:
+                # important: only a row the app's own calls wrote. The app names whoever left by the
+                # address it last sent, so someone there could take the address of a member who was
+                # added here and drop it again, and the removal would hit the wrong person. A row
+                # without an inviter is a purchase's: everybody who adds a member here is named.
+                if existing and existing.invited_by not in (None, SYNC_INVITER):
+                    logger.warning("Keeping a member of %s that was added in Orcastra, not by the sync", org.slug)
+                elif existing:
+                    await member_removals.end_what_it_gave(db, [(org.id, m.email, existing.joined_at)], by=SYNC_INVITER)
                     await db.delete(existing)
                     await db.commit()
+                    ended_access.kick()
+                    member_removals.log_removed(m.email, [org.id])
                     removed += 1
                     # Membership removal cuts organization access. The baseline Authentik
                     # role belongs to the account, even after its last organization is gone.
+                await db.commit()
+                continue
+
+            # important: this list was made before OrcaHub heard that the person was removed here.
+            if await member_removals.kept_out(db, org.id, [m.email], since=received_at):
+                await member_removals.send_soon(db, org.id, m.email)
+                await db.commit()
+                held += 1
                 continue
 
             # Identity is (organization_id, user_email), so update-if-present / insert-else
@@ -2181,16 +2241,21 @@ async def _upsert_synced_members(
                     )
                 )
             )).scalar_one_or_none()
+            lowered = bool(existing) and existing.role in RUNNING_ROLES and orcastra_role not in RUNNING_ROLES
             if existing:
+                if lowered:
+                    await ended_access.record(db, [(org.id, m.email, existing.joined_at)], by=SYNC_INVITER)
                 existing.role = orcastra_role
             else:
                 db.add(OrganizationMember(
                     organization_id=org.id,
                     user_email=m.email,
                     role=orcastra_role,
-                    invited_by="orcahub-sync",
+                    invited_by=SYNC_INVITER,
                 ))
             await db.commit()
+            if lowered:
+                ended_access.kick()
 
             synced += 1
             upserted_emails.add(m.email)
@@ -2205,12 +2270,16 @@ async def _upsert_synced_members(
 
         except Exception as e:
             await db.rollback()
+            remove_failed += m.action == "remove"
             logger.error(f"Failed to sync member {m.email}: {e}")
 
     if synced > 0 or removed > 0:
         logger.info(
             f"Member sync: {synced} upserted, {removed} removed (api_key={api_key_id})"
         )
+    if held:
+        logger.info("Member sync: left out %d removed here and not yet in OrcaHub (api_key=%s)", held, api_key_id)
+        sweeper.kick()
 
     # Backstop reconcile: now that these members are linked to their org, bind any
     # clusters they registered while org-less. Best-effort, idempotent, per member.
@@ -2226,7 +2295,7 @@ async def _upsert_synced_members(
         except Exception as e:
             logger.warning(f"reconcile_personal_clusters failed for {email}: {e}")
 
-    return synced, removed
+    return SyncedMembers(synced, removed, remove_failed, held)
 
 
 # Circuit breaker: no legitimate single sync removes anywhere near this many members. If a push
@@ -2322,8 +2391,13 @@ async def _reconcile_synced_members(
             member = await db.get(OrganizationMember, mid)
             if member is None:
                 continue  # already gone (concurrent sync); idempotent
+            organization_id = member.organization_id
+            await member_removals.hold_rosters(db, [organization_id])
+            await member_removals.end_what_it_gave(db, [(organization_id, email, member.joined_at)], by=SYNC_INVITER)
             await db.delete(member)
             await db.commit()
+            ended_access.kick()
+            member_removals.log_removed(email, [organization_id])
             removed += 1
             logger.info(f"Reconcile: removed member {email} from org {slug} (api_key={api_key_id})")
         except Exception as e:
@@ -2504,12 +2578,16 @@ OWNER_KEYS_FEATURE = "organization_owner_keys.v1"
 # GET /integrations/clusters/failover. Advertised so a client can tell "this deployment predates
 # the read" from "this cluster did not answer" without spending a call on a 404.
 FAILOVER_CONFIG_FEATURE = "cluster_failover_config.v1"
+# A sync may name members to remove, and learns from members_remove_failed which to send again.
+MEMBER_REMOVAL_FEATURE = "member_removal.v1"
+# Who a member row the sync wrote was invited by.
+SYNC_INVITER = "orcahub-sync"
 
 
 def _integration_features() -> Optional[List[str]]:
     """The optional contracts this deployment speaks (APIKeyValidateResponse.features)."""
     features = [OWNER_KEYS_FEATURE] if multi_owner_enabled() else []
-    features.append(FAILOVER_CONFIG_FEATURE)
+    features += [FAILOVER_CONFIG_FEATURE, MEMBER_REMOVAL_FEATURE]
     return features
 
 
@@ -3032,13 +3110,12 @@ async def list_api_keys(
             # The user mapping counts are resolved here, inside the cache miss, and cached with
             # the metadata they belong to. Read below the cache, every request would pay a Vault
             # LIST plus one read per mapping for every visible key, even on a hit.
-            user_counts = await asyncio.to_thread(
-                lambda: {
-                    meta["id"]: len(get_user_mappings_from_vault(vault_client, meta["id"]))
-                    for meta in all_metadata
-                    if isinstance(meta, dict) and meta.get("id")
-                }
-            )
+            key_ids = [meta["id"] for meta in all_metadata if isinstance(meta, dict) and meta.get("id")]
+            user_counts = dict(await asyncio.to_thread(
+                map_in_threads,
+                lambda key_id: (key_id, len(get_user_mappings_from_vault(vault_client, key_id))),
+                key_ids,
+            ))
 
             cache.set(
                 "api_responses",
@@ -3365,25 +3442,9 @@ async def revoke_api_key(
                 )
                 # A revoked key leaves every owner set another owner carries on.
                 handed_off = await apply_owner_handoffs(db, key_id, handoffs, remove=True)
-
-                metadata["is_revoked"] = True
-                metadata["is_active"] = False
-                metadata["revoked_at"] = datetime.utcnow().isoformat()
-
-                await _write_key_then_commit(db, key_id, handed_off, lambda: vault_client.vault_kv_put(
-                    f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata",
-                    metadata
-                ))
+                await _write_revoked(db, vault_client, key_id, metadata, handed_off)
         record_owner_handoffs(handed_off, key_id=key_id, action="revoke", actor_email=_rbac.email, remove=True)
-        
-        # Clear all scoped cache variants for real-time revocation
-        cache = get_cache_manager()
-        cache.delete_pattern("api_responses", "integrations:api_keys:list*")
-        cache.delete("api_responses", f"integrations:api_key:{key_id}")
-        # important: revocation must be immediate. _write_key_then_commit has evicted the key from
-        # the process-local validation cache; without that it keeps working until its TTL expires.
-
-        logger.info(f"API key {key_id} revoked")
+        _forget_revoked(key_id)
         _audit_credential_lifecycle(
             action="integration.api_key.revoke", key_id=key_id, metadata=metadata
         )
@@ -3396,6 +3457,56 @@ async def revoke_api_key(
     except Exception as e:
         logger.error(f"Error revoking API key: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not revoke the API key") from None
+
+
+async def _write_revoked(
+    db: AsyncSession, vault_client: Any, key_id: str, metadata: Dict[str, Any], handed_off: List[Any]
+) -> None:
+    metadata["is_revoked"] = True
+    metadata["is_active"] = False
+    metadata["revoked_at"] = datetime.utcnow().isoformat()
+    await _write_key_then_commit(db, key_id, handed_off, lambda: vault_client.vault_kv_put(
+        f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{key_id}/metadata",
+        metadata
+    ))
+
+
+def _forget_revoked(key_id: str) -> None:
+    """Clear every scoped cache variant.
+
+    important: revocation must be immediate. _write_key_then_commit has evicted the key from the
+    process-local validation cache; without that it keeps working until its TTL expires.
+    """
+    cache = get_cache_manager()
+    cache.delete_pattern("api_responses", "integrations:api_keys:list*")
+    cache.delete("api_responses", f"integrations:api_key:{key_id}")
+    logger.info(f"API key {key_id} revoked")
+
+
+async def revoke_key_for_a_removal(
+    db: AsyncSession, vault_client: Any, key_id: str, *, still: Callable[[Dict[str, Any]], bool],
+    details: Dict[str, Any], organization_id: Optional[int],
+) -> None:
+    """Revoke a key because the person who made it lost its cluster (services/ended_access.py).
+
+    `still` judges the key as it is under its lock: somebody may have revoked it, rotated it or changed
+    its clusters since it was listed. 409 then, so the caller looks at it again.
+
+    important: never one that owns OrcaHub organizations, 409 too. The caller keeps those, and a
+    transfer that lands in between must not end an organization's connection.
+    """
+    async with serialize_key_ownership(db, key_id):
+        metadata, _ = await asyncio.to_thread(get_api_key_from_vault, vault_client, key_id, use_cache=False)
+        if not still(metadata):
+            raise HTTPException(status_code=409, detail="The key changed meanwhile")
+        if await owned_org_ids_to_lock(db, key_id):
+            raise HTTPException(status_code=409, detail="The key owns OrcaHub organizations")
+        await _write_revoked(db, vault_client, key_id, metadata, [])
+        _forget_revoked(key_id)
+        _audit_credential_lifecycle(
+            action="integration.api_key.revoke", key_id=key_id, metadata=metadata, extra_details=details,
+            system=True, organization_id=organization_id,
+        )
 
 
 API_KEY_ROTATE = "integration.api_key.secret.rotate"
@@ -3509,7 +3620,9 @@ async def rotate_api_key_secret(
             )
         key_secret, secret_hash = generate_api_key_secret()
         try:
-            await asyncio.to_thread(save_api_key_secret_to_vault, vault_client, key_id, secret_hash, key_secret)
+            await asyncio.to_thread(
+                save_api_key_secret_to_vault, vault_client, key_id, secret_hash, key_secret, _rbac.email
+            )
         except Exception as e:
             # The write may have landed before its reply was lost, so every worker still drops
             # its cached copy and checks Vault again.
@@ -3841,6 +3954,7 @@ async def sync_data(
     x_api_key_secret: Optional[str] = Header(None, alias="X-API-Key-Secret", include_in_schema=False),
 ):
     """Sync data to external application."""
+    received = datetime.now(timezone.utc)
     try:
         result = SyncDataResponse()
         api_key_id = api_key.get("id", "")
@@ -3862,12 +3976,14 @@ async def sync_data(
 
         # ── Sync members from external app ──
         if request.members:
-            members_synced, members_removed = await _upsert_synced_members(
+            written = await _upsert_synced_members(
                 db, request.members, api_key_id, creator_of(api_key),
-                tuple(o.id for o in request.organizations),
+                tuple(o.id for o in request.organizations), received,
             )
-            result.members_synced = members_synced
-            result.members_removed = members_removed
+            result.members_synced = written.synced
+            result.members_removed = written.removed
+            result.members_remove_failed = written.remove_failed
+            result.members_held = written.held
 
         # ── Offboarding reconcile (flag-gated, default off): drop members missing from the
         #    pushed roster of each synced org. See _reconcile_synced_members for the guards. ──
@@ -4037,6 +4153,7 @@ async def _integration_hardware_totals(
             get_resource_list_generation(cache, "regions"),
         ),
         label="integration hardware totals",
+        kind=CAPACITY_GENERATION_KIND,
     )
     body = served.value if served.built else served.body
     return {key: int((body or {}).get(key, 0)) for key in _TOTALS_KEYS}
@@ -4275,6 +4392,8 @@ def _audit_credential_lifecycle(
     previous: Optional[Dict[str, Any]] = None,
     error_code: Optional[str] = None,
     extra_details: Optional[Dict[str, Any]] = None,
+    system: bool = False,
+    organization_id: Optional[int] = None,
 ) -> None:
     """Record an operator creating, revoking or deleting an integration credential.
 
@@ -4310,6 +4429,8 @@ def _audit_credential_lifecycle(
                 "expires_at": metadata.get("expires_at"),
                 **(extra_details or {}),
             },
+            system=system,
+            target_organization_id=organization_id,
         )
     except Exception:  # pragma: no cover - a failed audit write must not fail the request
         logger.warning("Could not write the audit record for %s", action, exc_info=True)
@@ -6800,8 +6921,10 @@ async def list_synced_organizations(
                 )
                 .where(OrganizationCluster.organization_id.in_([org.id for org in orgs]))
             )
+            # A seller sees the organization of a buyer it created, but not which servers the buyer has.
+            hidden = {} if highest == Role.ADMIN else await cluster_parties.buyers_own_out_of_reach(db, user)
             for org_id, cluster_id, registered_by, granted_by in bound.all():
-                if cluster_id:
+                if cluster_id and cluster_id not in hidden.get(org_id, ()):
                     clusters.setdefault(org_id, []).append(cluster_id)
                     kinds.setdefault(org_id, {})[cluster_id] = binding_kind(
                         registered_by, granted_by, sources.get(org_id)
@@ -6815,8 +6938,6 @@ async def list_synced_organizations(
         running: Optional[set] = None
         homes: set = set()
         if highest != Role.ADMIN:
-            from app.services.cluster_parties import RUNNING_ROLES
-
             partner_rows = await db.execute(
                 select(OrganizationMember.organization_id).where(
                     OrganizationMember.user_email == user.email,
@@ -7272,6 +7393,27 @@ def _evict_owner_keys(*key_ids: Optional[str]) -> None:
     for key_id in dict.fromkeys(key_ids):
         if key_id:
             evict_api_key_cache(key_id)
+
+
+async def _refuse_when_all_were_removed(
+    db: AsyncSession, org_id: int, emails: List[str], since: datetime
+) -> set[str]:
+    """The addresses, in lower case, this grant must leave out. 409, rolled back, when that is everybody."""
+    left_out = await member_removals.kept_out(db, org_id, emails, since=since)
+    if left_out and left_out == {email.strip().lower() for email in emails}:
+        await db.rollback()
+        raise _removal_pending()
+    return left_out
+
+
+def _removal_pending() -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "error": "member_removal_pending",
+        "message": (
+            "This person was removed from the organization in Orcastra, and OrcaHub has not confirmed the "
+            "removal yet. Send the grant again later."
+        ),
+    })
 
 
 @router.post(
@@ -8051,11 +8193,19 @@ async def get_policies_for_external(
     result = await db.execute(stmt)
     policies = result.scalars().unique().all()
 
+    from app.services.cluster_parties import buyers_own_clusters
+
+    # The key that made a sale owns the buyer's organization too, and its policies may name a cluster
+    # the buyer registered itself.
+    buyers_own = await buyers_own_clusters(db, str(api_key.get("created_by") or ""))
     response_policies = []
     for policy in policies:
         rules_stmt = select(TenantPolicyRule).where(TenantPolicyRule.policy_id == policy.id)
         rules_result = await db.execute(rules_stmt)
-        rules = rules_result.scalars().all()
+        stored = rules_result.scalars().all()
+        rules = [r for r in stored if r.cluster_id not in buyers_own.get(policy.organization_id, ())]
+        if stored and not rules:
+            continue
 
         org = await db.get(Organization, policy.organization_id)
 
@@ -8175,6 +8325,10 @@ class ProvisionTenantAccessResponse(BaseModel):
     org_created: bool = False
     members_created: int = 0
     cluster_mapped: bool = False
+    members_left_out: List[str] = Field(
+        default_factory=list,
+        description="Addresses removed in Orcastra whose removal OrcaHub has not confirmed. They got nothing.",
+    )
     term_ended_at: Optional[datetime] = None
     access_ends_at: Optional[datetime] = None
     phase: str = "active"
@@ -8332,6 +8486,7 @@ async def provision_tenant_access(
     Idempotent: if policy already exists for this project, updates rules and adds new assignments.
     Auto-creates org, members, and cluster mapping if they do not exist yet.
     """
+    received = datetime.now(timezone.utc)
     # important: this writes an OrganizationCluster row and grants operate/console from a
     # caller-supplied cluster_id, so it needs the same allow-list every other external
     # endpoint applies. Without it any valid key could bind another partner's cluster to its
@@ -8504,6 +8659,10 @@ async def provision_tenant_access(
 
 
 
+    # important: a grant names its buyer by address and would bring back someone removed here whom
+    # OrcaHub has not removed yet. OrcaHub keeps a refused grant pending and sends it again.
+    await _refuse_when_all_were_removed(db, org.id, body.user_emails, received)
+
     # Step 1b: the buyer shows its seller's branding until it sets its own. It is a link, so a
     # later change by the seller reaches every buyer. Fill-only and never fatal
     # (services/branding/provider_link.py).
@@ -8531,27 +8690,6 @@ async def provision_tenant_access(
         ) from exc
     if cluster_mapped:
         logger.info(f"Auto-mapped cluster {body.cluster_id} to org {org.slug}")
-
-    # Step 3: ensure org members exist for all user_emails
-    for email in body.user_emails:
-        member_check = await db.execute(
-            select(OrganizationMember).where(
-                and_(
-                    OrganizationMember.organization_id == org.id,
-                    OrganizationMember.user_email == email,
-                )
-            )
-        )
-        if not member_check.scalar_one_or_none():
-            db.add(OrganizationMember(
-                organization_id=org.id,
-                user_email=email,
-                role="tenant",
-            ))
-            members_created += 1
-            logger.info(f"Auto-created tenant member {email} in org {org.slug}")
-
-    await db.flush()
 
     # Find or create the policy for this project (idempotent).
     from app.models.db_models import TenantPolicyRule, TenantPolicyAssignment
@@ -8591,6 +8729,34 @@ async def provision_tenant_access(
         except SharedClusterGuardError as exc:
             await db.rollback()
             raise HTTPException(status_code=exc.status_code, detail=exc.as_detail()) from exc
+
+    # Step 3: ensure org members exist for all user_emails
+    # important: read again under the lock. Checking the cluster above takes long enough for a removal
+    # to land, and it stays above so that no removal or list waits for a slow cluster.
+    await member_removals.hold_rosters(db, [org.id])
+    still_removed = await _refuse_when_all_were_removed(db, org.id, body.user_emails, received)
+    for email in body.user_emails:
+        if email.strip().lower() in still_removed:
+            continue
+        member_check = await db.execute(
+            select(OrganizationMember).where(
+                and_(
+                    OrganizationMember.organization_id == org.id,
+                    OrganizationMember.user_email == email,
+                )
+            )
+        )
+        if not member_check.scalar_one_or_none():
+            db.add(OrganizationMember(
+                organization_id=org.id,
+                user_email=email,
+                role="tenant",
+                invited_by=SYNC_INVITER,
+            ))
+            members_created += 1
+            logger.info(f"Auto-created tenant member {email} in org {org.slug}")
+
+    await db.flush()
 
     if not policy:
         policy = TenantAccessPolicy(
@@ -8654,7 +8820,7 @@ async def provision_tenant_access(
         member_result = await db.execute(member_stmt)
         member = member_result.scalar_one_or_none()
 
-        if not member:
+        if not member or email.strip().lower() in still_removed:
             assignments_skipped += 1
             continue
 
@@ -8743,6 +8909,7 @@ async def provision_tenant_access(
         assignments_skipped=assignments_skipped,
         org_created=org_created,
         members_created=members_created,
+        members_left_out=sorted(still_removed),
         cluster_mapped=cluster_mapped,
         term_ended_at=policy.term_ended_at,
         access_ends_at=policy.access_ends_at,

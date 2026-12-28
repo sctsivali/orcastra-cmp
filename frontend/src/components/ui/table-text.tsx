@@ -55,7 +55,7 @@ export function TableEmptyRow({
 }: {
   colSpan: number;
   icon?: LucideIcon;
-  /** A first-run row only ("No X yet"), never a filter that matched nothing; see EmptyState. */
+  /** Which scene, and when none: see EmptyState. */
   illustration?: React.ComponentType<IllustrationProps>;
   /** ex; "animate-spin" to reuse the same row shape for a loading placeholder. */
   iconClassName?: string;

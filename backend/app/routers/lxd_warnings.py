@@ -225,7 +225,7 @@ async def list_warnings(
         )
         ttl = LATE_FRESH_SECONDS if fan.late_nodes else (WARNINGS_DEGRADED_TTL if unreachable_nodes else WARNINGS_CACHE_TTL)
         if not cacheable:
-            logger.info("Not caching warnings list: %s", fan.node_errors or "no node answered")
+            logger.info("Not caching warnings list: %s", fan.node_errors or "nothing answered, or a cluster is untried")
         return Built(value=response, body=response.model_dump(), fresh_for=ttl if cacheable else None)
 
     try:

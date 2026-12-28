@@ -183,6 +183,28 @@ def _lock_wait_ran_out(exc: DBAPIError) -> bool:
     )
 
 
+async def take_advisory_lock(db: AsyncSession, name: str, wait_seconds: float) -> bool:
+    """Hold `name` until this PostgreSQL transaction ends. False, rolled back, when the wait ran out.
+
+    lock_timeout bounds this one wait and is put back at once, so the writes the caller makes under
+    the lock keep the session's own setting.
+    """
+    previous = (await db.execute(text("SELECT current_setting('lock_timeout')"))).scalar()
+    await db.execute(
+        text("SELECT set_config('lock_timeout', :value, true)"),
+        {"value": f"{int(wait_seconds * 1000)}ms"},
+    )
+    try:
+        await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": _advisory_key(name)})
+    except DBAPIError as exc:
+        if not _lock_wait_ran_out(exc):
+            raise
+        await db.rollback()
+        return False
+    await db.execute(text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous or "0"})
+    return True
+
+
 @asynccontextmanager
 async def serialize_cluster_configuration(
     db: AsyncSession,
@@ -207,27 +229,8 @@ async def serialize_cluster_configuration(
                 text("SELECT pg_advisory_xact_lock(:lock_key)"),
                 {"lock_key": _advisory_key(cluster_id)},
             )
-        else:
-            # lock_timeout bounds this one wait and is put back at once, so the writes the
-            # caller makes under the lock keep the session's own setting.
-            previous = (await db.execute(text("SELECT current_setting('lock_timeout')"))).scalar()
-            await db.execute(
-                text("SELECT set_config('lock_timeout', :value, true)"),
-                {"value": f"{int(wait_seconds * 1000)}ms"},
-            )
-            try:
-                await db.execute(
-                    text("SELECT pg_advisory_xact_lock(:lock_key)"),
-                    {"lock_key": _advisory_key(cluster_id)},
-                )
-            except DBAPIError as exc:
-                if not _lock_wait_ran_out(exc):
-                    raise
-                await db.rollback()
-                raise ClusterConfigurationBusy(cluster_id) from exc
-            await db.execute(
-                text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous or "0"}
-            )
+        elif not await take_advisory_lock(db, cluster_id, wait_seconds):
+            raise ClusterConfigurationBusy(cluster_id)
         yield
         return
 
@@ -300,6 +303,17 @@ def _metadata(response: Any, collection: str) -> list[dict[str, Any]]:
     if not isinstance(raw, list) or any(not isinstance(row, dict) for row in raw):
         raise _AuditUnavailable(f"Incomplete {collection} response")
     return raw
+
+
+def _connected_client(cluster_id: str, lxd_service: Any) -> Any:
+    """The client for an audit, connecting first when this process holds none: another worker may have
+    registered the cluster a moment ago, and a purchase can follow at once."""
+    from app.services.lxd.lazy_client import connect_or_get_client
+
+    client = connect_or_get_client(lxd_service, cluster_id)
+    if client is None:
+        raise _AuditUnavailable("Cluster connection is unavailable")
+    return client
 
 
 def _read_projects(client: Any) -> list[dict[str, Any]]:
@@ -386,9 +400,7 @@ def _scan_cluster_sync(cluster_id: str, lxd_service: Any) -> SharedClusterAuditR
     if not lock.acquire(blocking=False):
         raise _AuditUnavailable("An audit is already running for this cluster")
     try:
-        client = lxd_service.connection_manager.get_client(cluster_id)
-        if client is None:
-            raise _AuditUnavailable("Cluster connection is unavailable")
+        client = _connected_client(cluster_id, lxd_service)
 
         deadline = time.monotonic() + (_WALL_TIMEOUT_SECONDS - 2.0)
         projects = _read_projects(client)

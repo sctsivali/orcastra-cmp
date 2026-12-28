@@ -50,6 +50,9 @@ KIND_LATE = "late"
 # short, so the next read asks that cluster again soon, but nonzero, so every poll does not pay
 # the whole wall again.
 LATE_FRESH_SECONDS = 10
+# A body naming a known-down cluster is right today and may be wrong once the healer reconnects it,
+# so it is remembered for one healer cadence rather than three minutes.
+DEGRADED_CACHE_TTL = 60
 
 # LXD's error field, truncated. Long enough for "More than one cluster member has a volume
 # named backups (specify a target member)", short enough that a stack trace cannot ride in.
@@ -324,11 +327,12 @@ def failure_text(cluster: str, failure: BaseException) -> Optional[str]:
 
 
 def unattempted(seeded: Sequence[str], connection_manager: object) -> List[str]:
-    """The seeded clusters this worker has never tried to connect to.
+    """The seeded clusters this worker has neither tried to connect to nor heard are down.
 
     A list handler seeds `unreachable_nodes` with every registered cluster it holds no client
-    for. Either the cluster is down (this worker tried, and the healer keeps trying), or this
-    worker has not caught up with a registration yet (the next healer tick connects it). A
+    for. Either the cluster is down (this worker tried, or adopted the verdict of the one worker
+    that keeps trying: breaker_sync), or this worker has not caught up with a registration yet
+    (the next healer tick connects it). A
     body naming a known-down cluster may be cached; one naming an untried cluster must not
     be, because the cache is shared by every worker and the one that did connect it would
     then serve "unreachable" for the whole TTL.
@@ -339,7 +343,7 @@ def unattempted(seeded: Sequence[str], connection_manager: object) -> List[str]:
     tried = getattr(connection_manager, "has_attempted", None)
     if tried is None:
         return list(seeded)
-    return [node for node in seeded if not tried(node)]
+    return [node for node in seeded if not tried(node) and known_down(node, connection_manager) is None]
 
 
 def collect(

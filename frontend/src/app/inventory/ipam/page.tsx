@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -33,6 +34,7 @@ import type { IPAMAllocation } from "@/types/api";
 import { inventoryLinks } from "@/lib/inventory-links";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { NodeLink } from "@/components/ui/node-link";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * The IPAM table: what is sortable, searchable and filterable. Allocation and network type are
@@ -168,7 +170,7 @@ function IPAMContent() {
         </div>
         <RefreshButton
           label="Refresh IP allocations"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/ipam", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>
@@ -204,7 +206,7 @@ function IPAMContent() {
             <TableBody>
               {paginatedAllocations.length === 0 ? (
                 filters.activeFilterCount > 0 ? (
-                  <TableEmptyRow colSpan={9} title="No IP allocations found" description="No allocation matches the current filters." />
+                  <TableEmptyRow illustration={NoMatchIllustration} colSpan={9} title="No IP allocations found" description="No allocation matches the current filters." />
                 ) : (
                   <TableEmptyRow colSpan={9} illustration={IpamIllustration} title="No IP allocations yet" description="Addresses appear here once a network or an instance holds one." />
                 )

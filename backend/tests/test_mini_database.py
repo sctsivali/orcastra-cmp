@@ -50,14 +50,26 @@ def test_mini_tables_beside_a_later_release_table_are_refused(later):
         db_reconcile.recognise(RC1 | {later}, stamped=False)
 
 
-def test_the_stamp_names_revisions_that_exist():
+def _script():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     backend = Path(__file__).resolve().parents[1]
     cfg = Config(str(backend / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend / "alembic"))
-    script = ScriptDirectory.from_config(cfg)
+    return ScriptDirectory.from_config(cfg)
+
+
+def test_the_revisions_of_cmp_and_mini_meet_in_one_head():
+    """Two heads stop the backend at startup, so every CMP revision a port brings needs its merge."""
+    script = _script()
+    [head] = script.get_heads()
+    assert head.startswith("m")
+    assert len(script.get_revision(head).down_revision) == 2
+
+
+def test_the_stamp_names_revisions_that_exist():
+    script = _script()
     for revision in db_reconcile.RC1_STAMP:
         assert script.get_revision(revision) is not None
 

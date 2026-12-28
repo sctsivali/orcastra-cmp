@@ -18,6 +18,8 @@ import {
   notRunningCopy,
 } from "./metrics/metrics-copy";
 import { MetricsErrorAlert, MetricsToolbar } from "./metrics/metrics-toolbar";
+import { PerformanceIllustration } from "@/components/illustrations/scenes/platform";
+import { AccessGateIllustration, DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 // Sections a missing guest agent already explains in its own notice.
 const AGENT_SECTIONS: readonly InstanceMetricSection[] = ["cpu", "memory", "processes"];
@@ -57,6 +59,7 @@ export function InstanceMetricsTab({
     return (
       <EmptyState
         icon={Activity}
+        illustration={PerformanceIllustration}
         title={copy.title}
         description={copy.description}
         action={
@@ -78,6 +81,7 @@ export function InstanceMetricsTab({
     return (
       <EmptyState
         icon={errorState.permissionDenied ? LockKeyhole : AlertTriangle}
+        illustration={errorState.permissionDenied ? AccessGateIllustration : DisconnectedIllustration}
         title={errorState.title}
         description={errorState.description}
         action={
@@ -97,6 +101,7 @@ export function InstanceMetricsTab({
     return (
       <EmptyState
         icon={Activity}
+        illustration={PerformanceIllustration}
         title="No metrics available"
         description="The cluster returned no live readings for this instance."
         action={
@@ -137,6 +142,7 @@ export function InstanceMetricsTab({
           className="py-8"
           description="The instance is running, but the cluster reports no vCPU, memory, disk or network figures. A missing guest agent is the usual cause."
           icon={Activity}
+        illustration={PerformanceIllustration}
           title="No readings reported"
         />
       </div>

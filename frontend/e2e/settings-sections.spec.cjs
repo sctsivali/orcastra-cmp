@@ -184,6 +184,35 @@ test("a refused removal stays in the dialog and says why", async ({ page }) => {
   await expectCleanSettingsHarness(api);
 });
 
+test("a change OrcaHub did not take is said in the confirmation", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  const api = await installSettingsFixtures(page, "admin", { reads });
+  const note = "OrcaHub did not take this change. Make it in OrcaHub as well.";
+  await page.route("**/api/v1/user-groups/assign", (route) => route.fulfill({
+    json: { user_email: "new@example.com", role: "admin", organization_id: null, authentik_synced: true, orcahub_note: note },
+  }));
+  await page.route("**/api/v1/user-groups/alice%40example.com", (route) => route.request().method() === "DELETE"
+    ? route.fulfill({ json: { detail: "User alice@example.com removed from organizations", kept: [], orcahub_note: note } })
+    : route.fallback());
+  await page.goto("/settings/user-groups");
+
+  await page.getByRole("button", { name: "Assign User" }).click();
+  const assign = page.getByRole("dialog", { name: "Assign User Role" });
+  await assign.getByLabel(/Email/).fill("new@example.com");
+  await assign.getByRole("combobox", { name: "Role" }).click();
+  await page.getByRole("option", { name: "Admin" }).click();
+  await assign.getByRole("button", { name: "Assign", exact: true }).click();
+  await expect(assign).toBeHidden();
+  await expect(page.getByText(`An administrator with no organization is not listed here. ${note}`, { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Remove alice@example.com" }).click();
+  await page.getByRole("alertdialog", { name: "Remove User" }).getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(page.getByText("alice@example.com removed", { exact: true })).toBeVisible();
+  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await expectCleanSettingsHarness(api);
+});
+
 for (const query of ["?section=desktop-control", "?section=policies"]) {
   test(`tenant deep link with ${query} returns to General without privileged reads`, async ({ page }) => {
     await authenticate(page.context(), "tenant");

@@ -27,6 +27,7 @@ from app.models.db_models import Organization, TenantAccessPolicy, TenantPolicyR
 from app.models.tenant_rule_models import TenantRuleObservation
 from app.routers.tenant_access import _invalidate_acl_caches, _verify_org_access
 from app.services import project_grants, tenant_rule_audit
+from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.activity_logger import get_activity_logger
 from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.shared_cluster_audit import ClusterConfigurationBusy, serialize_cluster_configuration
@@ -76,6 +77,9 @@ async def list_orphan_rules(
     )
     if get_highest_role(resolve_roles(user)) != Role.ADMIN:
         stmt = stmt.where(Organization.id.in_(await get_user_org_ids(user, db) or [-1]))
+        hidden = await buyers_own_out_of_reach(db, user)
+    else:
+        hidden = {}
     rows = (await db.execute(stmt)).all()
     rules = [
         OrphanRule(
@@ -84,6 +88,7 @@ async def list_orphan_rules(
             instance_name=rule.instance_name, first_missing_at=seen.first_missing_at, reported_at=seen.reported_at,
         )
         for seen, rule, policy, org in rows
+        if rule.cluster_id not in hidden.get(org.id, ())
     ]
     return OrphanRuleList(rules=rules, total=len(rules))
 

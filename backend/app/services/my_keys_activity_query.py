@@ -32,8 +32,8 @@ OUT_OF_BOUND = "Change outside your project scope"
 class Scope:
     """Who is asking. `allowed_clusters` None means an unrestricted caller (Administrator).
 
-    `shared_clusters` are the ones several organizations hold: there, a key that predates owners
-    is readable by an Administrator only (routers/my_keys.py _owned_by_caller).
+    `shared_clusters` are the ones several organizations hold, or that the caller may only view:
+    there, a key that predates owners is not the caller's (routers/my_keys.py _owned_by_caller).
     """
 
     caller_email: str

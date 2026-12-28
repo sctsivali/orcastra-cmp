@@ -31,6 +31,14 @@ _PARTIAL_INDEXES = {
             "(cluster_id, project_name) WHERE state IN ('sending', 'pending')",
         )
     ],
+    "cluster_access_requests": [
+        (
+            "uq_cluster_access_request_open",
+            "CREATE UNIQUE INDEX uq_cluster_access_request_open ON cluster_access_requests "
+            "(cluster_id, lower(requester_email)) "
+            "WHERE state IN ('pending', 'delivering', 'waiting', 'failed')",
+        )
+    ],
     "organization_clusters": [
         (
             "uq_org_cluster_null",
@@ -163,7 +171,11 @@ def installation_rows(db: "AsyncSessionFacade", *claims: tuple) -> "AsyncSession
 
 def org_tables() -> tuple:
     """Organization, the two tables its relationships load eagerly, the assignment table a member
-    delete cascades to through the ORM, and the owner set every claimed organization has."""
+    delete cascades to through the ORM, the owner set every claimed organization has, the removals
+    OrcaHub has not taken yet, the clusters whose keys still have to end, and the access requests and
+    View Only that end with an organization."""
+    from app.models.access_ending_models import AccessEnding
+    from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
     from app.models.db_models import (
         Organization,
         OrganizationCluster,
@@ -171,5 +183,9 @@ def org_tables() -> tuple:
         OrganizationOwnerKey,
         TenantPolicyAssignment,
     )
+    from app.models.member_removal_models import MemberRemoval
 
-    return (Organization, OrganizationMember, OrganizationCluster, TenantPolicyAssignment, OrganizationOwnerKey)
+    return (
+        Organization, OrganizationMember, OrganizationCluster, TenantPolicyAssignment, OrganizationOwnerKey,
+        MemberRemoval, ClusterViewer, ClusterAccessRequest, AccessEnding,
+    )

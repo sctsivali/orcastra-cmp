@@ -34,11 +34,16 @@ import type {
   TaskRecord,
 } from "@/types/tasks";
 
+/** The window the Operations page opens on, which the sidebar also warms. */
+export const DEFAULT_TASK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export const taskKeys = {
   all: (scopeKey: string) => ["tasks", scopeKey] as const,
   summary: (scopeKey: string) => ["tasks", scopeKey, "summary"] as const,
   list: (scopeKey: string, limit: number) => ["tasks", scopeKey, "list", { limit }] as const,
-  window: (scopeKey: string, since: string) => ["tasks", scopeKey, "window", { since }] as const,
+  // Keyed by the window's length, not its start: a start moves every minute, and each visit would
+  // open on a new, empty entry.
+  window: (scopeKey: string, windowMs: number) => ["tasks", scopeKey, "window", { windowMs }] as const,
   queue: (scopeKey: string, limit: number, offset: number) =>
     ["tasks", scopeKey, "queue", { limit, offset }] as const,
   queueRoot: (scopeKey: string) => ["tasks", scopeKey, "queue"] as const,
@@ -127,14 +132,20 @@ export function useTaskList(feedConnected: boolean, limit: number) {
   });
 }
 
-export function useTaskWindow(since: string, feedConnected: boolean) {
+/** The tasks of the last `windowMs`, counted from the moment of each read. */
+export function readTaskWindow(windowMs: number, opts: { fresh?: boolean; signal?: AbortSignal }) {
+  const since = new Date(Date.now() - windowMs).toISOString();
+  return tasksAPI.list({ since, limit: WINDOW_LIMIT }, opts);
+}
+
+export function useTaskWindow(windowMs: number, feedConnected: boolean) {
   const { scopeKey, isAuthenticated } = useActorQueryScope();
   const refetchInterval = usePollInterval(POLL_MS.watched, feedConnected);
   return useRefreshableQuery<TaskListResponse>({
-    queryKey: taskKeys.window(scopeKey, since),
-    queryFn: ({ fresh, signal }) => tasksAPI.list({ since, limit: WINDOW_LIMIT }, { fresh, signal }),
+    queryKey: taskKeys.window(scopeKey, windowMs),
+    queryFn: (read) => readTaskWindow(windowMs, read),
     ...DYNAMIC_DATA_CONFIG,
-    enabled: isAuthenticated && since !== "",
+    enabled: isAuthenticated,
     refetchInterval,
     refetchIntervalInBackground: false,
   });

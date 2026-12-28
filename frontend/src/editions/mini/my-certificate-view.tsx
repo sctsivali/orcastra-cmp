@@ -7,6 +7,7 @@ import { KeyRound, RefreshCw } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 import { ReadErrorState } from "@/components/ui/read-error-state";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { EMPTY_VALUE, formatDate } from "@/lib/utils";
@@ -37,7 +38,7 @@ export function MyCertificateView() {
 
   if (query.isLoading) return <LoadingLottiePage />;
   if (query.isError || !query.data) {
-    return <ReadErrorState noun="your certificate" error={query.error} onRetry={() => query.refetch()} />;
+    return <ReadErrorState illustration={DisconnectedIllustration} noun="your certificate" error={query.error} onRetry={() => query.refetch()} />;
   }
   const me = query.data;
   const facts: [string, React.ReactNode][] = [

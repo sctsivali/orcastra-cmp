@@ -2,6 +2,7 @@
 
 import type { StorageVolumeInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -35,6 +36,7 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { NodeLink } from "@/components/ui/node-link";
 import { EmptyVolumesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 interface VolumeInfo {
   name: string;
@@ -218,7 +220,7 @@ function StorageVolumesContent() {
         </div>
         <RefreshButton
           label="Refresh storage volumes"
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={listReadAt("/storage/volumes", dataUpdatedAt)}
           onRefresh={refreshNow}
         />
       </div>
@@ -260,7 +262,7 @@ function StorageVolumesContent() {
                 <TableEmptyRow
                   colSpan={columnCount}
                   icon={HardDrive}
-                  illustration={filters.activeFilterCount > 0 ? undefined : EmptyVolumesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : EmptyVolumesIllustration}
                   title={filters.activeFilterCount > 0 ? "No storage volumes found" : "No storage volumes yet"}
                   description={
                     filters.activeFilterCount > 0

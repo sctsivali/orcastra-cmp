@@ -99,15 +99,30 @@ export function PersonalizationProvider({ children, initialSettings, initialByte
   const mutations = usePersonalizationMutations({
     ...actor, setSettings, themeOrigin, setThemeOrigin, byteUnits, setByteUnits, lastLocalEditRef,
   });
-  const value: PersonalizationContextType = {
-    settings,
-    ...mutations,
-    themeIsPersonal: themeOrigin.personal,
-    organizationTheme: themeOrigin.organizationTheme,
-    byteUnits,
-    refreshSettings,
-    isLoading,
-  };
+  const {
+    updateTheme, clearTheme, updateByteUnits, applySettingsOptimistically, isSaving,
+  } = mutations;
+  // Every page reads this context, so a session refresh that changes nothing here must not render
+  // them all.
+  const value = React.useMemo<PersonalizationContextType>(
+    () => ({
+      settings,
+      updateTheme,
+      clearTheme,
+      updateByteUnits,
+      applySettingsOptimistically,
+      isSaving,
+      themeIsPersonal: themeOrigin.personal,
+      organizationTheme: themeOrigin.organizationTheme,
+      byteUnits,
+      refreshSettings,
+      isLoading,
+    }),
+    [
+      settings, updateTheme, clearTheme, updateByteUnits, applySettingsOptimistically, isSaving,
+      themeOrigin, byteUnits, refreshSettings, isLoading,
+    ],
+  );
 
   React.useEffect(() => {
     if (typeof document === "undefined") return;

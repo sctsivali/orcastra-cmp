@@ -92,6 +92,9 @@ function shouldRetry(failureCount: number, error: unknown, maxRetries: number): 
   return failureCount < maxRetries;
 }
 
+/** How long an unmounted list keeps its last rows. */
+export const KEEP_LIST_MS = 30 * 60 * 1000;
+
 /** Data that rarely changes: nodes, clusters, projects. */
 export const STATIC_DATA_CONFIG = {
   staleTime: 3 * 60 * 1000,
@@ -105,7 +108,9 @@ export const STATIC_DATA_CONFIG = {
 /** Data that changes occasionally: images, profiles, networks. */
 export const SEMI_STATIC_DATA_CONFIG = {
   staleTime: 2 * 60 * 1000,
-  gcTime: 5 * 60 * 1000,
+  // Kept long after the page is left, so coming back shows the last rows at once while they are
+  // read again. The whole cache is dropped when the signed-in account changes (providers.tsx).
+  gcTime: KEEP_LIST_MS,
   refetchOnWindowFocus: false,
   refetchOnMount: true,
   refetchOnReconnect: true,

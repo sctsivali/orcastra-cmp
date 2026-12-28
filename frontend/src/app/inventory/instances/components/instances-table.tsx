@@ -22,6 +22,7 @@ import { InstanceTableRow } from "./instance-table-row";
 import type { InstanceAction } from "./use-instance-actions";
 import { instanceStatusDisplay } from "@/lib/instance-status";
 import { EmptyInstancesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 
 // important: the facet fields are named `host` and `project` to match the sort fields
@@ -147,7 +148,7 @@ export function InstancesTable(props: InstancesTableProps) {
             <TableEmptyRow
               colSpan={10}
               icon={Box}
-              illustration={activeFilterCount > 0 ? undefined : EmptyInstancesIllustration}
+              illustration={activeFilterCount > 0 ? NoMatchIllustration : EmptyInstancesIllustration}
               title={
                 activeFilterCount > 0
                   ? "No instances found"

@@ -167,4 +167,4 @@ async def test_a_dead_key_pushes_no_members(monkeypatch, outbound: List[str], st
     db.add(_org())
     await db.commit()
     pushed = await orcahub_sync.push_members_to_orcahub(db, 1, [{"email": "t@example.test", "role": "tenant"}])
-    assert pushed is False and outbound == []
+    assert pushed.delivered is False and pushed.note and outbound == []

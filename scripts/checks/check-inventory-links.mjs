@@ -103,12 +103,19 @@ function routeSources(routeDir) {
     }
   };
   take(routeDir);
-  // An edition's page is a thin route over its module: follow those imports one level.
+  // An edition's page is a thin route over its module: follow those imports to the module's folder,
+  // where a page made of sections keeps one table per file.
   for (const file of [...files]) {
     for (const m of readFileSync(file, 'utf8').matchAll(/from\s+"@\/(editions\/[^"]+)"/g)) {
       const base = join(src, m[1]);
       const hit = ['.tsx', '.ts'].map((ext) => base + ext).find((f) => existsSync(f));
-      if (hit && !files.includes(hit)) files.push(hit);
+      if (!hit) continue;
+      if (!files.includes(hit)) files.push(hit);
+      const siblings = [...readFileSync(hit, 'utf8').matchAll(/from\s+"\.\/([\w-]+)"/g)];
+      for (const sibling of siblings) {
+        const next = ['.tsx', '.ts'].map((ext) => join(dirname(hit), sibling[1]) + ext).find((f) => existsSync(f));
+        if (next && !files.includes(next)) files.push(next);
+      }
     }
   }
   return files;

@@ -52,6 +52,8 @@ ACTION_CATEGORIES = {
     "server.config.update": EventCategory.LXD_INFRA,
     "warning.delete": EventCategory.LXD_INFRA,
     "cluster.register": EventCategory.LXD_INFRA,
+    # An Administrator registering a server that looks like one already registered.
+    "cluster.register.same_server": EventCategory.LXD_INFRA,
     "cluster.delete": EventCategory.LXD_INFRA,
     "cluster.auth_check": EventCategory.LXD_INFRA,
     # The dashboard's own client certificate on a cluster: replacing it, and removing the trust
@@ -153,6 +155,13 @@ ACTION_CATEGORIES = {
     # with the grant-shaped actions beside it.
     "integration.api_key.secret.rotate": EventCategory.ADMIN,
     "integration.api_key.delete": EventCategory.ADMIN,
+    # Someone asking for a registered cluster, and the people who run it answering.
+    "cluster.access.request": EventCategory.ADMIN,
+    "cluster.access.approve": EventCategory.ADMIN,
+    "cluster.access.complete": EventCategory.ADMIN,
+    "cluster.access.decline": EventCategory.ADMIN,
+    "cluster.access.retry": EventCategory.ADMIN,
+    "cluster.access.remove": EventCategory.ADMIN,
     # An integration push moving its creator's unbound cluster into an organization.
     "integration.cluster.rebind": EventCategory.ADMIN,
     # An Administrator moving a synced organization to another owner key. The owner is the only
@@ -291,6 +300,11 @@ ACTION_CATEGORIES = {
     "project.access.revoke": EventCategory.ADMIN,
     "tenant.rule.orphan_detected": EventCategory.ADMIN,
     "tenant.rule.remove": EventCategory.ADMIN,
+    # Who joined or left an organization, and what OrcaHub answered (services/member_removals.py).
+    "organization.member.add": EventCategory.ADMIN,
+    "organization.member.role": EventCategory.ADMIN,
+    "organization.member.remove": EventCategory.ADMIN,
+    "organization.member.remove_delivered": EventCategory.ADMIN,
     # Branding (services/branding/store.py, provider_link.py)
     "organization.branding.update": EventCategory.SETTINGS,
     "organization.branding.reset": EventCategory.SETTINGS,
@@ -325,6 +339,8 @@ OPS_EVENT_ACTIONS = frozenset(
 CONNECTION_ACTIONS = frozenset({
     "lxd.connection.establish", "lxd.connection.reconnect", "lxd.connection.remove",
 })
+# Who asked for a cluster and who answered (services/cluster_access).
+CLUSTER_ACCESS_PREFIX = "cluster.access."
 # What the dashboard does underneath a request. The request has a record of its own, so these are
 # left out of a person's own activity.
 PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({
@@ -403,6 +419,10 @@ HIGH_SEVERITY_ACTIONS = {
     "integration.api_key.revoke",
     "integration.api_key.secret.rotate",
     "integration.api_key.delete",
+    # Each one changes who can reach a cluster.
+    "cluster.access.approve",
+    "cluster.access.complete",
+    "cluster.access.remove",
     "integration.cluster.rebind",
     "integration.organization.owner.transfer",
     "extension.install",

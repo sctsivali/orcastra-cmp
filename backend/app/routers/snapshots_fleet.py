@@ -29,7 +29,7 @@ from app.core.org_scope import (
     verify_cluster_access,
 )
 from app.core import swr
-from app.core.swr import Built
+from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.dependencies import require_tenant
 from app.services.lxd import snapshot_fleet as fleet_service
 from app.services.snapshots import fleet_sizes
@@ -41,7 +41,7 @@ from app.routers.instance_snapshots import (
 )
 from app.services.lxd_service import LXDService, get_lxd_service
 from app.services.lxd import health
-from app.services.lxd.fanout import complete_reasons, down_text, known_down
+from app.services.lxd.fanout import DEGRADED_CACHE_TTL, complete_reasons, down_text, known_down
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +204,9 @@ async def list_fleet_snapshots(
         in_scope = sorted(lxd_service.get_node_names())
         nodes_to_query = [host] if host is not None else in_scope
         request_started = time.monotonic()
+        manager = getattr(lxd_service, "connection_manager", None)
+        # Before the fan-out: a cluster that first fails during it is not a known outage.
+        down_before = {name for name in in_scope if known_down(name, manager) is not None}
 
         async def _gather(node: str):
             return await run_blocking(
@@ -326,10 +329,15 @@ async def list_fleet_snapshots(
             logger.warning("Not caching fleet snapshots: no cluster answered")
         # A scope naming no cluster is cheap to read again, so it is not cached either, and the
         # warning above stays quiet for a tenant whose ACL grants nothing.
+        whole = not unreachable_nodes and not partial
+        # A cluster known to be down is the full answer, and its recovery supersedes this list. One
+        # that only failed this read may have snapshots the next read will show.
+        settled = not partial and set(unreachable_nodes) <= down_before
         return Built(
             value=response,
             body=response.model_dump(),
-            fresh_for=_CACHE_TTL if answered else None,
+            fresh_for=(_CACHE_TTL if whole else min(_CACHE_TTL, DEGRADED_CACHE_TTL)) if answered else None,
+            max_stale=CONFIG_MAX_STALE_SECONDS if settled else None,
         )
 
     # Stale-while-revalidate: nothing polls this list, so with a plain TTL nearly every visit would

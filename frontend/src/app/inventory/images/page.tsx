@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -37,12 +38,14 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { ImageUploadDialog } from "@/components/image-upload-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { Role } from "@/types/rbac";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { useRowFocus } from "@/hooks/use-row-focus";
 import { requestRowFocus } from "@/lib/row-focus";
 import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 
 /**
@@ -157,6 +160,7 @@ function ImagesContent() {
   };
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canUpload = hasRole(Role.PARTNER);
   // The same gate as upload, and the same gate the DELETE endpoint applies. A tenant gets no
   // actions column at all rather than a column of reasons it cannot act.
@@ -236,6 +240,7 @@ function ImagesContent() {
       image,
       unreachable: unreachableNodes.includes(image.node),
       readOnly: isReadOnly,
+      viewOnlyReason: viewOnlyReason(image.node),
       onCreate: navigate,
       onDelete: setDeleteTarget,
     });
@@ -272,7 +277,7 @@ function ImagesContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh images"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/images", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Partner+ only; the upload endpoint requires Partner. */}
@@ -332,7 +337,7 @@ function ImagesContent() {
                   // The actions column moves with the role.
                   colSpan={columnCount}
                   icon={ImageIcon}
-                  illustration={filters.activeFilterCount > 0 ? undefined : ImagesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : ImagesIllustration}
                   title={filters.activeFilterCount > 0 ? "No images found" : "No images yet"}
                   description={
                     filters.activeFilterCount > 0

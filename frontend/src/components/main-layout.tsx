@@ -11,11 +11,8 @@ import { useLayout } from "./layout-provider";
 import { usePersonalization } from "./personalization-provider";
 import { cn } from "@/lib/utils";
 import { usePathname } from "next/navigation";
-import { BreakGlassModal } from "@/components/break-glass/break-glass-modal";
-import { TransferTray } from "@/components/instance-files/transfer-tray";
 import { useNavigationProgress } from "./navigation/navigation-progress";
 import { TaskPanel } from "@/components/task-panel";
-import { AccessBlockedNotice } from "@/components/access-blocked-notice";
 import { VaultNotice } from "@/components/vault-notice";
 import { TenantTermNotice } from "@/components/tenant-term-notice";
 import { DocumentBranding } from "@/components/branding/document-branding";
@@ -26,6 +23,8 @@ import { useAccessGate } from "@/hooks/use-access-gate";
 import { LoadingLottiePage } from "@/components/loading-lottie";
 import { useTerminalStore } from "@/lib/terminal-store";
 import { useConsoleStore } from "@/lib/console-store";
+import { useBreakGlassStore } from "@/lib/break-glass-store";
+import { useOpenedOnce } from "@/hooks/use-deferred-dialog";
 import { isConsoleLinkPath } from "@/lib/console-link-path";
 
 // Client only: xterm cannot render on the server.
@@ -37,6 +36,21 @@ const TerminalManager = dynamic(
 // Client only: the SPICE client cannot render on the server.
 const ConsoleManager = dynamic(
   () => import("./console/console-manager").then((mod) => mod.ConsoleManager),
+  { ssr: false }
+);
+
+const BreakGlassModal = dynamic(
+  () => import("@/components/break-glass/break-glass-modal").then((mod) => mod.BreakGlassModal),
+  { ssr: false }
+);
+
+const AccessBlockedNotice = dynamic(
+  () => import("@/components/access-blocked-notice").then((mod) => mod.AccessBlockedNotice),
+);
+
+// The upload engine behind it is not needed for the first paint.
+const TransferTray = dynamic(
+  () => import("@/components/instance-files/transfer-tray").then((mod) => mod.TransferTray),
   { ssr: false }
 );
 
@@ -59,6 +73,7 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   // the first client render.
   const hasTerminals = useTerminalStore((s) => s.terminals.length > 0);
   const hasConsoles = useConsoleStore((s) => s.consoles.length > 0);
+  const breakGlassMounted = useOpenedOnce(useBreakGlassStore((s) => s.prompt !== null));
   const [mounted, setMounted] = React.useState(false);
   
   // The footer year comes from Date, so it is filled in only after mount.
@@ -185,7 +200,7 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Break-glass prompt - shown when an admin opens a console/terminal they must justify */}
-      <BreakGlassModal />
+      {breakGlassMounted && <BreakGlassModal />}
 
       {/* Uploads outlive the explorer that started them, on full-page views too */}
       <TransferTray />

@@ -400,10 +400,9 @@ class DegradedFanOutTests(unittest.TestCase):
             n for n in ast.walk(tree)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "list_all_images"
         )
-        sets = list(self._calls(fn, "set", "cache"))
-        self.assertTrue(sets, "list_all_images no longer caches; update this test")
-        guarded = self._guarded_call_ids(fn, {"answered"})
-        unguarded = [f"images.py:{c.lineno}" for c in sets if id(c) not in guarded]
+        writes = _swr_writes(fn)
+        self.assertTrue(writes, "list_all_images no longer caches; update this test")
+        unguarded = [f"images.py:{c.lineno}" for c in writes if not _swr_write_is_conditional(c)]
         self.assertEqual(
             unguarded,
             [],

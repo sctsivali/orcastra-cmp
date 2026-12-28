@@ -31,6 +31,7 @@ import { REFRESH_FAILED, REFRESH_TOKEN_REVOKED } from "@/lib/auth-refresh";
 import { noteSessionWorked, reauthenticate } from "@/lib/reauth";
 import { SOCKET_MESSAGES } from "@/lib/ws-close";
 import { isConsoleLinkPath } from "@/lib/console-link-path";
+import { LoadingLottie } from "@/components/loading-lottie";
 
 // Polls inside Authentik's default access token lifetime of about 5 minutes.
 const SESSION_REFRESH_INTERVAL_S = 4 * 60;
@@ -45,7 +46,9 @@ const SESSION_REFRESH_INTERVAL_S = 4 * 60;
 function TokenSync({ children, hydrated }: { children: ReactNode; hydrated: boolean }) {
   const { data: session, status, update: updateSession } = useSession();
   // A customer's console link shows none of the operator's session banners.
-  const consoleLink = isConsoleLinkPath(usePathname() ?? "");
+  const pathname = usePathname() ?? "";
+  const consoleLink = isConsoleLinkPath(pathname);
+  const onAuthPage = pathname === "/auth" || pathname.startsWith("/auth/");
   const alignedRef = useRef(false);
   const [synchronizedAuth, setSynchronizedAuth] = useState<
     { token: string | null; actorScope: string | null } | undefined
@@ -213,11 +216,19 @@ function TokenSync({ children, hydrated }: { children: ReactNode; hydrated: bool
     );
   }
 
-  // Returning null commits an unmount only on initial resolution, sign-out, or a direct
+  // Leaving the children out commits an unmount only on initial resolution, sign-out, or a direct
   // authenticated A -> B transition. The effect then installs B and triggers a clean remount;
   // silent token rotation for the same actor never crosses this gate.
+  //
+  // The server hands over no session when the token has run out, and the browser then waits on the
+  // identity provider for a second or more. The loader is in the first HTML for that wait. With a
+  // session in hand the gate opens within a frame, where a loader would only flash.
   if (!authContextReady) {
-    return null;
+    return hydrated || onAuthPage || consoleLink ? null : (
+      <div role="status" aria-label="Loading">
+        <LoadingLottie size={96} centered />
+      </div>
+    );
   }
 
   return (

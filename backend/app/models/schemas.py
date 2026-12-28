@@ -1314,12 +1314,48 @@ class CertificateLifetime(str, Enum):
     LONGEST = "longest"
 
 
+def cluster_endpoint(v: str) -> str:
+    """A cluster endpoint someone typed: checked as a URL, and normalized."""
+    v = v.strip()
+    if re.search(r'[,\s<>{}|\\^`]', v):
+        raise ValueError("Endpoint contains invalid characters (commas, spaces, etc.)")
+    parsed = urlparse(v)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Endpoint must use http:// or https:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Endpoint must include a valid hostname or IP address")
+    if not re.match(r'^[a-zA-Z0-9.\-]+$', parsed.hostname):
+        raise ValueError("Endpoint hostname contains invalid characters")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Port must be between 1 and 65535") from None
+    ip_match = re.match(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$', parsed.hostname)
+    if ip_match:
+        octets = [int(ip_match.group(i)) for i in range(1, 5)]
+        if any(o > 255 for o in octets):
+            raise ValueError("IP address octets must be between 0 and 255")
+        if not port:
+            raise ValueError("Port is required when using an IP address")
+    risk = cluster_endpoint_risk(parsed.hostname)
+    if risk:
+        raise ValueError(risk)
+    # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
+    # answers 404 instead of the 403 that means "not trusted yet". Normalize at the
+    # boundary so nothing stored can carry the fault.
+    return normalize_endpoint(v)
+
+
+CLUSTER_ID_MAX = 63
+CLUSTER_ID_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+
+
 class ClusterRegisterRequest(BaseModel):
     """Request to register a new LXD cluster."""
-    cluster_id: str = Field(..., min_length=1, max_length=63,
+    cluster_id: str = Field(..., min_length=1, max_length=CLUSTER_ID_MAX,
         # important: the id is interpolated into Vault paths and into a Redis glob,
         # so "*" here would wipe every org's cached cluster-member list.
-        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", description="Unique cluster identifier")
+        pattern=CLUSTER_ID_PATTERN, description="Unique cluster identifier")
     display_name: str = Field(..., min_length=1, description="Human-readable display name for the Cluster")
     endpoint: str = Field(..., min_length=1, description="LXD API endpoint (for example, https://192.0.2.10:8443)")
     zone: Optional[str] = Field(None, description="Geographical or logical zone (legacy, use location instead)")
@@ -1329,36 +1365,32 @@ class ClusterRegisterRequest(BaseModel):
         CertificateLifetime.DEFAULT,
         description="How long the client certificate lasts; default is the deployment's VAULT_CERT_TTL",
     )
+    same_server_confirmed: bool = Field(
+        False,
+        description="Register a server that looks like one already registered. Only an Administrator may",
+    )
+    organization_id: Optional[int] = Field(
+        None,
+        description=(
+            "Organization the cluster belongs to, one of GET /clusters/registration-organizations. When neither "
+            "this nor own_name is sent, that list's default applies, and 409 answers when it has none"
+        ),
+    )
+    own_name: bool = Field(
+        False, description="Register the cluster under your own name, in no organization. It stays there until you move it",
+    )
 
     @field_validator("endpoint")
     @classmethod
     def validate_endpoint(cls, v: str) -> str:
-        """Validate endpoint is a proper URL with valid scheme, host, and format."""
-        v = v.strip()
-        if re.search(r'[,\s<>{}|\\^`]', v):
-            raise ValueError("Endpoint contains invalid characters (commas, spaces, etc.)")
-        parsed = urlparse(v)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("Endpoint must use http:// or https:// scheme")
-        if not parsed.hostname:
-            raise ValueError("Endpoint must include a valid hostname or IP address")
-        if not re.match(r'^[a-zA-Z0-9.\-]+$', parsed.hostname):
-            raise ValueError("Endpoint hostname contains invalid characters")
-        ip_match = re.match(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$', parsed.hostname)
-        if ip_match:
-            octets = [int(ip_match.group(i)) for i in range(1, 5)]
-            if any(o > 255 for o in octets):
-                raise ValueError("IP address octets must be between 0 and 255")
-            if not parsed.port:
-                raise ValueError("Port is required when using an IP address")
-        risk = cluster_endpoint_risk(parsed.hostname)
-        if risk:
-            raise ValueError(risk)
-        # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
-        # answers 404 instead of the 403 that means "not trusted yet". Normalize at the
-        # boundary so nothing stored can carry the fault.
-        return normalize_endpoint(v)
-    
+        return cluster_endpoint(v)
+
+    @model_validator(mode="after")
+    def one_place(self) -> "ClusterRegisterRequest":
+        if self.own_name and self.organization_id is not None:
+            raise ValueError("Send organization_id or own_name, not both")
+        return self
+
     class Config:
         json_schema_extra = {
             "example": {
@@ -1439,6 +1471,25 @@ class ClusterRegisterResponse(BaseModel):
     certificate_lifetime: Optional[CertificateLifetime] = Field(None, description="The lifetime the certificate was issued for")
     certificate_expires_at: Optional[datetime] = Field(None, description="When the issued certificate expires, read from it")
     lifetime_shortened: bool = Field(False, description="Vault issued a shorter certificate than the lifetime asked for")
+    # Registration only.
+    organization_id: Optional[int] = Field(None, description="Organization the cluster belongs to, after a registration")
+    organization_name: Optional[str] = Field(None, description="Name of that organization")
+    own_name: bool = Field(False, description="The cluster is registered under the caller's own name")
+
+
+class RegistrationPlace(BaseModel):
+    """An organization a cluster can be registered into, or the caller's own name when both are null."""
+    organization_id: Optional[int] = None
+    name: Optional[str] = None
+    runs: bool = Field(False, description="The caller runs it, so they keep deciding about the cluster")
+    added_by: Optional[str] = Field(None, description="Who added the caller, when they did not create it")
+
+
+class RegistrationOrganizations(BaseModel):
+    default: Optional[RegistrationPlace] = Field(
+        ..., description="Where the cluster goes when the request names nothing; null when the caller has to say"
+    )
+    options: List[RegistrationPlace]
 
 
 class CertificateRegenerateRequest(BaseModel):

@@ -13,6 +13,7 @@ import { PANEL_PAGE_SIZE } from "@/lib/pagination";
 import { APIError } from "@/types/api";
 
 import { SNAPSHOT_SCHEDULES, SnapshotSchedulesTable } from "./snapshot-schedules-table";
+import { ScheduleIllustration } from "@/components/illustrations/scenes/activity";
 
 /**
  * The schedules half of the snapshots page, with its own filter instance and page state. It reads
@@ -31,11 +32,20 @@ export function SnapshotSchedulesCard() {
   );
 }
 
+function SchedulesCardTitle() {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <CardTitle>Snapshot Schedules</CardTitle>
+      <ScheduleIllustration size="sm" className="-mb-2 -mt-1" />
+    </div>
+  );
+}
+
 function SchedulesCardShell({ children }: { children: React.ReactNode }) {
   return (
     <Card>
-      <CardHeader className="space-y-4">
-        <CardTitle>Snapshot Schedules</CardTitle>
+      <CardHeader className="illo-card">
+        <SchedulesCardTitle />
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
@@ -72,8 +82,8 @@ function SchedulesCardContent() {
 
   return (
     <Card>
-      <CardHeader className="space-y-4">
-        <CardTitle>Snapshot Schedules</CardTitle>
+      <CardHeader className="illo-card space-y-4">
+        <SchedulesCardTitle />
         {!switchedOff && rows.length > 0 && <TableToolbar filters={filters} noun="schedules" />}
       </CardHeader>
       <CardContent>

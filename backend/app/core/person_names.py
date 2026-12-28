@@ -2,13 +2,17 @@
 
 A Tenant's instances are run by its provider, so logs, tasks, sessions, tags and access policies
 name provider staff and other customers. A Tenant sees its own address and a label for everyone
-else; Admin and Partner read identities as stored.
+else; Admin and Partner read identities as stored. Somebody with View Only on a cluster reads there
+what happened, not who did it: its staff and customers are its holder's.
 """
 
 from typing import Any, Dict, Optional
 
+from app.core.org_scope import current_view_only_clusters
+
 PROVIDER_LABEL = "Your provider"
 OTHER_USER_LABEL = "Another user"
+INTEGRATION_LABEL = "An integration"
 
 _PROVIDER_ROLES = frozenset({"admin", "partner", "scheduler", "integration"})
 
@@ -23,16 +27,27 @@ def other_person_label(role: Any) -> str:
     return PROVIDER_LABEL if name in _PROVIDER_ROLES else OTHER_USER_LABEL
 
 
+def only_looks_at(cluster_id: Any) -> bool:
+    return cluster_id is not None and str(cluster_id) in current_view_only_clusters()
+
+
+def hides_people(record: Dict[str, Any], *, tier: str) -> bool:
+    """Whether this caller reads the record without the people in it."""
+    return tier == "tenant" or only_looks_at(record.get("cluster_id"))
+
+
 def hide_other_actor(record: Dict[str, Any], *, tier: str, caller_email: Optional[str]) -> Dict[str, Any]:
-    """`record` with `actor_label` set, and for a Tenant without another party's identity."""
+    """`record` with `actor_label` set, and without another party's identity where that is hidden."""
     record["actor_label"] = None
-    if tier != "tenant":
+    if not hides_people(record, tier=tier):
         return record
     record["api_key_id"] = None
     if is_self(record.get("actor_email"), caller_email):
         return record
     kind = record.get("actor_kind")
-    if kind == "user":
+    if tier != "tenant":
+        record["actor_label"] = {"user": OTHER_USER_LABEL, "external": OTHER_USER_LABEL, "api_key": INTEGRATION_LABEL}.get(kind)
+    elif kind == "user":
         record["actor_label"] = other_person_label(record.get("actor_role"))
     elif kind in ("api_key", "external"):
         # An integration key and a client on the cluster itself both belong to the provider.

@@ -25,6 +25,19 @@ def client_request_id(value: str | None) -> str | None:
     return value if value and _CLIENT_REQUEST_ID.fullmatch(value) else None
 
 
+_MAX_STALE = re.compile(r"(?:^|,)\s*max-stale\s*=\s*(\d{1,6})\s*(?:,|$)", re.IGNORECASE)
+
+
+def accepted_staleness(cache_control: str | None) -> int:
+    """Seconds from a request's `Cache-Control: max-stale=N` (RFC 9111), else 0.
+
+    A bare `max-stale` ("any age") counts as 0: the response cache serves old data only to a caller
+    that names a limit (core/swr.py).
+    """
+    found = _MAX_STALE.search(cache_control or "")
+    return int(found.group(1)) if found else 0
+
+
 class RequestIdMiddleware(BaseHTTPMiddleware):
     """Mints a UUID per request, keeps it in the request context, returns it as X-Request-ID.
 
@@ -52,6 +65,10 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
             path=request.url.path,
         )
         
+        max_stale = accepted_staleness(request.headers.get("cache-control"))
+        if max_stale:
+            context.extra["max_stale_s"] = max_stale
+
         set_request_context(context)
         
         request.state.request_id = request_id

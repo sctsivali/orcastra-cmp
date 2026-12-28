@@ -184,6 +184,7 @@ _STRUCTURED_5XX: Dict[int, Dict[str, str]] = {
         "unseal_busy": "Another unseal request is still being processed. Try again in a moment.",
         "agent_unavailable": "The guest agent is not reachable inside this virtual machine.",
         "cluster_unreachable": "The cluster did not answer.",
+        "cluster_unregistered": "The cluster is no longer registered, so Orcastra cannot reach it.",
         # services/instance_credentials: retried after Retry-After (5 s busy, up to 120 s resting,
         # 60 s budget store); without the code a client cannot tell them from a dead cluster.
         "guest_cooling_down": "This instance did not answer in time a moment ago. Try again later.",

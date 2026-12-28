@@ -2,6 +2,7 @@
 
 import type { NetworkACLInfo } from "@/types/api";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -45,6 +46,7 @@ import {
 import { AclFormDialog } from "@/components/network-acls/acl-form-dialog";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import { Role } from "@/types/rbac";
 import { LoadingLottiePage } from "@/components/loading-lottie";
@@ -57,6 +59,7 @@ import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { plural } from "@/lib/utils";
 import { PoliciesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 // Rows are the shared NetworkACLInfo type; a local copy would drift from what the API sends.
 /** One key for a row and for the dialog's report of what it wrote. */
@@ -138,6 +141,7 @@ function NetworkACLsContent() {
 
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const canManageACL = hasRole(Role.PARTNER);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<NetworkACLInfo | undefined>(undefined);
@@ -211,7 +215,7 @@ function NetworkACLsContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh network ACLs"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/network-acls", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {/* Only Partner+ can write a policy; the API enforces this too. */}
@@ -271,7 +275,7 @@ function NetworkACLsContent() {
                 <TableEmptyRow
                   colSpan={(nodes.length > 0 ? 8 : 7) + (canManageACL ? 1 : 0)}
                   icon={ShieldCheck}
-                  illustration={filters.activeFilterCount > 0 ? undefined : PoliciesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : PoliciesIllustration}
                   title={filters.activeFilterCount > 0 ? "No network ACLs found" : "No network ACLs yet"}
                   description={
                     filters.activeFilterCount > 0
@@ -339,7 +343,8 @@ function NetworkACLsContent() {
                             setEditing(acl);
                             setDialogOpen(true);
                           }}
-                          disabled={isReadOnly}
+                          disabled={isReadOnly || Boolean(viewOnlyReason(acl.node))}
+                          title={viewOnlyReason(acl.node)}
                           aria-label={`Edit ${acl.name}`}
                         >
                           <Pencil className="h-4 w-4" />
@@ -348,7 +353,8 @@ function NetworkACLsContent() {
                           variant="ghost"
                           size="icon"
                           onClick={() => setPendingDelete(acl)}
-                          disabled={isReadOnly}
+                          disabled={isReadOnly || Boolean(viewOnlyReason(acl.node))}
+                          title={viewOnlyReason(acl.node)}
                           aria-label={`Delete ${acl.name}`}
                         >
                           <Trash2 className="h-4 w-4" />

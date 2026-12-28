@@ -522,6 +522,27 @@ async def lifespan(app: FastAPI):
     except Exception as sweeper_err:
         logger.error("Could not start the project delete sweeper: %s", sweeper_err, exc_info=True)
 
+    # Approved cluster access requests: deliver them to OrcaHub and settle them when the member row
+    # arrives. Every worker sweeps; rows are leased.
+    try:
+        from app.core.database import async_session_maker
+        from app.services.cluster_access.sweeper import start_cluster_access_sweeper
+
+        start_cluster_access_sweeper(async_session_maker)
+        logger.info("Cluster access sweeper started")
+    except Exception as access_err:
+        logger.error("Could not start the cluster access sweeper: %s", access_err, exc_info=True)
+
+    # Keys and certificates of people who were removed (services/ended_access.py). Rows are leased.
+    try:
+        from app.core.database import async_session_maker
+        from app.services.ended_access import start_ended_access_loop
+
+        start_ended_access_loop(async_session_maker)
+        logger.info("Ended access loop started")
+    except Exception as ended_err:
+        logger.error("Could not start the ended access loop: %s", ended_err, exc_info=True)
+
     # Tenant terms: one worker (Redis lease) records each paid-term boundary as it passes. The
     # boundary is enforced by the grant query whether or not this runs; this keeps the trail.
     try:
@@ -879,6 +900,16 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     try:
+        from app.services.cluster_access.sweeper import stop_cluster_access_sweeper
+        await stop_cluster_access_sweeper()
+    except Exception:
+        pass
+    try:
+        from app.services.ended_access import stop_ended_access_loop
+        await stop_ended_access_loop()
+    except Exception:
+        pass
+    try:
         from app.services.tenant_term_sweeper import stop_tenant_term_sweeper
         await stop_tenant_term_sweeper()
     except Exception:
@@ -1097,7 +1128,9 @@ Ensure your client certificates are properly configured.
     # A binary download is already compressed or not worth the CPU (an image export is a whole
     # disk), and compressing it drops the Content-Length a caller checks a cut stream against.
     app.add_middleware(
-        GZipMiddleware, minimum_size=1000,
+        # Level 5: about the size of level 9 on these bodies for a fraction of the CPU, which here
+        # is time the event loop spends answering nobody else.
+        GZipMiddleware, minimum_size=1000, compresslevel=5,
         exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
     )
     
@@ -1362,6 +1395,10 @@ Ensure your client certificates are properly configured.
     # Organization Router (Three-Tier RBAC)
     from app.routers.organizations import router as organizations_router
     app.include_router(organizations_router, prefix=settings.api_prefix)
+
+    # Asking for a cluster someone else registered, and answering
+    from app.routers.cluster_access import router as cluster_access_router
+    app.include_router(cluster_access_router, prefix=settings.api_prefix)
 
     # Break-Glass Router (least-privilege admin access to tenant console/terminal)
     from app.routers.break_glass import router as break_glass_router

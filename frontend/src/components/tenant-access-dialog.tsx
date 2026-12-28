@@ -19,9 +19,10 @@ import {
   Loader2, Plus, Trash2, ChevronDown,
   ChevronRight, Edit, X, Check,
 } from "lucide-react";
-import { api, integrationsAPI } from "@/lib/api";
+import { api } from "@/lib/api";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 import { useClusters } from "@/hooks/use-lxd";
+import { usePolicyOrganizations } from "@/hooks/use-policy-organizations";
 import { useToast } from "@/hooks/use-toast";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { SortableTableHead } from "@/components/ui/sortable-table-head";
@@ -35,7 +36,7 @@ import type { PolicyCluster } from "@/components/access-policies/rule-editor";
 import type {
   AccessPolicy, PolicyCreateRequest, PolicyUpdateRequest,
   PolicyAssignment, AssignmentCreateRequest, TenantPermission,
-  IntegrationOrganization, PolicyRule,
+  PolicyRule,
 } from "@/types";
 
 /** One rule of an assigned policy, named by the policy it came from. */
@@ -101,18 +102,7 @@ export function TenantAccessDialog({
   const { data: clustersData } = useClusters();
 
   // Organizations for the policy editor.
-  const { data: orgs } = useQuery({
-    queryKey: ["integration-organizations"],
-    queryFn: () => integrationsAPI.listOrganizations(),
-    enabled: open,
-  });
-
-  // Organizations the signed-in caller can access; the backend filters by membership.
-  const { data: myOrgs } = useQuery({
-    queryKey: ["organizations"],
-    queryFn: () => api.organizations.list(),
-    enabled: open,
-  });
+  const organizations = usePolicyOrganizations({ enabled: open });
 
   const clusters = useMemo<PolicyCluster[]>(() => {
     if (!clustersData?.clusters) return [];
@@ -124,15 +114,6 @@ export function TenantAccessDialog({
     }));
   }, [clustersData]);
 
-  // The policy editor offers only organizations the caller can access.
-  const myOrgIds = useMemo(
-    () => new Set((myOrgs || []).map((o) => Number(o.id))),
-    [myOrgs],
-  );
-  const organizations: IntegrationOrganization[] = useMemo(
-    () => (orgs || []).filter((o) => myOrgIds.has(o.id)),
-    [orgs, myOrgIds],
-  );
   const assignments = assignmentsData?.assignments || [];
   const allPolicies = policiesData?.policies || [];
 

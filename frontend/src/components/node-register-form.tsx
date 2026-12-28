@@ -7,7 +7,7 @@ import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { 
-  ArrowLeft, Info, CheckCircle, 
+  AlertTriangle, ArrowLeft, Info, CheckCircle, 
   Terminal, RefreshCw, Loader2, MapPin, Building2
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,9 +22,12 @@ import { toast } from "@/hooks/use-toast";
 import { formatDate, formatHypervisorType, generateIdentityName, hypervisorCli, isIncusType, trustPickupHint } from "@/lib/utils";
 import { ClusterStatus, APIError, type CertificateLifetime } from "@/types/api";
 import { CertificateLifetimeSelect } from "@/components/certificate-lifetime-select";
+import { RegistrationOrganizationSelect, useRegistrationOrganization } from "@/components/registration-organization-select";
 import { useRegisterCluster, useCheckClusterAuth, useFacilitySuggestions } from "@/hooks/use-lxd";
 import { loadRegionCatalog, resolveRegion, toGeoLocation } from "@/lib/regions/catalog";
 import { RegionPicker } from "@/components/regions/region-picker";
+import { MyAccessRequests } from "@/components/cluster-access/my-access-requests";
+import { refusedRegistration, type RefusedRegistration } from "@/lib/cluster-access";
 
 const nodeRegisterSchema = z.object({
   cluster_id: z
@@ -79,6 +82,13 @@ const nodeRegisterSchema = z.object({
 
 type NodeRegisterFormData = z.infer<typeof nodeRegisterSchema>;
 
+/** One registration as it was sent: the form, and the two choices kept beside it. */
+interface Submission {
+  data: NodeRegisterFormData;
+  lifetime: CertificateLifetime | undefined;
+  place: ReturnType<typeof useRegistrationOrganization>["fields"];
+}
+
 export function NodeRegisterForm() {
   // The router serves back(). Forward hops go through navigate() so the leaving transition
   // raises the global progress bar.
@@ -88,7 +98,11 @@ export function NodeRegisterForm() {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = React.useState(false);
   const [identityName, setIdentityName] = React.useState<string>("");
+  const [refused, setRefused] = React.useState<RefusedRegistration | null>(null);
+  // What was refused, whole: "Register Anyway" confirms that, not what the form says since.
+  const refusedRef = React.useRef<Submission | null>(null);
   const [lifetime, setLifetime] = React.useState<CertificateLifetime | undefined>(undefined);
+  const organization = useRegistrationOrganization();
   
   const registerCluster = useRegisterCluster();
   const checkClusterAuth = useCheckClusterAuth();
@@ -103,6 +117,8 @@ export function NodeRegisterForm() {
     cluster_type?: string;  // Auto-detected: "LXD", "MicroCloud", or "Incus"
     certificate_expires_at?: string | null;
     lifetime_shortened?: boolean;
+    /** Who the cluster belongs to, as the server recorded it. */
+    belongsTo?: string;
   } | null>(null);
 
   const {
@@ -173,11 +189,13 @@ export function NodeRegisterForm() {
   // no re-entry guard and awaits the resolver first. The ref is claimed synchronously.
   const submitInFlightRef = React.useRef(false);
 
-  const onSubmit = async (data: NodeRegisterFormData) => {
+  const submit = async ({ data, lifetime, place }: Submission, sameServerConfirmed = false) => {
     if (submitInFlightRef.current) return;
     submitInFlightRef.current = true;
     setIsSubmitting(true);
     setRegistrationResult(null);
+    // The card stays while its own button works, or the button would vanish under the pointer.
+    if (!sameServerConfirmed) setRefused(null);
 
     const uniqueIdentityName = generateIdentityName(data.cluster_id);
     setIdentityName(uniqueIdentityName);
@@ -196,7 +214,10 @@ export function NodeRegisterForm() {
         location: locationData,
         // Nothing picked sends nothing, so the deployment's default applies exactly as before.
         ...(lifetime ? { certificate_lifetime: lifetime } : {}),
+        ...place,
+        ...(sameServerConfirmed ? { same_server_confirmed: true } : {}),
       });
+      setRefused(null);
 
       setRegistrationResult({
         success: response.success,
@@ -210,6 +231,7 @@ export function NodeRegisterForm() {
         cluster_type: response.cluster_type ?? undefined,
         certificate_expires_at: response.certificate_expires_at,
         lifetime_shortened: response.lifetime_shortened,
+        belongsTo: response.organization_name ?? (response.own_name ? "your account only" : undefined),
       });
 
       if (response.success && response.certificate) {
@@ -230,6 +252,13 @@ export function NodeRegisterForm() {
         });
       }
     } catch (error: any) {
+      const inTheWay = refusedRegistration(error, data);
+      if (inTheWay) {
+        // Not a failure to report but a next step to offer, above the form.
+        refusedRef.current = { data, lifetime, place };
+        setRefused(inTheWay);
+        return;
+      }
       console.error("Registration error:", error);
       const errorMessage = error.message || "Check your connection and try again.";
       toast({
@@ -275,6 +304,13 @@ export function NodeRegisterForm() {
         </p>
       </div>
 
+      <MyAccessRequests
+        refused={refused}
+        onRegisterAnyway={() => refusedRef.current && void submit(refusedRef.current, true)}
+        registering={isSubmitting}
+        className="mb-6"
+      />
+
       {registrationResult?.success && registrationResult.certificate && (
         <Card className="mb-6">
           <CardHeader>
@@ -288,6 +324,11 @@ export function NodeRegisterForm() {
                 <> The certificate is valid until {formatDate(registrationResult.certificate_expires_at)}.</>
               )}
             </CardDescription>
+            {registrationResult.belongsTo && (
+              <p className="break-words text-sm">
+                This cluster belongs to <span className="font-medium">{registrationResult.belongsTo}</span>.
+              </p>
+            )}
             {registrationResult.lifetime_shortened && (
               <p className="text-sm text-status-pending">
                 Vault issued a shorter certificate than the lifetime chosen: its PKI role caps how long a
@@ -392,7 +433,7 @@ export function NodeRegisterForm() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={handleSubmit((data) => { if (organization.ready()) void submit({ data, lifetime, place: organization.fields }); })} className="space-y-6">
             <div className="space-y-2">
               <Label htmlFor="cluster_id">
                 Cluster ID <span className="text-destructive">*</span>
@@ -522,6 +563,12 @@ export function NodeRegisterForm() {
               </div>
             </div>
 
+            <RegistrationOrganizationSelect
+              id="registration_organization"
+              {...organization.field}
+              disabled={isSubmitting}
+            />
+
             <CertificateLifetimeSelect
               id="certificate_lifetime"
               value={lifetime}
@@ -536,6 +583,13 @@ export function NodeRegisterForm() {
                 After registration, you'll receive a certificate to copy-paste into your hypervisor CLI.
               </AlertDescription>
             </Alert>
+
+            {registrationResult && !registrationResult.success && (
+              <Alert variant="destructive" data-testid="register-error">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                <AlertDescription className="break-words">{registrationResult.message}</AlertDescription>
+              </Alert>
+            )}
 
             <div className="flex gap-3 pt-4">
               <Button

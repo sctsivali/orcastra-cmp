@@ -15,7 +15,7 @@ never stored (`fds`, exec command lines, audit before/after bodies).
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
-from app.core.person_names import hide_other_actor
+from app.core.person_names import hide_other_actor, hides_people
 from app.services.task_journal.wording import error_text, message_text
 
 TENANT_DETAIL_KEYS = frozenset(
@@ -35,10 +35,10 @@ def _tenant_cut(details: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in details.items() if key in TENANT_DETAIL_KEYS}
 
 
-def _requestor(value: Any, tier: str) -> Optional[Dict[str, Optional[str]]]:
+def _requestor(value: Any, tier: str, *, hidden: bool) -> Optional[Dict[str, Optional[str]]]:
     source = _mapping(value)
     # The username is a certificate fingerprint or a person's address on the cluster.
-    if not source or tier == "tenant":
+    if not source or hidden:
         return None
     return {
         "username": _optional_str(source.get("username")),
@@ -71,6 +71,7 @@ def task_row(
     requestor = metadata.pop("requestor", None)
     location = metadata.pop("location", None)
     admin = tier == "admin"
+    hidden = hides_people(row, tier=tier)
     started_at = row.get("started_at")
     finished_at = row.get("finished_at")
     record = {
@@ -94,13 +95,13 @@ def task_row(
         "actor_role": _optional_str(row.get("actor_role")),
         "actor_kind": row.get("actor_kind") or "system",
         "api_key_id": _optional_str(row.get("api_key_id")),
-        "requestor": _requestor(requestor, tier),
+        "requestor": _requestor(requestor, tier, hidden=hidden),
         "source": row.get("source") or "events",
         "request_id": _optional_str(row.get("request_id")),
         "target_organization_id": row.get("target_organization_id") if admin else None,
         "target_organization_slug": _optional_str(row.get("target_organization_slug")) if admin else None,
         "location": _optional_str(location) if tier in ("admin", "partner") else None,
-        "metadata": _tenant_cut(metadata) if tier == "tenant" else metadata,
+        "metadata": _tenant_cut(metadata) if hidden else metadata,
         "lxd_created_at": row.get("lxd_created_at"),
         "lxd_updated_at": row.get("lxd_updated_at"),
         "started_at": started_at,
@@ -117,11 +118,11 @@ def log_row(row: Mapping[str, Any], *, tier: str, caller_email: Optional[str]) -
     """One `cluster_log` row as a `ClusterLogEntry` dict for `tier`."""
     details = row.get("details")
     presented: Optional[Dict[str, Any]] = _mapping(details) if isinstance(details, Mapping) else None
-    if presented is not None and tier == "tenant":
+    if presented is not None and hides_people(row, tier=tier):
         presented = _tenant_cut(presented)
     elif presented is not None and isinstance(presented.get("requestor"), Mapping):
         # A lifecycle event brings its requestor here, under the same rule as a task's.
-        presented["requestor"] = _requestor(presented["requestor"], tier)
+        presented["requestor"] = _requestor(presented["requestor"], tier, hidden=False)
     record = {
         "id": int(row["id"]),
         "ts": row["ts"],

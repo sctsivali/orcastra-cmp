@@ -87,6 +87,8 @@ class FakeDB:
         sql = str(_stmt)
         if "organization_clusters.organization_id, organization_clusters.id" in sql:
             return _Rows([(6, 1)])
+        if "organization_clusters.registered_by" in sql:
+            return _Rows([])  # no organization here is a buyer's (cluster_parties.buyers_own_clusters)
         return _Rows([(6,)])
 
     async def commit(self):

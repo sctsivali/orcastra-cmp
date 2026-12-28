@@ -1,5 +1,6 @@
 "use client";
 
+import { listReadAt } from "@/lib/api";
 import { Suspense, useRef, useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnreachableNodesBanner, reachabilityOf } from "@/components/ui/unreachable-nodes-banner";
@@ -11,6 +12,7 @@ import { ProfileDeleteDialog } from "@/components/profiles/profile-delete-dialog
 import { profileActions } from "@/components/profiles/profile-row-actions";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { useToast } from "@/hooks/use-toast";
 import { Role } from "@/types/rbac";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
@@ -49,6 +51,7 @@ import { RowFocusNotice } from "@/components/ui/row-focus-notice";
 import { NodeLink } from "@/components/ui/node-link";
 import { plural } from "@/lib/utils";
 import { ProfilesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /** One key for a row and for the dialog's report of what it wrote. */
 const profileRowKey = (p: { node?: string | null; project?: string | null; name: string }) =>
@@ -108,6 +111,7 @@ function ProfilesContent() {
   const { toast } = useToast();
   const { hasRole } = usePermissions();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   // Partner and above may write; a Tenant sees no affordance and the backend refuses anyway.
   const canManage = hasRole(Role.PARTNER);
   const deleteProfile = useDeleteProfile();
@@ -263,7 +267,7 @@ function ProfilesContent() {
         <div className="flex items-center gap-2">
           <RefreshButton
             label="Refresh profiles"
-            lastUpdatedAt={dataUpdatedAt}
+            lastUpdatedAt={listReadAt("/profiles", dataUpdatedAt)}
             onRefresh={refreshNow}
           />
           {canManage && (
@@ -320,7 +324,7 @@ function ProfilesContent() {
                 <TableEmptyRow
                   colSpan={columnCount}
                   icon={Layers}
-                  illustration={filters.activeFilterCount > 0 ? undefined : ProfilesIllustration}
+                  illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : ProfilesIllustration}
                   title={filters.activeFilterCount > 0 ? "No profiles found" : "No profiles yet"}
                   description={
                     filters.activeFilterCount > 0
@@ -384,6 +388,7 @@ function ProfilesContent() {
                           actions={profileActions({
                             profile,
                             isReadOnly,
+                            viewOnlyReason: viewOnlyReason(profile.node),
                             onEdit: () => openEdit(profile),
                             onDelete: () => openDelete(profile),
                           })}

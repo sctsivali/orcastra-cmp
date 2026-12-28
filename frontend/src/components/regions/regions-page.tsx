@@ -43,7 +43,7 @@ import { RegionsMapCard } from "./regions-map-card";
 import { REGIONS } from "./regions-table-config";
 import { RegionSummary, RegionsOverviewResponse } from "@/types/api";
 import { RegionsIllustration } from "@/components/illustrations/scenes/onboarding";
-import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import { EmptyState } from "@/components/ui/empty-state";
 import { isWholeCountry, placeDetail } from "@/lib/regions/place";
 import { IllustrationFallback, type IllustrationProps } from "@/components/illustrations/illustration-frame";
@@ -280,6 +280,7 @@ function RegionsContent({ basemap }: { basemap: BasemapConfig }) {
     onFilterChange: resetPage,
   });
   const filteredRegions = filters.filteredRows;
+  const EmptyScene = filters.activeFilterCount > 0 ? NoMatchIllustration : RegionsIllustration;
   const fleet = data ? fleetHardware(data) : null;
   // The fleet totals sum the clusters whose hardware was read. When none was, they are 0 by
   // arithmetic, not by measurement, so the tiles say so rather than show an empty fleet.
@@ -449,17 +450,10 @@ function RegionsContent({ basemap }: { basemap: BasemapConfig }) {
           ) : filteredRegions.length === 0 ? (
             <Card>
               <CardContent className="pt-6 text-center">
-                {/* A scene only for the first-run state; a filter that matched nothing keeps the icon. */}
-                {data?.regions.length === 0 ? (
-                  <>
-                    <RegionsIllustration size="md" className="mx-auto mb-4" />
-                    <IllustrationFallback>
-                      <Globe className="h-12 w-12 mx-auto text-muted-foreground mb-4" aria-hidden="true" />
-                    </IllustrationFallback>
-                  </>
-                ) : (
+                <EmptyScene size="md" className="mx-auto mb-4" />
+                <IllustrationFallback>
                   <Globe className="h-12 w-12 mx-auto text-muted-foreground mb-4" aria-hidden="true" />
-                )}
+                </IllustrationFallback>
                 <p className="text-muted-foreground">
                   {data?.regions.length === 0
                     ? "No clusters with location data are registered yet."

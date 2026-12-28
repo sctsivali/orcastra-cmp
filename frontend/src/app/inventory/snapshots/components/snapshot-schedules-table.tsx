@@ -28,6 +28,7 @@ import {
   scheduleState,
 } from "./snapshot-schedule-vocabulary";
 import { plural } from "@/lib/utils";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 /**
  * The definition lives beside the rows it renders, for the reason snapshots-table.tsx records.
@@ -175,6 +176,7 @@ export function SnapshotSchedulesTable({
           <TableEmptyRow
             colSpan={SCHEDULE_COLUMN_COUNT}
             icon={refreshing ? Loader2 : CalendarClock}
+            illustration={refreshing ? undefined : NoMatchIllustration}
             iconClassName={refreshing ? "animate-spin" : undefined}
             title={refreshing ? "Loading schedules" : empty.title}
             description={refreshing ? undefined : empty.description}

@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTablePagination } from "@/components/ui/data-table-pagination";
 import { EmptyState } from "@/components/ui/empty-state";
-import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
+import { DisconnectedIllustration, NoMatchIllustration } from "@/components/illustrations/scenes/states";
 import { SnapshotsIllustration } from "@/components/illustrations/scenes/onboarding";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { TableToolbar } from "@/components/ui/table-toolbar";
@@ -35,7 +35,7 @@ import { useTableFilters } from "@/hooks/use-table-filters";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { useToast } from "@/hooks/use-toast";
 import { EMPTY_FACET, parseFacet } from "@/lib/filter-url";
-import { api } from "@/lib/api";
+import { api, listReadAt } from "@/lib/api";
 import { TABLE_PAGE_SIZE } from "@/lib/pagination";
 import { readSnapshotList } from "@/lib/snapshot-reconciliation";
 import { Role } from "@/types/rbac";
@@ -179,6 +179,8 @@ function SnapshotsContent() {
   const { data, isLoading, isFetching, isError, error, refreshNow, dataUpdatedAt } =
     useFleetSnapshots(narrowed ? scopeHost : undefined, narrowed ? scopeProject : undefined);
 
+  const readAt = narrowed ? dataUpdatedAt : listReadAt("/snapshots", dataUpdatedAt);
+
   const items: SnapshotInfo[] = useMemo(() => data?.items ?? [], [data]);
 
   // The page subscribes to the cluster names itself instead of lifting the picker's hook:
@@ -224,17 +226,20 @@ function SnapshotsContent() {
           title: "No cluster answered",
           description:
             "Nothing could be read right now, so this is not an empty fleet. The banner above names the clusters that did not answer.",
+          illustration: DisconnectedIllustration,
         }
       : filters.activeFilterCount > 0
         ? {
             title: "No snapshots here",
             description: "No snapshot matches the current filters.",
+            illustration: NoMatchIllustration,
           }
         : unreachableNodes.length > 0
           ? {
               title: "No snapshots here",
               description:
                 "The clusters that answered hold none. The banner above names the ones that did not.",
+              illustration: SnapshotsIllustration,
             }
           : {
               title: "No snapshots here",
@@ -325,7 +330,7 @@ function SnapshotsContent() {
       <div className="p-8 space-y-6">
         <SnapshotsHeader
           onRefresh={refreshNow}
-          lastUpdatedAt={dataUpdatedAt}
+          lastUpdatedAt={readAt}
           onTakeSnapshot={() => setTakeSnapshotOpen(true)}
           takeSnapshotDisabled={readOnlyMode.isReadOnly}
           takeSnapshotLoading={readOnlyMode.isLoading}
@@ -369,7 +374,7 @@ function SnapshotsContent() {
     <div className="p-8 space-y-6">
       <SnapshotsHeader
         onRefresh={refreshNow}
-        lastUpdatedAt={dataUpdatedAt}
+        lastUpdatedAt={readAt}
         onTakeSnapshot={() => setTakeSnapshotOpen(true)}
         takeSnapshotDisabled={readOnlyMode.isReadOnly}
         takeSnapshotLoading={readOnlyMode.isLoading}

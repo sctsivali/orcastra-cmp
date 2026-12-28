@@ -21,6 +21,8 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { formatDateTime, formatLabel, plural } from "@/lib/utils";
 import type { MigrationPlan } from "@/types/migrations";
 import { endpointLabel, endpointPrimary } from "./migration-format";
+import { MigrationIllustration } from "@/components/illustrations/scenes/activity";
+import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
 
 const MIGRATION_DRAFTS = defineTable<MigrationPlan>()({
   id: "migration-draft",
@@ -132,6 +134,7 @@ function MigrationDraftTableContent({
             <TableEmptyRow
               colSpan={6}
               icon={FileClock}
+              illustration={plans.length ? NoMatchIllustration : MigrationIllustration}
               title={plans.length ? "No draft matches the active filters" : "No saved drafts"}
               description={plans.length
                 ? "Clear or adjust the filters to see other drafts."

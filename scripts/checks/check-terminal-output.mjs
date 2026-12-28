@@ -103,7 +103,7 @@ if (!names.includes('export const LXD_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9-]{0
 }
 for (const route of ['terminal', 'console']) {
   const page = readFileSync(join(src, 'app', route, '[id]', 'page.tsx'), 'utf8');
-  const gate = /if \(!LXD_NAME_PATTERN\.test\(instanceName\)\) \{\s*return \(/.exec(page);
+  const gate = /if \(!LXD_NAME_PATTERN\.test\(instanceName\)\) \{\s*return <InvalidLinkPage>/.exec(page);
   if (!gate || gate.index > page.lastIndexOf('return (')) {
     offenders.push(`app/${route}/[id]/page.tsx: a link that is not an instance name is no longer refused`);
   }

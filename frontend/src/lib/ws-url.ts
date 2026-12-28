@@ -9,6 +9,7 @@
  * as HTTP calls; the Next proxy does not carry upgrades.
  */
 
+import { CONSOLE_LINK_SOCKETS } from "@/lib/edition";
 import type { SocketSource } from "@/lib/socket-source";
 import { mintWsTicket, type WsTicketRequest } from "@/lib/ws-ticket-api";
 import { SOCKET_MESSAGES } from "@/lib/ws-close";
@@ -90,7 +91,9 @@ function withTicket(request: WsTicketRequest, ticket: string): string {
  * where its instance lives.
  */
 export function consoleLinkSocketUrl(request: WsTicketRequest, ticket: string): string {
-  const { protocol, host } = getWsBase();
+  const { protocol, host } = CONSOLE_LINK_SOCKETS === "page"
+    ? { protocol: window.location.protocol === "https:" ? "wss:" : "ws:", host: window.location.host }
+    : getWsBase();
   const socket = request.kind === "terminal" ? "terminal" : "console";
   return `${protocol}//${host}/api/v1/console-launch/ws/${socket}?ticket=${encodeURIComponent(ticket)}`;
 }

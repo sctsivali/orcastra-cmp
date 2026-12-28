@@ -7,8 +7,9 @@ interface EmptyStateProps {
   /** Optional lucide icon shown above the title. */
   icon?: LucideIcon;
   /**
-   * A scene for a first-run empty state ("No clusters yet"), never for a filter that matched
-   * nothing. The icon stays as its fallback for when illustrations are hidden.
+   * A scene for a message that stands in for a page, tab or main table. A filter that matched
+   * nothing takes NoMatchIllustration on every list; a dialog or a side panel keeps the icon
+   * alone. Pass the icon either way: it is what shows when illustrations are hidden.
    */
   illustration?: React.ComponentType<IllustrationProps>;
   title: string;

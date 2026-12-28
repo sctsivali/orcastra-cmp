@@ -30,6 +30,7 @@ from app.services.shared_cluster_audit import (
     SharedClusterGuardError,
     _AuditUnavailable,
     _cluster_log_token,
+    _connected_client,
     _mapping,
     _metadata,
     _read_projects,
@@ -73,9 +74,7 @@ def _record(counter: Counter, scope: str, config: Any, devices: Any) -> None:
 
 
 def _scan_purchase_sync(cluster_id: str, project_name: str, lxd_service: Any) -> SharedClusterAuditReport:
-    client = lxd_service.connection_manager.get_client(cluster_id)
-    if client is None:
-        raise _AuditUnavailable("Cluster connection is unavailable")
+    client = _connected_client(cluster_id, lxd_service)
     projects = _read_projects(client)
     target = next((row for row in projects if isinstance(row, dict) and row.get("name") == project_name), None)
     profile_project = _profiles_in_force(client, target, project_name)

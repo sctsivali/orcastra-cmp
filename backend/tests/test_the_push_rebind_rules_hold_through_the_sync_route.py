@@ -106,7 +106,7 @@ async def claimed(db: AsyncSessionFacade, ext: str, *, owner: Optional[str] = K_
     await db.commit()
     oid = await org_id(db, SLUG[ext])
     for email, role in rows:
-        db.add(OrganizationMember(organization_id=oid, user_email=email, role=role))
+        db.add(OrganizationMember(organization_id=oid, user_email=email, role=role, invited_by=integrations.SYNC_INVITER))
     await db.commit()
     return oid
 

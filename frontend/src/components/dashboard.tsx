@@ -25,6 +25,7 @@ import type { ProjectListResponse, VMListResponse } from "@/types/api";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { collectedAtMs } from "@/lib/utils";
 import { EmptyInstancesIllustration } from "@/components/illustrations/scenes/onboarding";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 export function Dashboard() {
   const { data: vmsData, isLoading: vmsLoading, refetch, refreshNow: refreshInstances, dataUpdatedAt, isError: vmsFailed, error: vmsError } = useInstances();
@@ -109,6 +110,7 @@ export function Dashboard() {
   if (vmsFailed && !vmsData) {
     return (
       <ReadErrorState
+        illustration={DisconnectedIllustration}
         noun="inventory"
         error={vmsError}
         onRetry={() => void handleOverviewRefresh().catch(() => undefined)}

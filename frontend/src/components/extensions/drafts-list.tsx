@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ExtensionDetail } from "@/types/api";
 import { plural } from "@/lib/utils";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 const PAGE_SIZE = 10;
 
@@ -54,6 +55,7 @@ export function DraftsList({
     return (
       <EmptyState
         icon={RotateCcw}
+        illustration={DisconnectedIllustration}
         title="Could not load your drafts"
         description={error.message}
         action={

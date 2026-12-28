@@ -13,6 +13,8 @@ import { EMPTY_VALUE } from "@/lib/utils";
 import { ROLE_LABELS } from "@/types/rbac";
 import { MyActivity } from "./my-activity";
 import { SignInActivity } from "./sign-in-activity";
+import { ProfileIllustration } from "@/components/illustrations/scenes/account";
+import { SessionsActiveIllustration } from "@/components/illustrations/scenes/kpi";
 
 function Profile() {
   const { data: session } = useSession();
@@ -25,12 +27,17 @@ function Profile() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Profile</CardTitle>
-        <CardDescription>
-          Who you are signed in as. Your name, email, password and two-factor sign-in are managed
-          at your identity provider.
-        </CardDescription>
+      <CardHeader className="illo-card">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle>Profile</CardTitle>
+            <CardDescription>
+              Who you are signed in as. Your name, email, password and two-factor sign-in are managed
+              at your identity provider.
+            </CardDescription>
+          </div>
+          <ProfileIllustration size="sm" className="-mt-1" />
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         <dl className="grid gap-3 sm:grid-cols-3">
@@ -67,12 +74,17 @@ function Sessions() {
   const { navigate } = useNavigationProgress();
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Console and Terminal Sessions</CardTitle>
-        <CardDescription>
-          The consoles and terminals you opened, how long each lasted and what it transferred, are
-          listed under Sessions.
-        </CardDescription>
+      <CardHeader className="illo-card">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle>Console and Terminal Sessions</CardTitle>
+            <CardDescription>
+              The consoles and terminals you opened, how long each lasted and what it transferred, are
+              listed under Sessions.
+            </CardDescription>
+          </div>
+          <SessionsActiveIllustration size="sm" className="-mt-1" />
+        </div>
       </CardHeader>
       <CardContent>
         <Button variant="outline" size="sm" className="gap-2" onClick={() => navigate("/inventory/sessions")}>

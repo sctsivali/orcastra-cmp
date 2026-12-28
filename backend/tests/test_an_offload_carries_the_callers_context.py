@@ -27,10 +27,7 @@ BASELINE: Dict[str, int] = {
     "routers/lxd_operations.py": 1,
     "routers/lxd_server.py": 1,
     "routers/lxd_warnings.py": 1,
-    "routers/network_acls.py": 1,
-    "routers/networks.py": 1,
     "routers/permissions.py": 2,
-    "routers/profiles.py": 1,
     "routers/storage_pools.py": 1,
     "services/lxd/lxd_service.py": 1,
 }

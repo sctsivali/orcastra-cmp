@@ -148,7 +148,7 @@ export function instanceRowActions(input: InstanceRowActionsInput): RowAction[] 
         separatorBefore: true,
         onSelect: input.onDelete,
         pending: deletePending,
-        unavailableReason: deletePending ? IN_PROGRESS.delete : readOnly,
+        unavailableReason: deletePending ? IN_PROGRESS.delete : manage,
       },
     );
   }

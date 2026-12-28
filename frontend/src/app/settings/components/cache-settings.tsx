@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { IllustrationPanel } from "@/components/illustrations/illustration-frame";
 import { CacheIllustration } from "@/components/illustrations/scenes/catalog";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 import { captureActorMutationFence, isActorMutationFenceCurrent } from "@/lib/actor-mutation-fence";
@@ -65,8 +66,8 @@ export function CacheSettings({ isAdmin }: { isAdmin: boolean }) {
   };
 
   return (
-    <Card className="illo-launch">
-      <div className="flex items-center">
+    <Card className="illo-launch overflow-hidden">
+      <div className="flex">
         <div className="min-w-0 flex-1">
           <CardHeader>
             <CardTitle>Cache Management</CardTitle>
@@ -100,7 +101,9 @@ export function CacheSettings({ isAdmin }: { isAdmin: boolean }) {
             )}
           </CardContent>
         </div>
-      <CacheIllustration size="lg" className="mr-6" />
+        <IllustrationPanel>
+          <CacheIllustration size="poster" />
+        </IllustrationPanel>
       </div>
     </Card>
   );

@@ -9,6 +9,7 @@ import { IntentLink as Link } from "@/components/navigation/route-intent";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -31,6 +32,7 @@ import {
   useDeleteNetwork,
 } from "@/hooks/use-lxd";
 import { useReadOnlyMode } from "@/hooks/use-read-only-mode";
+import { useViewOnlyClusters } from "@/hooks/use-cluster-access";
 import { usePermissions } from "@/hooks/use-permissions";
 import { Role } from "@/types/rbac";
 import { NetworkInfo } from "@/types/api";
@@ -39,6 +41,7 @@ import { NodeLink } from "@/components/ui/node-link";
 import type { ByteFormat } from "@/lib/byte-format";
 import { networkStatusDisplay } from "@/lib/resource-status";
 import { AlertTriangle, Network, Box, Layers, Trash2, Loader2 } from "lucide-react";
+import { DisconnectedIllustration } from "@/components/illustrations/scenes/states";
 
 interface NetworkDetailProps {
   name: string;
@@ -102,8 +105,9 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
   const { data: stateData } = useNetworkState(name, host, project);
   const deleteNetwork = useDeleteNetwork();
   const { isReadOnly } = useReadOnlyMode();
+  const { viewOnlyReason } = useViewOnlyClusters();
   const { hasRole } = usePermissions();
-  const canDelete = hasRole(Role.PARTNER) && !isReadOnly;
+  const canDelete = hasRole(Role.PARTNER) && !isReadOnly && !viewOnlyReason(host);
 
   if (isLoading) return <LoadingLottiePage />;
 
@@ -113,14 +117,17 @@ export function NetworkDetail({ name, host, project }: NetworkDetailProps) {
         <Link href="/inventory/networks" className="text-sm text-primary hover:underline">
           &larr; Back to Networks
         </Link>
-        <Alert variant="destructive">
-          <AlertTriangle className="h-4 w-4" aria-hidden />
-          <AlertDescription>
-            Failed to load network &quot;{name}&quot; on {host}.
-            {/* The reason tells a slow or unreachable cluster (504, 503) from a network that is gone. */}
-            {error instanceof Error && error.message ? ` ${error.message}` : null}
-          </AlertDescription>
-        </Alert>
+        <Card role="alert">
+          <CardContent className="pt-6">
+            <EmptyState
+              icon={AlertTriangle}
+              illustration={DisconnectedIllustration}
+              title={`Failed to load network "${name}"`}
+              // The reason tells a slow or unreachable cluster (504, 503) from a network that is gone.
+              description={error instanceof Error && error.message ? error.message : `${host} did not return it.`}
+            />
+          </CardContent>
+        </Card>
       </div>
     );
   }

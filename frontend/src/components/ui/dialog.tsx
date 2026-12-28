@@ -45,8 +45,12 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 // wants different behaviour can still prevent it first.
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+    /** Takes focus when the opener is gone by the time the dialog closes, as after an answer that
+     *  removes its own row. It needs a tabIndex. */
+    fallbackFocus?: React.RefObject<HTMLElement | null>;
+  }
+>(({ className, children, onOpenAutoFocus, onCloseAutoFocus, fallbackFocus, ...props }, ref) => {
   const openerRef = React.useRef<HTMLElement | null>(null);
 
   return (
@@ -71,6 +75,9 @@ const DialogContent = React.forwardRef<
           // scrolled into view while its dialog is still closing (useRowFocus), and a plain
           // focus() would scroll back up to the Create button and leave the row off screen.
           opener.focus({ preventScroll: true });
+        } else if (fallbackFocus?.current) {
+          event.preventDefault();
+          fallbackFocus.current.focus({ preventScroll: true });
         }
       }}
       className={cn(

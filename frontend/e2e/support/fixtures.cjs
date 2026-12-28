@@ -62,7 +62,14 @@ const ROLE_GROUPS = {
 };
 
 
-async function authenticate(context, role, { sessionRole = role, accessExpiresIn = 60 * 60, groups: groupsClaim, tokenFields = {} } = {}) {
+async function authenticate(context, role, { sessionRole = role, accessExpiresIn = 60 * 60, groups: groupsClaim, tokenFields = {}, idleWarmUp = false } = {}) {
+  // A page asks to be spared idle reads, so a spec sees only the reads of the page it opens. The
+  // warm-up has its own spec (page-warm-up.spec.cjs).
+  if (!idleWarmUp) {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: true } });
+    });
+  }
   // A refreshed synthetic session can lose privileges without changing its principal or bearer.
   // accessExpiresIn below 60 s keeps the server from hydrating the session, as for a deep link
   // opened in a new tab long after the last refresh: the page then reads /api/auth/session itself.
@@ -388,6 +395,12 @@ async function installApiFixtures(page, role, options = {}) {
         tenant_access: { total_clusters: 1, total_rules: 1 },
         ...(verdict || {}),
       };
+    } else if (path === "/cluster-access/mine") {
+      // A Partner's own access requests and View Only clusters; none unless a spec says so.
+      body = { requests: [], view_only_clusters: [], ...(options.myClusterAccess || {}) };
+    } else if (path === "/cluster-access/to-answer") {
+      // Access requests for the clusters a Partner or an Administrator runs.
+      body = { requests: [], viewers: [] };
     } else if (path === "/tenant-access/orphan-rules") {
       // Tenant Access lists the rules the audit found naming nothing; none here.
       body = { rules: [], total: 0 };

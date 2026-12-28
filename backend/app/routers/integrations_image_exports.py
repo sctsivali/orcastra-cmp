@@ -20,6 +20,10 @@ download takes); a size ceiling, checked against the record and again against th
 a send timeout, so a caller that stops reading gives its slot back; and a key revoked mid-stream
 stops its export at the next checkpoint. The caller checks the bytes it received against the
 fingerprint: a unified image's fingerprint is the SHA-256 of its file.
+
+A download that broke can be picked up with `Range: bytes=N-`, which answers 206 with the rest. A
+range passes every gate a whole export does and spends a start of its own, so it opens nothing new.
+A cluster that ignores the range answers 200 with the whole image, and the caller drops what it has.
 """
 
 import asyncio
@@ -65,6 +69,8 @@ CHECKPOINT_SECONDS = 30
 _CONNECT_TIMEOUT = 5
 _METADATA_TIMEOUT = 60
 _FINGERPRINT = re.compile(r"^[a-f0-9]{64}$")
+# One open-ended range: what a broken download needs. 15 digits is far past any disk.
+_RANGE = re.compile(r"^bytes=(\d{1,15})-$")
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 # Streams this worker is relaying now. Read and changed only on the event loop, with no await
@@ -256,8 +262,23 @@ def _cluster_session(cluster_id: str) -> Tuple[str, Any]:
     return client.api._api_endpoint, client.api.session
 
 
-def _open_export(cluster_id: str, project: str, fingerprint: str) -> Tuple[Any, Dict[str, Any]]:
-    """Read the image's record, then open its export as a stream. Blocking: run in a thread.
+def _range_start(request: Request) -> int:
+    """Where the caller wants the image from: 0 for the whole of it."""
+    asked = request.headers.get("range")
+    if asked is None:
+        return 0
+    match = _RANGE.fullmatch(asked.strip())
+    if not match:
+        raise HTTPException(
+            status_code=416,
+            detail={"code": "range_not_supported", "message": "Only one open-ended range is supported, for example bytes=1048576-."},
+        )
+    return int(match.group(1))
+
+
+def _open_export(cluster_id: str, project: str, fingerprint: str, start: int = 0) -> Tuple[Any, Dict[str, Any]]:
+    """Read the image's record, then open its export as a stream from byte `start`. Blocking: run in
+    a thread. The stream's status is 206 when it starts there, 200 when it is the whole image.
 
     Mirrors the low-level session the image import uses (routers/image_uploads.py), so the export
     reads from the same project scope an import or a publish writes to.
@@ -279,10 +300,20 @@ def _open_export(cluster_id: str, project: str, fingerprint: str) -> Tuple[Any, 
             detail={"code": "image_too_large", "message": f"This image is larger than the export ceiling of {settings.image_export_max_bytes} bytes."},
         )
 
+    past_end = HTTPException(
+        status_code=416, detail={"code": "range_past_end", "message": "The image ends before this range."},
+        headers={"Content-Range": f"bytes */{size}"} if isinstance(size, int) else None,
+    )
+    if isinstance(size, int) and start >= size > 0:
+        raise past_end
     upstream = session.get(
         f"{endpoint}/images/{fingerprint}/export{project_q}",
         verify=False, stream=True, timeout=(_CONNECT_TIMEOUT, settings.image_export_read_timeout_seconds),
+        **({"headers": {"Range": f"bytes={start}-"}} if start else {}),
     )
+    if upstream.status_code == 416:
+        upstream.close()
+        raise past_end
     if upstream.status_code >= 400:
         status = upstream.status_code
         upstream.close()
@@ -295,11 +326,17 @@ def _open_export(cluster_id: str, project: str, fingerprint: str) -> Tuple[Any, 
             status_code=409,
             detail={"code": "split_image", "message": "This image is stored as two files and cannot be exported as one."},
         )
+    # important: the caller joins these bytes to the ones it has, so a 206 must start where it asked.
+    if upstream.status_code == 206 and not re.fullmatch(rf"bytes {start}-\d+/\d+", upstream.headers.get("Content-Range", "")):
+        upstream.close()
+        raise HTTPException(status_code=502, detail={"code": "cluster_refused", "message": "The cluster answered with another part of this image."})
     return upstream, meta
 
 
 def _export_headers(fingerprint: str, upstream: Any, meta: Dict[str, Any]) -> Dict[str, str]:
-    headers = {**_NO_STORE, "X-Image-Fingerprint": fingerprint}
+    headers = {**_NO_STORE, "X-Image-Fingerprint": fingerprint, "Accept-Ranges": "bytes"}
+    if upstream.status_code == 206:
+        headers["Content-Range"] = upstream.headers["Content-Range"]
     length = upstream.headers.get("Content-Length")
     if length and length.isdigit():
         headers["Content-Length"] = length
@@ -397,7 +434,8 @@ class _ExportResponse(StreamingResponse):
     summary="Download one private image from a cluster",
     description=(
         "Streams a unified image from the cluster's image store as application/octet-stream. The "
-        "SHA-256 of the body equals the fingerprint. Requires the `image.export` capability and "
+        "SHA-256 of the body equals the fingerprint. `Range: bytes=N-` answers 206 with the rest from "
+        "byte N, or 200 with the whole image when the cluster cannot start part-way. Requires the `image.export` capability and "
         "`write` on the cluster for the project. Answers 503 `busy` while this server already "
         "streams its share of exports, and 429 `key_busy` while this key already holds its share; "
         "retry after Retry-After. A caller that stops reading, or a key that may no longer export, "
@@ -406,6 +444,8 @@ class _ExportResponse(StreamingResponse):
     response_class=StreamingResponse,
     responses={
         200: {"content": {"application/octet-stream": {}}, "description": "The image file"},
+        206: {"content": {"application/octet-stream": {}}, "description": "The rest of the image file"},
+        416: {"description": "`range_not_supported` or `range_past_end`"},
         409: {"description": "`split_image`: stored as two files, cannot stream as one"},
         413: {"description": "`image_too_large`: larger than the export ceiling"},
     },
@@ -420,6 +460,7 @@ async def export_image(
     global _active
     if not _FINGERPRINT.fullmatch(fingerprint):
         raise HTTPException(status_code=422, detail="Invalid image fingerprint")
+    start = _range_start(request)
     org_id, org_slug = await key_console_gate.cluster_org(cluster_id)
 
     def audit(result: str, error: Optional[str] = None, **details: Any) -> None:
@@ -490,7 +531,7 @@ async def export_image(
             raise _Stop("the export lost its place in the key's share")
 
     try:
-        upstream, meta = await asyncio.to_thread(_open_export, cluster_id, project, fingerprint)
+        upstream, meta = await asyncio.to_thread(_open_export, cluster_id, project, fingerprint, start)
     except HTTPException as refusal:
         release()
         audit("failure", str(refusal.detail)[:500])
@@ -508,7 +549,10 @@ async def export_image(
     def end() -> None:
         release()
         error = progress["error"] or (None if progress["completed"] else "the caller went away")
-        audit("failure" if error else "success", error, bytes=progress["sent"], size=meta.get("size"), type=meta.get("type"))
+        audit(
+            "failure" if error else "success", error, bytes=progress["sent"], size=meta.get("size"), type=meta.get("type"),
+            **({"start": start} if upstream.status_code == 206 else {}),
+        )
         # Closing can block on the socket a relay thread may still be reading; never awaited here.
         asyncio.get_running_loop().run_in_executor(None, partial(contextvars.copy_context().run, _close_quietly, upstream))
 
@@ -516,6 +560,7 @@ async def export_image(
         _relay(upstream, progress, checkpoint),
         on_end=end,
         progress=progress,
+        status_code=upstream.status_code,
         media_type="application/octet-stream",
         headers=_export_headers(fingerprint, upstream, meta),
     )

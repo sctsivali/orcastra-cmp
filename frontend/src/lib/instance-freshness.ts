@@ -1,5 +1,8 @@
 export const INSTANCE_SAFETY_READ_MS = 30_000;
 export const INSTANCE_OPEN_RESYNC_COALESCE_MS = 100;
+// A list read this recently is current enough for a stream that opens for the first time: the
+// events before the open are covered by the cached read that follows it, not by a live fleet read.
+export const INSTANCE_RECENT_SNAPSHOT_MS = 30_000;
 
 export interface InstanceFreshnessClock {
   now: () => number;
@@ -25,6 +28,8 @@ interface InstanceFreshnessCoordinatorOptions {
   actorScope: string;
   isVisible: () => boolean;
   areAllStreamsHealthy: () => boolean;
+  /** When the clusters were last read for the list on screen, or null when that is unknown. */
+  snapshotReadAt?: () => number | null;
   reconcile: (request: InstanceFreshnessRequest) => Promise<void>;
   classifyRateLimit: (error: unknown) => RateLimitClassification | null;
   retainRateLimit: (
@@ -192,11 +197,19 @@ export function createInstanceFreshnessCoordinator(
     }
   };
 
+  // important: a reconnect always reads the clusters, since the events of the gap are lost. So does
+  // a first open over a list of unknown or older age.
+  const streamOpened = (reconnected: boolean) => {
+    const readAt = options.snapshotReadAt?.() ?? null;
+    const recent = readAt !== null && Math.abs(clock.now() - readAt) < INSTANCE_RECENT_SNAPSHOT_MS;
+    scheduleReconcile(reconnected || !recent);
+  };
+
   return {
     start,
     stop,
     requestReconcile: (fresh: boolean) => scheduleReconcile(fresh),
-    streamOpened: () => scheduleReconcile(true),
+    streamOpened,
     visibilityChanged,
   };
 }
