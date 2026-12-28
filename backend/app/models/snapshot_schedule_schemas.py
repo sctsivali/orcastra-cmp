@@ -139,6 +139,13 @@ class SnapshotScheduleInfo(BaseModel):
     created_by: str
     created_at: Optional[str]
     updated_at: Optional[str]
+    removal_only: bool = Field(
+        False,
+        description=(
+            "True when its project or organization is gone: it can never run again, and removing "
+            "it is the only action left"
+        ),
+    )
 
 
 class SnapshotScheduleListResponse(BaseModel):

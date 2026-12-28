@@ -41,7 +41,7 @@ if command -v flock > /dev/null && ! flock -n 9; then
   exit 2
 fi
 trap '[ -n "$BACKEND_PID" ] && kill -TERM -- "-$BACKEND_PID" 2> /dev/null
-  [ -n "$PG_CONTAINER" ] && docker rm -f "$PG_CONTAINER" > /dev/null 2>&1' EXIT
+  [ -n "$PG_CONTAINER" ] && docker rm -fv "$PG_CONTAINER" > /dev/null 2>&1' EXIT
 trap 'exit 130' INT TERM
 
 note() { printf '%s\n' "$*" | tee -a "$LOG/summary.txt"; }
@@ -260,7 +260,7 @@ backend_in_background() {
   # shellcheck disable=SC2030 # the subshell keeps its own count on purpose
   (
     failed=0 PG_CONTAINER=
-    trap '[ -n "$PG_CONTAINER" ] && docker rm -f "$PG_CONTAINER" > /dev/null 2>&1' EXIT
+    trap '[ -n "$PG_CONTAINER" ] && docker rm -fv "$PG_CONTAINER" > /dev/null 2>&1' EXIT
     trap 'exit 130' INT TERM
     use_python && stage_backend
     echo "$failed" > "$LOG/backend.failed"

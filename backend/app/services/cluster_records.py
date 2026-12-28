@@ -23,3 +23,17 @@ async def forget_cluster_records(db: AsyncSession, cluster_id: str) -> dict[str,
         "tag_assignments": int(tags.rowcount or 0),
         "snapshot_schedules": int(schedules.rowcount or 0),
     }
+
+
+async def forget_project_schedules(db: AsyncSession, cluster_id: str, project_name: str) -> int:
+    """Delete every snapshot schedule naming a project that is gone. Caller commits.
+
+    LXD removes only an empty project, so no instance is left for any of them, whichever
+    organization made it.
+    """
+    result = await db.execute(
+        delete(SnapshotSchedule).where(
+            SnapshotSchedule.cluster_id == cluster_id, SnapshotSchedule.project == project_name
+        )
+    )
+    return int(result.rowcount or 0)

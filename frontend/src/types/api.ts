@@ -3550,6 +3550,8 @@ export interface SnapshotSchedule {
   created_by: string;
   created_at: string | null;
   updated_at: string | null;
+  /** Its project or organization is gone, so it can never run again and may only be deleted. */
+  removal_only?: boolean;
 }
 
 export interface SnapshotScheduleListResponse {

@@ -22,11 +22,13 @@ from app.core.dependencies import check_read_only_mode, require_partner
 from app.core.lxd_errors import lxd_http_error
 from app.core.lxd_names import LXD_NAME_DESCRIPTION, LXD_NAME_PATTERN
 from app.core.org_scope import (
+    get_current_allowed_clusters,
     org_scope_dependency,
     project_is_visible,
     verify_cluster_access,
     verify_project_access,
 )
+from app.core.rbac import is_admin
 from app.models.snapshot_schedule_schemas import (
     SnapshotScheduleActionResponse,
     SnapshotScheduleCreateRequest,
@@ -125,12 +127,20 @@ async def list_schedules(
         if project is not None:
             project = verify_project_access(host, project)
     rows = await svc.list_for_actor(
-        db, user.email, host=host, project=project, instance=instance
+        db, user.email, administrator=is_admin(user), host=host, project=project, instance=instance
     )
-    rows = [row for row in rows if project_is_visible(row.cluster_id, row.project)]
-    return SnapshotScheduleListResponse(
-        total=len(rows), items=[svc.to_info(row) for row in rows]
-    )
+    clusters = get_current_allowed_clusters()
+
+    def in_reach(row: Any, removal_only: bool) -> bool:
+        # A project that is gone is in nobody's bound, so only the cluster is left to check.
+        if removal_only:
+            return clusters is None or row.cluster_id in clusters
+        return project_is_visible(row.cluster_id, row.project)
+
+    items = [
+        svc.to_info(row, removal_only=removal_only) for row, removal_only in rows if in_reach(row, removal_only)
+    ]
+    return SnapshotScheduleListResponse(total=len(items), items=items)
 
 
 @router.post("", response_model=SnapshotScheduleActionResponse, status_code=201)
@@ -379,17 +389,27 @@ async def delete_schedule(
 ):
     """Remove the schedule. The snapshots it already took stay and expire on their own.
 
+    A schedule that can never run again, because its project or organization is gone, can still be
+    removed by its organization or by an Administrator.
+
     There is no `keep_snapshots=false`: to remove the snapshots, delete them from the list, where
     the per-snapshot ownership gate checks each one.
     """
-    schedule = await svc.get_owned(db, schedule_id, user.email)
-    schedule.project = _verify_project_for_withdrawal(schedule.cluster_id, schedule.project)
+    schedule, removal_only = await svc.get_removable(
+        db, schedule_id, user.email, administrator=is_admin(user)
+    )
+    if removal_only:
+        verify_cluster_access(schedule.cluster_id)
+    else:
+        schedule.project = _verify_project_for_withdrawal(schedule.cluster_id, schedule.project)
     async with _guard_schedule_mutation(
         cluster_id=schedule.cluster_id,
         project=schedule.project,
         instance_name=schedule.instance_name,
     ):
-        _audit("instance.snapshot.schedule.delete", schedule)
+        _audit(
+            "instance.snapshot.schedule.delete", schedule, **({"removal_only": True} if removal_only else {})
+        )
         await db.delete(schedule)
         await db.commit()
     return SnapshotScheduleActionResponse(

@@ -40,6 +40,7 @@ MISSING_INSTANCE_GRACE = 3
 DEFAULT_VIEW_ONLY_FOR_THE_OWNER = "default_is_view_only_for_the_owner"
 OWNER_ROLE_UNREADABLE = "schedule_owner_role_unreadable"
 PURCHASE_TERM_PASSED = "purchase_term_passed"
+PROJECT_LEFT_THE_ORGANIZATION = "project_left_the_organization"
 
 
 @dataclass(frozen=True)
@@ -157,42 +158,18 @@ async def authorizing_organization_id(
     return row[0] if row is not None else None
 
 
-async def standing_authority_refusal(
-    db: Any,
-    *,
-    actor_email: Optional[str],
-    organization_id: Optional[int],
-    cluster_id: str,
-    project: str,
-) -> Optional[Refusal]:
-    """Rebuild a schedule's durable authorization from current database state.
+def _no_organization() -> Refusal:
+    return Refusal(
+        code="schedule_has_no_organization",
+        message=(
+            "The organization that owned this schedule no longer exists, so nothing can "
+            "vouch for its access to the cluster."
+        ),
+        terminal=True,
+    )
 
-    No authorization snapshot from the HTTP request is trusted later, so every use proves three
-    facts: the organization is still active and bound to the cluster, the actor still created or
-    belongs to it, and a named project on a shared cluster is still recorded by its policy.
-    ``default`` on a shared cluster and any project on a single-owner cluster pass, matching the
-    Partner request bound. Admins get no background exemption, and the scheduler process is never
-    an actor.
 
-    Project ownership does not require a tenant assignment: dashboard-made projects are recorded in
-    an unassigned ``dashboard:<cluster>`` policy, and assignment expiry is a Tenant ACL concern.
-    """
-    if organization_id is None:
-        return Refusal(
-            code="schedule_has_no_organization",
-            message=(
-                "The organization that owned this schedule no longer exists, so nothing can "
-                "vouch for its access to the cluster."
-            ),
-            terminal=True,
-        )
-    if not actor_email:
-        return Refusal(
-            code="schedule_owner_is_not_identifiable",
-            message="The operator who authorized this schedule is no longer identifiable.",
-            terminal=True,
-        )
-
+async def _binding_refusal(db: Any, *, organization_id: int, cluster_id: str) -> Optional[Refusal]:
     binding = await db.execute(
         select(OrganizationCluster.id)
         .join(Organization, Organization.id == OrganizationCluster.organization_id)
@@ -202,31 +179,21 @@ async def standing_authority_refusal(
             OrganizationCluster.cluster_id == cluster_id,
         )
     )
-    if binding.first() is None:
-        return Refusal(
-            code="cluster_left_the_organization",
-            message=(
-                f"Cluster '{cluster_id}' is no longer bound to the active organization that "
-                "created this schedule."
-            ),
-            terminal=True,
-        )
-
-    affiliated = await _affiliated_organizations(
-        db,
-        actor_email=actor_email,
-        cluster_id=cluster_id,
+    if binding.first() is not None:
+        return None
+    return Refusal(
+        code="cluster_left_the_organization",
+        message=(
+            f"Cluster '{cluster_id}' is no longer bound to the active organization that "
+            "created this schedule."
+        ),
+        terminal=True,
     )
-    if organization_id not in affiliated:
-        return Refusal(
-            code="schedule_owner_left_the_organization",
-            message=(
-                "The operator who authorized this schedule no longer belongs to the owning "
-                "organization."
-            ),
-            terminal=True,
-        )
 
+
+async def _project_refusal(
+    db: Any, *, organization_id: int, cluster_id: str, project: str
+) -> Optional[Refusal]:
     owner_keys = await _cluster_owner_keys(db, cluster_id)
     if len(owner_keys) <= 1 or project == "default":
         return None
@@ -249,16 +216,86 @@ async def standing_authority_refusal(
             TenantPolicyRule.project_name == project,
         )
     )
-    if project_grant.first() is None:
+    if project_grant.first() is not None:
+        return None
+    return Refusal(
+        code=PROJECT_LEFT_THE_ORGANIZATION,
+        message=(
+            f"Project '{project}' on shared cluster '{cluster_id}' is no longer recorded "
+            "by the organization that owns this schedule."
+        ),
+        terminal=True,
+    )
+
+
+async def orphan_refusal(
+    db: Any, *, organization_id: Optional[int], cluster_id: str, project: str
+) -> Optional[Refusal]:
+    """Why no member of the owning organization could run this schedule; None while one could.
+
+    The actor-independent half of `standing_authority_refusal`. A creator who left is not an
+    orphaned schedule: a colleague still manages it.
+    """
+    if organization_id is None:
+        return _no_organization()
+    return await _binding_refusal(
+        db, organization_id=organization_id, cluster_id=cluster_id
+    ) or await _project_refusal(
+        db, organization_id=organization_id, cluster_id=cluster_id, project=project
+    )
+
+
+async def standing_authority_refusal(
+    db: Any,
+    *,
+    actor_email: Optional[str],
+    organization_id: Optional[int],
+    cluster_id: str,
+    project: str,
+) -> Optional[Refusal]:
+    """Rebuild a schedule's durable authorization from current database state.
+
+    No authorization snapshot from the HTTP request is trusted later, so every use proves three
+    facts: the organization is still active and bound to the cluster, the actor still created or
+    belongs to it, and a named project on a shared cluster is still recorded by its policy.
+    ``default`` on a shared cluster and any project on a single-owner cluster pass, matching the
+    Partner request bound. Admins get no background exemption, and the scheduler process is never
+    an actor.
+
+    Project ownership does not require a tenant assignment: dashboard-made projects are recorded in
+    an unassigned ``dashboard:<cluster>`` policy, and assignment expiry is a Tenant ACL concern.
+    """
+    if organization_id is None:
+        return _no_organization()
+    if not actor_email:
         return Refusal(
-            code="project_left_the_organization",
+            code="schedule_owner_is_not_identifiable",
+            message="The operator who authorized this schedule is no longer identifiable.",
+            terminal=True,
+        )
+
+    refusal = await _binding_refusal(db, organization_id=organization_id, cluster_id=cluster_id)
+    if refusal is not None:
+        return refusal
+
+    affiliated = await _affiliated_organizations(
+        db,
+        actor_email=actor_email,
+        cluster_id=cluster_id,
+    )
+    if organization_id not in affiliated:
+        return Refusal(
+            code="schedule_owner_left_the_organization",
             message=(
-                f"Project '{project}' on shared cluster '{cluster_id}' is no longer recorded "
-                "by the organization that owns this schedule."
+                "The operator who authorized this schedule no longer belongs to the owning "
+                "organization."
             ),
             terminal=True,
         )
-    return None
+
+    return await _project_refusal(
+        db, organization_id=organization_id, cluster_id=cluster_id, project=project
+    )
 
 
 async def db_refusal_for(db: Any, schedule: Any) -> Optional[Refusal]:

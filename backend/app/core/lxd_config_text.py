@@ -7,7 +7,8 @@ Every write path refuses one here, so a cluster on an older build is not reachab
 
 Values that are documents by design keep their line breaks: cloud-init and user.* data never reach
 the runtime config, image.* is metadata, and raw.* is the owner's own runtime config, which the
-shared-cluster policy and the limited-key rule refuse on their own. A tab is ordinary text.
+shared-cluster policy and the limited-key rule refuse on their own. The syscall lists hold one syscall
+per line and go to the seccomp policy file. A tab is ordinary text.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import re
 from typing import Any, Mapping, Optional
 
 _MULTILINE_PREFIXES = ("cloud-init.", "user.", "image.", "raw.")
+_MULTILINE_KEYS = frozenset({"security.syscalls.allow", "security.syscalls.deny"})
 # Any C0 control, DEL, or whitespace in a key; LXD keys are dotted identifiers.
 _BAD_KEY = re.compile(r"[\x00-\x20\x7f]")
 # Controls a value may never carry: everything in C0 but tab, line feed and carriage return, and DEL.
@@ -43,6 +45,10 @@ def _value_problem(where: str, key: str, value: Any, *, multiline: bool) -> Opti
     return None
 
 
+def _may_span_lines(key: str) -> bool:
+    return key in _MULTILINE_KEYS or key.lower().startswith(_MULTILINE_PREFIXES)
+
+
 def config_text_problem(config: Any, *, where: str = "config") -> Optional[str]:
     """The first key or value of a config map a daemon could misread, described without its value."""
     if not isinstance(config, Mapping):
@@ -51,7 +57,7 @@ def config_text_problem(config: Any, *, where: str = "config") -> Optional[str]:
         problem = _key_problem(where, key)
         if problem:
             return problem
-        problem = _value_problem(where, key, value, multiline=key.lower().startswith(_MULTILINE_PREFIXES))
+        problem = _value_problem(where, key, value, multiline=_may_span_lines(key))
         if problem:
             return problem
     return None

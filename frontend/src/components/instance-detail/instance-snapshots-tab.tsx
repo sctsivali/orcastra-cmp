@@ -77,7 +77,8 @@ export function InstanceSnapshotsTab({ instance, enabled }: InstanceSnapshotsTab
     { host: instance.host, project, instance: instance.name },
     enabled && schedulesEnabled !== false,
   );
-  const ownSchedule = schedules.data?.items?.[0] ?? null;
+  // A removal-only row belonged to an earlier project of this name; the fleet page lists it.
+  const ownSchedule = schedules.data?.items?.find((schedule) => !schedule.removal_only) ?? null;
   const [page, setPage] = React.useState(1);
   const pageSize = PANEL_PAGE_SIZE;
   const takeSnapshotReasonId = "instance-take-snapshot-disabled-reason";

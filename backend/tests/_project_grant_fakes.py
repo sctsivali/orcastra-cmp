@@ -1,6 +1,7 @@
 """Fakes for the project grant tests: a session that answers by table and records writes."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, List, Optional
 
 from fastapi import FastAPI
@@ -61,6 +62,7 @@ class GrantSession:
         self.policies = list(policies)
         self.rules = list(rules)
         self.assignments = list(assignments)
+        self.schedules_forgotten: List[tuple] = []
         self.added: List[Any] = []
         self.deleted: List[Any] = []
         self.commits = 0
@@ -106,6 +108,9 @@ class GrantSession:
             if len(columns) == 1 and columns[0].key == "organization_id":
                 return _Rows([p.organization_id for p in rows])
             return _Rows(rows)
+        if sql.startswith("DELETE FROM snapshot_schedules"):
+            self.schedules_forgotten.append(tuple(v for v in values if isinstance(v, str)))
+            return SimpleNamespace(rowcount=0)
         raise AssertionError(f"unexpected query: {sql[:100]}")
 
     def add(self, obj: Any) -> None:

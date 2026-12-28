@@ -9,7 +9,7 @@ commitments may not.
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.snapshot_schedule_models import SnapshotSchedule
 from app.models.snapshot_schedule_schemas import SnapshotScheduleInfo
+from app.services.cluster_parties import orgs_run_on
 from app.services.snapshots import recurrence, schedule_authority
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ def _iso(moment: Optional[datetime]) -> Optional[str]:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def to_info(schedule: SnapshotSchedule) -> SnapshotScheduleInfo:
+def to_info(schedule: SnapshotSchedule, *, removal_only: bool = False) -> SnapshotScheduleInfo:
     return SnapshotScheduleInfo(
         id=schedule.id,
         host=schedule.cluster_id,
@@ -61,6 +62,7 @@ def to_info(schedule: SnapshotSchedule) -> SnapshotScheduleInfo:
         created_by=schedule.owner_email,
         created_at=_iso(schedule.created_at),
         updated_at=_iso(schedule.updated_at),
+        removal_only=removal_only,
     )
 
 
@@ -230,7 +232,7 @@ async def get_owned(db: Any, schedule_id: int, actor_email: Optional[str]) -> Sn
 
     An unknown id and an unauthorised one both answer 404, so the endpoint cannot reveal which
     instances elsewhere on the fleet carry a schedule. Authority is checked for the current caller,
-    so an authorized colleague can pause, edit or remove a schedule after its creator leaves; the
+    so an authorized colleague can pause or edit a schedule after its creator leaves; the
     background runner rechecks the original owner before writing.
     """
     schedule = (
@@ -250,15 +252,68 @@ async def get_owned(db: Any, schedule_id: int, actor_email: Optional[str]) -> Sn
     return schedule
 
 
+async def _removal_only(
+    db: Any, schedule: SnapshotSchedule, actor_email: Optional[str], *, administrator: bool
+) -> Optional[bool]:
+    """False when the caller manages this schedule, True when they may only remove it, None when
+    it does not exist for them.
+
+    A schedule whose project or organization is gone can never run again, and without this nobody
+    could see it or delete it. While the organization still holds the cluster it is for its author
+    and the partners who run that organization; belonging to it is not enough, since a partner who
+    buys from a seller is a tenant there. An Administrator reaches every orphaned one, and still not
+    a schedule that works.
+    """
+    target = {
+        "organization_id": schedule.organization_id,
+        "cluster_id": schedule.cluster_id,
+        "project": schedule.project,
+    }
+    refusal = await schedule_authority.standing_authority_refusal(db, actor_email=actor_email, **target)
+    if refusal is None:
+        return False
+    # This refusal comes after the affiliation check, so an author who left does not get here.
+    if refusal.code == schedule_authority.PROJECT_LEFT_THE_ORGANIZATION and actor_email:
+        if schedule.owner_email == actor_email:
+            return True
+        runs = await orgs_run_on(db, actor_email, [schedule.cluster_id])
+        if schedule.organization_id in runs[schedule.cluster_id]:
+            return True
+    if administrator and await schedule_authority.orphan_refusal(db, **target) is not None:
+        return True
+    return None
+
+
+async def get_removable(
+    db: Any, schedule_id: int, actor_email: Optional[str], *, administrator: bool
+) -> Tuple[SnapshotSchedule, bool]:
+    """One schedule the caller may remove, and whether removal is all they may do with it.
+
+    An unknown id and one that is not theirs both answer 404, as in `get_owned`.
+    """
+    schedule = (
+        await db.execute(select(SnapshotSchedule).where(SnapshotSchedule.id == schedule_id))
+    ).scalar_one_or_none()
+    removal_only = (
+        None
+        if schedule is None
+        else await _removal_only(db, schedule, actor_email, administrator=administrator)
+    )
+    if schedule is None or removal_only is None:
+        raise HTTPException(status_code=404, detail="No such snapshot schedule.")
+    return schedule, removal_only
+
+
 async def list_for_actor(
     db: Any,
     actor_email: Optional[str],
     *,
+    administrator: bool,
     host: Optional[str] = None,
     project: Optional[str] = None,
     instance: Optional[str] = None,
-) -> List[SnapshotSchedule]:
-    """Schedules the current caller may manage, judged by the caller's authority."""
+) -> List[Tuple[SnapshotSchedule, bool]]:
+    """Schedules the caller may manage or remove, each with its removal-only flag."""
     stmt = select(SnapshotSchedule)
     if host:
         stmt = stmt.where(SnapshotSchedule.cluster_id == host)
@@ -267,17 +322,11 @@ async def list_for_actor(
     if instance:
         stmt = stmt.where(SnapshotSchedule.instance_name == instance)
     rows = (await db.execute(stmt.order_by(SnapshotSchedule.next_run_at))).scalars().all()
-    visible: List[SnapshotSchedule] = []
+    visible: List[Tuple[SnapshotSchedule, bool]] = []
     for row in rows:
-        refusal = await schedule_authority.standing_authority_refusal(
-            db,
-            actor_email=actor_email,
-            organization_id=row.organization_id,
-            cluster_id=row.cluster_id,
-            project=row.project,
-        )
-        if refusal is None:
-            visible.append(row)
+        removal_only = await _removal_only(db, row, actor_email, administrator=administrator)
+        if removal_only is not None:
+            visible.append((row, removal_only))
     return visible
 
 
