@@ -104,7 +104,8 @@ async def capture(cluster_id: str, target: Optional[StrandTarget]) -> Optional[C
 
         async with async_session_maker() as db:
             await project_grants.forget_deleted_project(
-                db, cluster_id=cluster_id, project_name=target.project_name, only_rule_ids=rule_ids
+                db, cluster_id=cluster_id, project_name=target.project_name, only_rule_ids=rule_ids,
+                with_schedules=False,
             )
 
     return forget

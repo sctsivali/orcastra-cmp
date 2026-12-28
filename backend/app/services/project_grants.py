@@ -25,6 +25,7 @@ from app.core.api_key_capabilities import is_valid_project_name
 from app.core.org_scope import _visible_projects_var
 from app.models.db_models import TenantAccessPolicy, TenantPolicyAssignment, TenantPolicyRule
 from app.services.activity_logger import get_activity_logger
+from app.services.cluster_records import forget_project_schedules
 
 logger = logging.getLogger(__name__)
 activity_logger = get_activity_logger()
@@ -262,13 +263,24 @@ async def forget_deleted_project(
     project_name: str,
     only_rule_ids: Optional[Collection[int]] = None,
     held_by: Optional[Set[int]] = None,
+    with_schedules: bool = True,
 ) -> str:
-    """Forget every rule that named the deleted project; a failure is reported, never a 500."""
+    """Forget every rule and snapshot schedule that named the deleted project; a failure is
+    reported, never a 500.
+
+    important: pass `with_schedules=False` without the cluster's configuration lock. A new project
+    of that name could already hold schedules of its own, and unlike rules none were captured.
+    """
     try:
         outcome = await revoke_project_grants(
             db, cluster_id=cluster_id, project_name=project_name, only_rule_ids=only_rule_ids,
-            held_by=held_by,
+            held_by=held_by, commit=False,
         )
+        # One transaction: the caller's cluster lock ends at the commit.
+        schedules_removed = (
+            await forget_project_schedules(db, cluster_id, project_name) if with_schedules else 0
+        )
+        await db.commit()
     except Exception as e:  # noqa: BLE001 - the project is gone; say what was left behind
         logger.error(f"Could not remove the access rules naming {project_name} on {cluster_id}: {e}")
         activity_logger.log_activity(
@@ -288,7 +300,11 @@ async def forget_deleted_project(
         target_id=project_name,
         target_host=cluster_id,
         result="success",
-        details={"rules_removed": outcome.rules_removed, "policies_dropped": outcome.policies_dropped},
+        details={
+            "rules_removed": outcome.rules_removed,
+            "policies_dropped": outcome.policies_dropped,
+            "schedules_removed": schedules_removed,
+        },
     )
     return ""
 

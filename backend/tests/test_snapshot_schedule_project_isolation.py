@@ -216,7 +216,11 @@ def test_existing_schedule_actions_refuse_foreign_project_before_mutation_or_lxd
     async def get_owned(*_args, **_kwargs):
         return schedule
 
+    async def get_removable(*_args, **_kwargs):
+        return schedule, False
+
     monkeypatch.setattr(snapshot_schedules.svc, "get_owned", get_owned)
+    monkeypatch.setattr(snapshot_schedules.svc, "get_removable", get_removable)
     db = _NoIO()
 
     with pytest.raises(HTTPException) as denied:

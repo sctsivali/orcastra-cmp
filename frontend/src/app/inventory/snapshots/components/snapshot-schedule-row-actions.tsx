@@ -42,6 +42,10 @@ export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule })
   const unavailableReason = isReadOnly
     ? "The dashboard is in read-only mode"
     : viewOnlyReason(schedule.host);
+  // Deleting stays open for a schedule that can never run again; every other action would answer 404.
+  const cannotRunReason =
+    unavailableReason ??
+    (schedule.removal_only ? "Its project or organization is gone, so it can only be deleted" : undefined);
 
   async function fire(
     run: () => Promise<{ message: string }>,
@@ -70,7 +74,7 @@ export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule })
       label: "Run Now",
       icon: CalendarClock,
       unavailableReason:
-        unavailableReason ??
+        cannotRunReason ??
         (paused ? "Resume this schedule before running it" : undefined),
       onSelect: () =>
         void fire(() => runNow.mutateAsync(schedule.id), "Snapshot taken", "Could not take snapshot"),
@@ -80,7 +84,7 @@ export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule })
           id: "resume",
           label: "Resume",
           icon: Play,
-          unavailableReason,
+          unavailableReason: cannotRunReason,
           onSelect: () =>
             void fire(() => resume.mutateAsync(schedule.id), "Schedule resumed", "Could not resume schedule"),
         }
@@ -88,7 +92,7 @@ export function ScheduleRowActions({ schedule }: { schedule: SnapshotSchedule })
           id: "pause",
           label: "Pause",
           icon: Pause,
-          unavailableReason,
+          unavailableReason: cannotRunReason,
           onSelect: () => void fire(() => pause.mutateAsync(schedule.id), "Schedule paused", "Could not pause schedule"),
         },
     {
