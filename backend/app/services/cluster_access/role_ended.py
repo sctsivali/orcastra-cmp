@@ -46,8 +46,10 @@ async def hold_requests(db: Any, email: str) -> List[ClusterAccessRequest]:
     )).scalars().all())
 
 
-async def end_all(db: Any, email: str, requests: List[ClusterAccessRequest]) -> Ended:
+async def end_all(db: Any, email: str, requests: List[ClusterAccessRequest], *, late: bool = False) -> Ended:
     """End those requests and all their View Only. The caller commits it with the change of role.
+
+    `late`: found afterwards, so only the View Only these requests gave.
 
     A request OrcaHub is being asked about ends too: the sweep drops its answer, and somebody OrcaHub
     adds after all comes in through its member list, where an Administrator sees them.
@@ -57,9 +59,12 @@ async def end_all(db: Any, email: str, requests: List[ClusterAccessRequest]) -> 
         # They can ask again at once: this is not the same answer as being declined.
         row.state, row.reason = "expired", REASON
         row.next_attempt_at = row.locked_by = row.lease_until = None
+    given = func.lower(ClusterViewer.user_email) == email.strip().lower()
+    if late:
+        given = and_(given, ClusterViewer.request_id.in_([row.id for row in requests]))
     viewers = (await db.execute(
         delete(ClusterViewer)
-        .where(func.lower(ClusterViewer.user_email) == email.strip().lower())
+        .where(given)
         .returning(ClusterViewer.cluster_id, ClusterViewer.organization_id)
     )).tuples().all()
     return Ended(requests=was, viewers=sorted(viewers, key=lambda row: row[0]))

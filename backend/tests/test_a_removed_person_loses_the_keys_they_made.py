@@ -14,8 +14,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 
-from app.core.rbac import Role
+from app.core.rbac import ROLE_HIERARCHY, Role
 from app.core.vault_client import VaultClientError
+from app.editions import Edition, use_edition
 from app.models.access_ending_models import DONE, EVERYTHING, KEPT, WAITING, AccessEnding
 from app.models.db_models import (
     Organization, OrganizationCluster, OrganizationMember, TenantAccessPolicy, TenantPolicyRule,
@@ -589,6 +590,86 @@ async def _role_taken(db: Any) -> None:
     await ended_access.record_everything(db, ASKER, by="ops@example.test")
     await db.commit()
     await ended_access.sweep(maker(db), ASKER.lower())
+
+
+@pytest.fixture
+def lowered(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An edition that remembers which role a person had. `lowered(Role.TENANT, at)` adds one."""
+    history: List[Any] = []
+
+    async def lowest_role_since(email: str, since: datetime) -> Optional[Role]:
+        assert email == ASKER.lower()
+        roles = [was for was, at in history if at >= since]
+        return min(roles, key=ROLE_HIERARCHY.__getitem__) if roles else None
+
+    use_edition(Edition(name="other", lowest_role_since=lowest_role_since))
+    yield lambda was, at: history.append((was, at))
+    use_edition(None)
+
+
+@pytest.mark.parametrize("looked", [True, False], ids=["cluster was away", "nobody had looked yet"])
+async def test_a_role_given_back_before_the_work_was_done_gives_nothing_back(
+    store, role, audits, clock, lowered, looked,
+) -> None:
+    """By the time the work is done they are a partner again."""
+    db = await world()
+    await _joined(db)
+    before = (ended_access.now() - timedelta(days=1)).isoformat()
+    store.key("oak_old", "lab", created_at=before)
+    store.key("oak_empty", created_at=before)
+    store.key("oak_unknown_age", "lab")
+    store.certificate("cert_old", "lab", created_at=before)
+    store.away = {"lab"}
+    role["now"] = Role.TENANT
+    lowered(Role.TENANT, ended_access.now() + timedelta(seconds=1))
+    await ended_access.record_everything(db, ASKER, by="ops@example.test")
+    await db.commit()
+    if looked:
+        await ended_access.sweep(maker(db), ASKER.lower())
+    assert store.on_the_cluster == ["cert_old"]
+
+    role["now"] = Role.PARTNER
+    clock.ahead = timedelta(minutes=5)
+    after = ended_access.now().isoformat()
+    store.key("oak_new", "lab", created_at=after)
+    store.certificate("cert_new", "lab", created_at=after)
+    store.away = set()
+    await _swept(db)
+    assert store.on_the_cluster == ["cert_new"] and store.opens("oak_new") == ["lab"]
+    assert all(store.revoked(key) for key in ("oak_old", "oak_empty", "oak_unknown_age"))
+
+
+async def test_a_role_only_lowered_to_partner_and_raised_again_keeps_what_a_partner_could_make(
+    store, role, audits, clock, lowered,
+) -> None:
+    db = await world()
+    await _joined(db)
+    before = (ended_access.now() - timedelta(days=1)).isoformat()
+    store.key("oak_lab", "lab", created_at=before)
+    store.key("oak_elsewhere", "sold", created_at=before)
+    lowered(Role.PARTNER, ended_access.now() + timedelta(seconds=1))
+    await ended_access.record_everything(db, ASKER, by="ops@example.test")
+    await db.commit()
+    role["now"] = Role.ADMIN
+    clock.ahead = timedelta(minutes=5)
+    await _swept(db)
+    assert store.opens("oak_lab") == ["lab"] and store.revoked("oak_elsewhere")
+
+
+async def test_a_removal_from_one_organization_does_not_ask_what_role_they_once_had(
+    store, role, audits, lowered,
+) -> None:
+    """Only what happened since the removal counts: an old demotion ended what it had to end then."""
+    db = await world()
+    await _joined(db)
+    await _joined(db, SECOND)
+    db.add(OrganizationCluster(organization_id=SECOND, cluster_id="lab", registered_by=RUNNER))
+    await db.commit()
+    store.key("oak_old", "lab", created_at=(ended_access.now() - timedelta(days=9)).isoformat())
+    lowered(Role.TENANT, ended_access.now() - timedelta(days=5))
+    await _removed(db)
+    await _swept(db)
+    assert store.opens("oak_old") == ["lab"], "the other organization still gives it to them"
 
 
 async def test_a_taken_role_does_not_wait_for_an_earlier_removal_that_is_still_watched(store, role, audits) -> None:

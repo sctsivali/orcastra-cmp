@@ -39,11 +39,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlalchemy import and_, case, delete, exists, func, not_, or_, select, update
 
-from app.core.rbac import Role
+from app.core.rbac import ROLE_HIERARCHY, Role
+from app.editions import current_edition
 from app.models.access_ending_models import DONE, EVERYTHING, KEPT, WAITING, AccessEnding
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
 from app.services import maker_rights
 from app.services.activity_logger import get_activity_logger
+from app.services.cluster_access import role_ended
 from app.services.cluster_access.common import aware, now
 from app.services.cluster_parties import RUNNING_ROLES
 from app.services.key_party_bound import forget_cluster_bounds
@@ -235,19 +237,37 @@ def _opens(metadata: Mapping[str, Any], email: str, cluster_id: str) -> bool:
     return _in_use_by(metadata, email) and any(grant.get("cluster_id") == cluster_id for grant in _grants(metadata))
 
 
+def _made(metadata: Mapping[str, Any]) -> Optional[datetime]:
+    """Since when they have this key or certificate, None when its record does not say."""
+    value = metadata.get("secret_shown_at") if metadata.get("secret_shown_to") else metadata.get("created_at")
+    try:
+        return aware(datetime.fromisoformat(str(value).replace("Z", "+00:00"))) if value else None
+    except ValueError:
+        return None
+
+
+async def _role_behind(lost: _Lost, made: Optional[datetime], role: Role) -> Role:
+    """The role that decides about something made at `made`, given the one they have now.
+
+    A role that was taken and given back before this work was done was still taken, so what they had by
+    then stays gone. Only an edition that records its own roles can tell.
+    """
+    lowest_role_since = current_edition().lowest_role_since
+    if lowest_role_since is None:
+        return role
+    recorded = aware(lost.requested_at)
+    lowest = await lowest_role_since(lost.email, max(made or recorded, recorded))
+    return role if lowest is None else min(role, lowest, key=ROLE_HIERARCHY.__getitem__)
+
+
 def _older_than_the_place(metadata: Mapping[str, Any], lost: _Lost) -> bool:
     """Whether they had this key or certificate before they joined the organization. An unknown age is not older.
 
     It says nothing about where they had it from. A certificate from an organization that has since
     given the cluster away stays while they run any other one that holds it.
     """
-    value = metadata.get("secret_shown_at") if metadata.get("secret_shown_to") else metadata.get("created_at")
-    if lost.member_since is None or not value:
-        return False
-    try:
-        return aware(datetime.fromisoformat(str(value).replace("Z", "+00:00"))) < aware(lost.member_since)
-    except ValueError:
-        return False
+    made = _made(metadata)
+    return lost.member_since is not None and made is not None and made < aware(lost.member_since)
 
 
 def _only_opens(metadata: Mapping[str, Any], email: str, cluster_id: str) -> bool:
@@ -396,22 +416,22 @@ async def _end_keys_without_a_cluster(session_maker: Callable[[], Any], lost: _L
     such a key a cluster later would give it to them."""
     from app.routers.integrations import revoke_key_for_a_removal
 
-    keys = [str(metadata["id"]) for metadata in stores.keys if _opens_nothing(metadata, lost.email)]
+    keys = {str(metadata["id"]): metadata for metadata in stores.keys if _opens_nothing(metadata, lost.email)}
     if not keys:
         return _Outcome(DONE)
     async with session_maker() as db:
         connecting = await _connections(db, keys)
-    keys = [key_id for key_id in keys if key_id not in connecting]
+    keys = {key_id: metadata for key_id, metadata in keys.items() if key_id not in connecting}
     if not keys:
         return _Outcome(DONE)
     role = await maker_rights.role_now(lost.email)
     if role is None:
         return _Outcome(WAITING, ROLE_UNKNOWN)
-    if role in (Role.ADMIN, Role.PARTNER):
-        return _Outcome(DONE)
     details = {name: value for name, value in _why(lost).items() if name != "cluster_id"}
     outcome = _Outcome(DONE)
-    for key_id in keys:
+    for key_id, metadata in keys.items():
+        if await _role_behind(lost, _made(metadata), role) != Role.TENANT:
+            continue
         try:
             async with session_maker() as db:
                 await revoke_key_for_a_removal(
@@ -461,7 +481,8 @@ async def _suspend_own_add_ons(session_maker: Callable[[], Any], lost: _Lost) ->
         if role is None:
             return _Outcome(WAITING, ROLE_UNKNOWN)
         for install, still_runs in installs:
-            if role == Role.ADMIN or (role == Role.PARTNER and still_runs):
+            behind = await _role_behind(lost, aware(install.created_at), role)
+            if behind == Role.ADMIN or (behind == Role.PARTNER and still_runs):
                 continue
             install_id, organization_id = install.id, install.organization_id
             await set_install_status(
@@ -538,21 +559,50 @@ async def _name_connection_keys(session_maker: Callable[[], Any], lost: _Lost, s
     return outcome
 
 
+async def _end_late_requests(session_maker: Callable[[], Any], lost: _Lost) -> _Outcome:
+    """End what a session that was still open asked for after their requests had been read. Somebody may
+    even have answered it by now."""
+    async with session_maker() as db:
+        requests = await role_ended.hold_requests(db, lost.email)
+        if not requests:
+            return _Outcome(DONE)
+        role = await maker_rights.role_now(lost.email)
+        if role is None:
+            return _Outcome(WAITING, ROLE_UNKNOWN)
+        late = [row for row in requests if await _role_behind(lost, aware(row.created_at), role) == Role.TENANT]
+        if not late:
+            return _Outcome(DONE)
+        ended = await role_ended.end_all(db, lost.email, late, late=True)
+        await db.commit()
+    role_ended.log_ended(lost.email, ended)
+    return _Outcome(DONE)
+
+
 async def _end_the_rest(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -> _Outcome:
     """What is not about one cluster. Every part is tried, whatever the one before it answered."""
-    empty = _Outcome(DONE)
+    empty = late = _Outcome(DONE)
     if lost.role_taken:
         await _find_everything(session_maker, lost, stores)
         empty = await _end_keys_without_a_cluster(session_maker, lost, stores)
+        late = await _end_late_requests(session_maker, lost)
     outcome = await _name_connection_keys(session_maker, lost, stores)
     add_ons = await _suspend_own_add_ons(session_maker, lost)
     trouble = None if stores.complete else KEY_STORE_UNAVAILABLE
-    for part in (outcome, empty, add_ons):
+    for part in (outcome, empty, late, add_ons):
         if part.state == WAITING:
             trouble = trouble or part.reason
     if trouble:
         outcome.state, outcome.reason = WAITING, trouble
     return outcome
+
+
+async def _by_the_role_behind(
+    lost: _Lost, made: List[Dict[str, Any]], role: Role
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """What a Partner has to reach the cluster for, and what ends whatever they reach. An
+    Administrator's own is in neither."""
+    behind = [(metadata, await _role_behind(lost, _made(metadata), role)) for metadata in made]
+    return tuple([metadata for metadata, was in behind if was == wanted] for wanted in (Role.PARTNER, Role.TENANT))
 
 
 async def _end(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -> _Outcome:
@@ -569,9 +619,9 @@ async def _end(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -
     role = await maker_rights.role_now(lost.email)
     if role is None:
         return _Outcome(WAITING, ROLE_UNKNOWN)
-    if role == Role.ADMIN:
-        return outcome
-    if role == Role.PARTNER:
+    keys, sure_keys = await _by_the_role_behind(lost, keys, role)
+    certificates, sure_certificates = await _by_the_role_behind(lost, certificates, role)
+    if keys or certificates:
         async with session_maker() as db:
             if await maker_rights.reaches_as_a_partner(db, lost.email, lost.cluster_id):
                 keys = []
@@ -581,6 +631,7 @@ async def _end(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -
                     if not (runs and _older_than_the_place(metadata, lost))
                     and not await maker_rights.may_hold_certificate(db, metadata)
                 ]
+    keys, certificates = keys + sure_keys, certificates + sure_certificates
 
     trouble = outcome.reason
     for metadata in keys:

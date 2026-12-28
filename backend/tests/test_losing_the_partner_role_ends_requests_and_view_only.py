@@ -5,15 +5,20 @@ soon as the role was given back, with nobody deciding.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.core.rbac import Role
+from app.editions import Edition, use_edition
+from app.models.access_ending_models import AccessEnding
 from app.models.cluster_access_models import FULL, VIEW, ClusterAccessRequest, ClusterViewer
 from app.models.db_models import OrganizationMember
 from app.routers import user_groups
+from app.services import ended_access, maker_rights
 from app.services.cluster_access import listing, requests, role_ended, sweeper
 from tests._cluster_access_world import ASKER, LOCAL, RUNNER, SECOND, STRANGER, SYNCED, admin, maker, user, world
 from tests.test_a_member_push_names_its_organization import hub  # noqa: F401
@@ -55,6 +60,71 @@ async def _made_a_tenant(db: Any) -> None:
     body = user_groups.AssignRoleRequest.model_construct(
         user_email=ASKER.lower(), role="tenant", organization_id=SECOND)
     await user_groups.assign_user_role(body, admin(), db)
+
+
+async def test_a_request_that_arrived_while_the_role_was_being_taken_ends_too(hub, authentik, audits, monkeypatch) -> None:  # noqa: F811
+    """A session that was still open asked after the requests had been read, and one was even answered."""
+    db = await world()
+    await _made_a_tenant(db)
+    db.add_all([_request("alone", "pending"), _request("lab", "approved", level=VIEW, organization_id=LOCAL),
+                _request("alone", "pending", STRANGER)])
+    await db.commit()
+    db.add_all([_grant("lab", LOCAL, f"lab-approved-{ASKER[:3]}"), _grant("lab", LOCAL, None, STRANGER)])
+    await db.commit()
+    stores = ended_access._Stores(vault=None, keys=[], certificates=[], complete=True)
+    monkeypatch.setattr(ended_access, "_read_stores", lambda: stores)
+
+    async def answers(state: Optional[Role]) -> None:
+        async def role_now(_email: str) -> Optional[Role]:
+            return state
+        monkeypatch.setattr(maker_rights, "role_now", role_now)
+        await db.execute(update(AccessEnding).values(state="waiting", next_attempt_at=ended_access.now(), lease_until=None))
+        await db.commit()
+        await ended_access.sweep(maker(db))
+
+    monkeypatch.setattr(ended_access, "_suspend_own_add_ons", _nothing_to_do)
+    for state in (None, Role.PARTNER):
+        await answers(state)
+        assert (await _states(db))[f"alone-pending-{ASKER[:3]}"] == ("pending", None), "the change of role did not go through"
+    await answers(Role.TENANT)
+    assert await _states(db) == {
+        f"alone-pending-{ASKER[:3]}": ENDED, f"lab-approved-{ASKER[:3]}": ENDED, f"alone-pending-{STRANGER[:3]}": ("pending", None),
+    }
+    assert (await db.execute(select(ClusterViewer.user_email))).scalars().all() == [STRANGER]
+    assert {row["action"] for row in audits} == {"cluster.access.remove", "cluster.access.decline"}
+
+
+async def test_what_they_were_given_after_the_role_came_back_stays(hub, authentik, audits, monkeypatch) -> None:  # noqa: F811
+    db = await world()
+    await _made_a_tenant(db)
+    taken = ended_access.now()
+    db.add_all([
+        _request("alone", "pending", created_at=taken - timedelta(seconds=1)),
+        _request("lab", "approved", level=VIEW, organization_id=LOCAL, created_at=taken + timedelta(minutes=5)),
+    ])
+    await db.commit()
+    db.add(_grant("lab", LOCAL, f"lab-approved-{ASKER[:3]}"))
+    await db.commit()
+
+    async def role_now(_email: str) -> Role:
+        return Role.PARTNER
+
+    async def lowest_role_since(_email: str, since: datetime) -> Optional[Role]:
+        return Role.TENANT if since <= taken else None
+
+    monkeypatch.setattr(maker_rights, "role_now", role_now)
+    use_edition(Edition(name="other", lowest_role_since=lowest_role_since))
+    try:
+        lost = SimpleNamespace(email=ASKER.lower(), requested_at=taken - timedelta(seconds=2))
+        assert (await ended_access._end_late_requests(maker(db), lost)).state == "done"
+    finally:
+        use_edition(None)
+    assert await _states(db) == {f"alone-pending-{ASKER[:3]}": ENDED, f"lab-approved-{ASKER[:3]}": ("approved", None)}
+    assert (await db.execute(select(ClusterViewer.cluster_id))).scalars().all() == ["lab"]
+
+
+async def _nothing_to_do(*_args: Any) -> Any:
+    return ended_access._Outcome("done")
 
 
 async def _states(db: Any) -> Dict[str, tuple]:

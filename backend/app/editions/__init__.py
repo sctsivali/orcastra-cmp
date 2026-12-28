@@ -21,6 +21,9 @@ costs one attribute read:
   404 before any route runs (included routers cannot be removed after mounting).
 - ``admit_member``: decides whether an address may be added to an organization, before the row is
   written; it raises the HTTPException to answer with. Anything it writes commits with the row.
+- ``lowest_role_since``: the lowest role an address had at any moment since the given one, None when
+  it did not change. Without it a role taken and given back before the background work ran reads as
+  never taken (``services/ended_access.py``).
 - ``organization_next_step``: how somebody without an organization gets one, as the end of the
   sentence a registration answers with.
 - ``validate_settings``, ``configure_app``, ``on_startup``, ``on_shutdown``, ``health_fields``:
@@ -40,12 +43,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Protocol, Set, Tuple
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps this module import-cycle free
+    from datetime import datetime
+
     from sqlalchemy.ext.asyncio import AsyncSession
     from starlette.requests import HTTPConnection
     from starlette.websockets import WebSocket
 
     from app.core.auth import AuthenticatedUser
     from app.core.config import Settings
+    from app.core.rbac import Role
 
 FULL = "full"
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -83,6 +89,7 @@ class Edition:
     release_feeds: Tuple[Tuple[str, str], ...] = ()
     # (session, caller, organization id, address)
     admit_member: Optional[Callable[["AsyncSession", "AuthenticatedUser", int, str], Awaitable[None]]] = None
+    lowest_role_since: Optional[Callable[[str, "datetime"], Awaitable[Optional["Role"]]]] = None
     organization_next_step: Optional[str] = None
     validate_settings: Optional[Callable[["Settings"], None]] = None
     configure_app: Optional[Callable[[Any, "Settings"], None]] = None

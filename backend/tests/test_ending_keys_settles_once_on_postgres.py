@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.core.rbac import Role
+from app.editions import Edition
 from app.models.access_ending_models import EVERYTHING, WAITING, AccessEnding
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
 from app.models.extension_models import Extension, ExtensionInstallation
@@ -224,6 +225,7 @@ CASES = {
     ("created-it", Role.PARTNER, "created", False, set()),
     ("administrator", Role.ADMIN, None, True, set()),
     ("no-answer", None, None, False, set()),
+    ("given-back-since", Role.PARTNER, "partner", True, {"own", "other-team"}),
 ])
 async def test_an_add_on_they_publish_and_installed_stops_where_they_can_no_longer_run_it(
     monkeypatch: pytest.MonkeyPatch, case: str, role: Any, runs: Any, everywhere: bool, suspended: set,
@@ -237,6 +239,12 @@ async def test_an_add_on_they_publish_and_installed_stops_where_they_can_no_long
         return role
 
     monkeypatch.setattr(maker_rights, "role_now", role_now)
+
+    async def lowest_role_since(_email: str, _since: datetime) -> Any:
+        return Role.TENANT
+
+    if case == "given-back-since":
+        monkeypatch.setattr(ended_access, "current_edition", lambda: Edition(lowest_role_since=lowest_role_since))
     async with two_teams(1) as teams:
         installs: Dict[str, int] = {}
         async with teams["maker"]() as db:
