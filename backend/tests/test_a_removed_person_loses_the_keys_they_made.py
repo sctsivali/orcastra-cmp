@@ -551,8 +551,8 @@ async def test_their_add_ons_are_looked_at_even_where_no_cluster_was_lost(
     assert looked == [9]
     await ended_access.record_everything(db, ASKER, by="ops@example.test")
     await db.commit()
-    assert await ended_access.sweep(maker(db), ASKER.lower()) == 1
-    assert looked == [9, None], "a taken role ends them in every organization"
+    assert await ended_access.sweep(maker(db), ASKER.lower()) == 2, "the removal that is still watched comes along"
+    assert looked == [9, 9, None], "a taken role ends them in every organization"
 
 
 # ── an Administrator takes the role ───────────────────────────────────────────────────────────
@@ -589,6 +589,21 @@ async def _role_taken(db: Any) -> None:
     await ended_access.record_everything(db, ASKER, by="ops@example.test")
     await db.commit()
     await ended_access.sweep(maker(db), ASKER.lower())
+
+
+async def test_a_taken_role_does_not_wait_for_an_earlier_removal_that_is_still_watched(store, role, audits) -> None:
+    """Removed, looked at once, let in again: that row stays open for its later looks."""
+    db = await world()
+    await _joined(db)
+    await _removed(db)
+    await _swept(db)
+    assert (await _row(db)).state == WAITING
+    await _joined(db)
+    store.key("oak_new", "lab")
+    store.certificate("cert_new", "lab")
+    role["now"] = Role.TENANT
+    await _role_taken(db)
+    assert store.revoked("oak_new") and store.on_the_cluster == []
 
 
 async def test_a_key_that_opens_no_cluster_yet_ends_with_the_role(store, role, audits) -> None:

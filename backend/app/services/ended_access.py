@@ -160,7 +160,8 @@ async def record_everything(db: Any, email: str, *, by: Optional[str]) -> None:
     )).scalars().all()
     at = now()
     await db.execute(update(AccessEnding).where(AccessEnding.id.in_(open_rows)).values(
-        member_since=None, locked_by=None, lease_until=None, next_attempt_at=at + ROLE_CHANGE_FOLLOWS,
+        # New again, so the look that starts once the role is gone (`kick`) takes them along.
+        member_since=None, locked_by=None, lease_until=None, attempts=0, next_attempt_at=at + ROLE_CHANGE_FOLLOWS,
     ).execution_options(synchronize_session=False))
     await _write(db, {(EVERYTHING, email, None): (None, False)}, by=by, at=at, wait=ROLE_CHANGE_FOLLOWS)
 
