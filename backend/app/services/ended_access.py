@@ -386,6 +386,43 @@ async def _end_certificate(session_maker: Callable[[], Any], lost: _Lost, metada
         )
 
 
+def _opens_nothing(metadata: Mapping[str, Any], email: str) -> bool:
+    return _in_use_by(metadata, email) and not any(grant.get("cluster_id") for grant in _grants(metadata))
+
+
+async def _end_keys_without_a_cluster(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -> _Outcome:
+    """Revoke the keys that open no cluster yet, unless this person could still make one. Whoever gave
+    such a key a cluster later would give it to them."""
+    from app.routers.integrations import revoke_key_for_a_removal
+
+    keys = [str(metadata["id"]) for metadata in stores.keys if _opens_nothing(metadata, lost.email)]
+    if not keys:
+        return _Outcome(DONE)
+    async with session_maker() as db:
+        connecting = await _connections(db, keys)
+    keys = [key_id for key_id in keys if key_id not in connecting]
+    if not keys:
+        return _Outcome(DONE)
+    role = await maker_rights.role_now(lost.email)
+    if role is None:
+        return _Outcome(WAITING, ROLE_UNKNOWN)
+    if role in (Role.ADMIN, Role.PARTNER):
+        return _Outcome(DONE)
+    details = {name: value for name, value in _why(lost).items() if name != "cluster_id"}
+    outcome = _Outcome(DONE)
+    for key_id in keys:
+        try:
+            async with session_maker() as db:
+                await revoke_key_for_a_removal(
+                    db, stores.vault, key_id, still=lambda current: _opens_nothing(current, lost.email),
+                    details=details, organization_id=None,
+                )
+        except Exception as exc:  # noqa: BLE001 - one key must not keep the others alive
+            logger.warning("Could not end API key %s after a removal: %s", key_id, type(exc).__name__)
+            outcome = _Outcome(WAITING, KEY_STORE_UNAVAILABLE)
+    return outcome
+
+
 async def _suspend_own_add_ons(session_maker: Callable[[], Any], lost: _Lost) -> _Outcome:
     """Stop the add-ons they both publish and installed where they can no longer run them, since the
     server behind such an add-on is theirs. In one organization, or in every one after a role was taken."""
@@ -502,12 +539,14 @@ async def _name_connection_keys(session_maker: Callable[[], Any], lost: _Lost, s
 
 async def _end_the_rest(session_maker: Callable[[], Any], lost: _Lost, stores: _Stores) -> _Outcome:
     """What is not about one cluster. Every part is tried, whatever the one before it answered."""
+    empty = _Outcome(DONE)
     if lost.role_taken:
         await _find_everything(session_maker, lost, stores)
+        empty = await _end_keys_without_a_cluster(session_maker, lost, stores)
     outcome = await _name_connection_keys(session_maker, lost, stores)
     add_ons = await _suspend_own_add_ons(session_maker, lost)
     trouble = None if stores.complete else KEY_STORE_UNAVAILABLE
-    for part in (outcome, add_ons):
+    for part in (outcome, empty, add_ons):
         if part.state == WAITING:
             trouble = trouble or part.reason
     if trouble:

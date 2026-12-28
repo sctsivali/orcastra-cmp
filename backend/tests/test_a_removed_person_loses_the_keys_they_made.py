@@ -585,6 +585,77 @@ async def test_without_a_role_nothing_they_made_stays_whatever_they_still_hold(
     assert store.opens("oak_colleague") == [cluster]
 
 
+async def _role_taken(db: Any) -> None:
+    await ended_access.record_everything(db, ASKER, by="ops@example.test")
+    await db.commit()
+    await ended_access.sweep(maker(db), ASKER.lower())
+
+
+async def test_a_key_that_opens_no_cluster_yet_ends_with_the_role(store, role, audits) -> None:
+    """Whoever gives it a cluster later would give that cluster to the person who left."""
+    db = await world()
+    role["now"] = Role.TENANT
+    store.key("oak_empty")
+    store.key("oak_empty_colleague", by=RUNNER)
+    store.key("oak_handed_over", shown_to=RUNNER)
+    await _role_taken(db)
+    assert store.revoked("oak_empty")
+    assert not store.revoked("oak_empty_colleague") and not store.revoked("oak_handed_over")
+    [row] = [row for row in audits if row["action"] == "integration.api_key.revoke"]
+    assert row["target_id"] == "oak_empty" and row["details"]["member"] == ASKER.lower()
+    assert "cluster_id" not in row["details"], "it was about no cluster"
+
+
+@pytest.mark.parametrize("now_is", [Role.PARTNER, Role.ADMIN])
+async def test_whoever_may_still_make_an_empty_key_keeps_it(store, role, audits, now_is) -> None:
+    db = await world()
+    role["now"] = now_is
+    store.key("oak_empty")
+    await _role_taken(db)
+    assert not store.revoked("oak_empty")
+
+
+async def test_leaving_one_organization_does_not_end_an_empty_key(store, role, audits) -> None:
+    db = await world()
+    await _joined(db)
+    store.key("oak_empty")
+    await _removed(db)
+    await _swept(db)
+    assert not store.revoked("oak_empty")
+
+
+async def test_an_empty_key_that_connects_an_organization_is_named_and_kept(store, role, audits, hub, clock) -> None:  # noqa: F811
+    db = await world()
+    role["now"] = Role.TENANT
+    store.key("oak_one")
+    await _role_taken(db)
+    clock.ahead = ended_access.ROLE_CHANGE_FOLLOWS + timedelta(seconds=1)
+    await _swept(db)
+    assert not store.revoked("oak_one")
+    assert (await _row(db, EVERYTHING)).state == KEPT
+
+
+@pytest.mark.parametrize("trouble", ["role", "store"])
+async def test_an_empty_key_that_could_not_be_ended_is_tried_again(store, role, audits, monkeypatch, clock, trouble) -> None:
+    db = await world()
+    role["now"] = None if trouble == "role" else Role.TENANT
+    store.key("oak_empty")
+    write = integrations._write_revoked
+    if trouble == "store":
+        async def refused(*_args: Any) -> None:
+            raise VaultClientError("Vault write failed: 503", status_code=503)
+        monkeypatch.setattr(integrations, "_write_revoked", refused)
+    await _role_taken(db)
+    row = await _row(db, EVERYTHING)
+    assert row.state == WAITING and not store.revoked("oak_empty")
+    assert row.reason == (ended_access.ROLE_UNKNOWN if trouble == "role" else ended_access.KEY_STORE_UNAVAILABLE)
+    monkeypatch.setattr(integrations, "_write_revoked", write)
+    role["now"] = Role.TENANT
+    clock.ahead = timedelta(minutes=2)
+    await _swept(db)
+    assert store.revoked("oak_empty")
+
+
 async def test_a_role_that_could_not_be_taken_is_looked_at_again_on_the_next_try(
     store, role, audits, hub, authentik, clock,  # noqa: F811
 ) -> None:
