@@ -21,7 +21,21 @@ os.environ.setdefault(
 os.environ.setdefault("IDENTITY_BINDING_ENABLED", "false")
 
 
+import gc
+
 import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _keep_garbage_collections_short():
+    """Take everything made before this file out of later garbage collections.
+
+    The whole suite shares one process, and a full collection over it pauses every thread for up to
+    seconds. A test that measures time while one runs fails, a different test on every run.
+    """
+    # important: collect first. Garbage that is frozen is never freed.
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(autouse=True)
