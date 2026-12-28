@@ -6,14 +6,15 @@ organization that registered it, or in nothing. Real rows on SQLite, real servic
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.models.cluster_access_models import ClusterAccessRequest, ClusterViewer
 from app.models.cluster_registration_models import ClusterRegistration
-from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember
+from app.models.db_models import IdentityBinding, Organization, OrganizationCluster, OrganizationMember, OrganizationOwnerKey
 from app.services.cluster_access import common, listing, requests, sweeper
 from tests._cluster_access_world import (
     ASKER, ISSUER, LOCAL, LONER, MEMBER, OTHER_RUNNER, RUNNER, SECOND, STRANGER, SYNCED, SYNCED_RUNNER, TENANT,
@@ -372,6 +373,26 @@ async def test_full_access_needs_the_organization_to_be_connected(lost) -> None:
     setattr(await db.get(Organization, SYNCED), lost, None)
     await db.commit()
     await _refused(requests.approve(db, user(SYNCED_RUNNER), row.id, "full"), 409, "not_connected")
+    assert row.state == "pending"
+
+
+async def test_full_access_to_an_organization_deleted_meanwhile_is_refused(monkeypatch) -> None:
+    """The deletion commits after the caller was found to run the organization, before it is read."""
+    db = await world()
+    row = await requests.create(db, user(ASKER), "synced")
+    role_of = requests.member_role
+
+    async def then_it_is_deleted(*args) -> Any:
+        role = await role_of(*args)
+        for model in (OrganizationMember, OrganizationCluster, OrganizationOwnerKey):
+            await db.execute(delete(model).where(model.organization_id == SYNCED))
+        await db.execute(delete(Organization).where(Organization.id == SYNCED))
+        db.sync.expire_all()
+        return role
+
+    monkeypatch.setattr(requests, "member_role", then_it_is_deleted)
+    await _refused(requests.approve(db, user(SYNCED_RUNNER), row.id, "full"), 409, "cluster_changed")
+    await db.rollback()
     assert row.state == "pending"
 
 

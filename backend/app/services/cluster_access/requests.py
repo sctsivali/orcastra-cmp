@@ -11,7 +11,7 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from typing import Any, AsyncIterator, List, Optional
+from typing import Any, AsyncIterator, List, NoReturn, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
@@ -243,6 +243,10 @@ async def _for_answer(db: Any, user: AuthenticatedUser, request_id: str) -> tupl
     return row, mine
 
 
+def _refuse_a_deleted_organization() -> NoReturn:
+    refuse(409, "cluster_changed", "The organization was deleted at the same moment. Refresh the list.")
+
+
 async def _commit_answer(db: Any, code: str, message: str) -> None:
     """Commit what was given, or 409 `code` when somebody gave the same at that moment."""
     try:
@@ -250,7 +254,7 @@ async def _commit_answer(db: Any, code: str, message: str) -> None:
     except IntegrityError as exc:
         await db.rollback()
         if "foreign key" in str(exc.orig).lower():
-            refuse(409, "cluster_changed", "The organization was deleted at the same moment. Refresh the list.")
+            _refuse_a_deleted_organization()
         refuse(409, code, message)
 
 
@@ -378,6 +382,8 @@ async def _give_full(db: Any, user: AuthenticatedUser, row: ClusterAccessRequest
         )
     if holder.synced:
         organization = await db.get(Organization, organization_id)
+        if organization is None:
+            _refuse_a_deleted_organization()
         if not organization.external_id or not organization.api_key_id:
             refuse(
                 409, "not_connected",
