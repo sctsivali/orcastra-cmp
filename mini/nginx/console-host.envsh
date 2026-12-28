@@ -1,0 +1,30 @@
+#!/bin/sh
+# Sourced by nginx's entrypoint before it renders the templates: the name zz-console.conf answers to,
+# taken from PUBLIC_CONSOLE_URL. A value that cannot work leaves the console-only server unused, so
+# console links behave as they do without the setting and the dashboard is never affected.
+
+console_host_of() {
+    printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -n 's#^https://\([a-z0-9.-]*\)\(:[0-9]*\)\{0,1\}/*$#\1#p'
+}
+
+console_server_name() {
+    [ -n "${PUBLIC_CONSOLE_URL:-}" ] || return 0
+    host=$(console_host_of "$PUBLIC_CONSOLE_URL")
+    case "$host" in
+        "" | .* | -* | *..* | *.) reason="it is not https://name or https://name:port" ;;
+        *[!0-9.]*) reason="" ;;
+        # A browser sends no server name for an address, so it would still be asked for a certificate.
+        *) reason="it is an address, not a name" ;;
+    esac
+    if [ -z "$reason" ] && [ "$host" = "$(console_host_of "${DASHBOARD_URL:-}")" ]; then
+        reason="it is the dashboard's own name"
+    fi
+    if [ -n "$reason" ]; then
+        echo "console-host: PUBLIC_CONSOLE_URL is not used: $reason" >&2
+        return 0
+    fi
+    printf '%s' "$host"
+}
+
+CONSOLE_SERVER_NAME=$(console_server_name)
+export CONSOLE_SERVER_NAME="${CONSOLE_SERVER_NAME:-console.invalid}"

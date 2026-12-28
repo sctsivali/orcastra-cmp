@@ -3,12 +3,24 @@
 Orcastra Mini is the single-host edition of Orcastra CMP. The control plane, its Postgres, Redis
 and a HashiCorp Vault run on one machine behind one nginx port, and operators sign in with TLS
 client certificates instead of an identity provider. Every CMP feature is available except the
-ones that need an identity provider or a marketplace federation: Settings > User Groups (roles are
-set on the Operators page) and OrcaHub-synced organizations, owner keys and purchases. Integration
-keys, add-ons and MCP work as in CMP, including console links (`console.open`), app credential
-reads (`instance.credentials`) and image exports (`image.export`). A console link opens on
-`PUBLIC_DASHBOARD_URL`, which defaults to `NEXTAUTH_URL`, so the customers who open one must reach
-the nginx port. nginx sends an image export straight to the backend, unbuffered, as it does MCP.
+ones that need an identity provider or a marketplace federation: Settings > User Groups and
+OrcaHub-synced organizations, owner keys and purchases. Roles, organizations, access policies and
+access requests are on the Operators page instead. Integration keys, add-ons and MCP work as in CMP,
+including console links (`console.open`), app credential reads (`instance.credentials`) and image
+exports (`image.export`). nginx sends an image export straight to the backend, unbuffered, as it
+does MCP.
+
+Revoking or deleting an operator, or lowering their role, ends the API keys and cluster certificates
+they made for clusters they lose. A certificate on a cluster that does not answer ends once it does;
+until then the Operators page names the cluster.
+
+A console link opens on `PUBLIC_DASHBOARD_URL` (default `NEXTAUTH_URL`). That address asks every
+browser for a client certificate, so a customer who holds any certificate gets a picker first.
+`PUBLIC_CONSOLE_URL` gives console links an address of their own: nginx asks for no certificate there
+and serves the console page, its files, its two calls and its sockets, and nothing else
+(`mini/nginx/zz-console.conf`). It must be `https`, a DNS name that points at the same nginx port and
+is not the dashboard's, and the certificate in `config/nginx/certs` must cover it. nginx logs why a
+value it cannot use was left out.
 
 The operator guide (install, upgrade, certificates, audit log, operations) is published at
 <https://docs.orcastra.io> under Orcastra Mini.
@@ -22,11 +34,11 @@ frontend `src/lib/edition.ts`, `src/lib/edition-auth.ts`, `src/components/editio
 | Part | Where |
 | --- | --- |
 | Certificate sign-in, sessions bound to the certificate | `backend/app/editions/mini/{client_cert,tokens,verifier}.py`, `frontend/src/editions/mini/auth.ts` |
-| Operators, roles, certificates, renewal | `backend/app/editions/mini/{identities,issuing}.py`, `routers/operators.py`, `frontend/src/editions/mini/operators/` |
+| Operators, roles, certificates, renewal | `backend/app/editions/mini/{identities,issuing,placement,issued_certificates,operator_endings}.py`, `routers/{operators,operator_access}.py`, `frontend/src/editions/mini/operators/` |
 | Hash-chained audit log in Postgres | `backend/app/editions/mini/audit.py`, `routers/audit_log.py`, `frontend/src/editions/mini/audit-log-view.tsx` |
 | Directory and Migration Center authority without an IdP | `backend/app/editions/mini/{directory,authority}.py` |
 | Bringing a Mini 1.0.0-RC1 database under Alembic | `backend/app/editions/mini/db_reconcile.py`, revisions `009`-`011`, `m001`, `m002` |
-| Deployment | `docker-compose.mini.yml`, `mini/nginx/mini.conf`, `mini/vault/vault.hcl`, `.env.mini.example` |
+| Deployment | `docker-compose.mini.yml`, `mini/nginx/{mini.conf,zz-console.conf,console-host.envsh}`, `mini/vault/vault.hcl`, `.env.mini.example` |
 
 `mini/VERSION` is the Mini release. The CMP release underneath is `frontend/package.json`, which
 this branch never edits, and `backend/app/editions/mini/version.py` (`CMP_BASE`).
@@ -60,7 +72,7 @@ Every CMP release is merged into this branch:
    `make test-frontend` (includes `check-identity-seams` and `check-role-gates`),
    `make lint-backend lint-frontend`, and `make ci-local`. The browser stage runs every CMP spec on
    the Mini build plus Mini's own under `frontend/e2e/editions/mini/`. A new CMP spec that tests a
-   feature Mini does not ship goes to `testIgnore` in `frontend/e2e/editions/mini/config.cjs` with
+   feature Mini does not ship goes to `NOT_IN_MINI` in `frontend/e2e/editions/mini/config.cjs` with
    the reason; a Mini endpoint a CMP page now reads gets an answer in `routes.cjs` there. GitHub CI
    runs the same jobs on every push to `orcastra-mini`.
 5. Upgrade a copy of the previous Mini release's database and a fresh install in a lab, sign in

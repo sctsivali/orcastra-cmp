@@ -22,6 +22,8 @@ mini-build: ## Build the Mini images (MINI_REPO:backend-/frontend-MINI_VERSION) 
 mini-init: ## Copy the Mini nginx and Vault templates into config/ (the deployment layout)
 	@mkdir -p config/nginx/certs config/vault
 	@cp -n mini/nginx/mini.conf config/nginx/mini.conf && echo "config/nginx/mini.conf written" || echo "config/nginx/mini.conf kept"
+	@cp -n mini/nginx/zz-console.conf config/nginx/zz-console.conf && echo "config/nginx/zz-console.conf written" || echo "config/nginx/zz-console.conf kept"
+	@cp -n mini/nginx/console-host.envsh config/nginx/console-host.envsh && echo "config/nginx/console-host.envsh written" || echo "config/nginx/console-host.envsh kept"
 	@cp -n mini/vault/vault.hcl config/vault/vault.hcl && echo "config/vault/vault.hcl written" || echo "config/vault/vault.hcl kept"
 
 mini-config: ## Validate the Mini compose file against MINI_ENV_FILE

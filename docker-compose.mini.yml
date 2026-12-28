@@ -117,9 +117,9 @@ services:
       # The address integrators reach: the add-on API document's servers entry and webhook source.
       - PUBLIC_API_BASE_URL=${NEXTAUTH_URL}
       # The address a console link from an integration key opens on (POST
-      # /integrations/console-tickets). Defaults to the address operators sign in on; customers
-      # who open a link must reach it. Empty, every console link request answers 503.
-      - PUBLIC_DASHBOARD_URL=${PUBLIC_DASHBOARD_URL:-${NEXTAUTH_URL}}
+      # /integrations/console-tickets): the console-only address when there is one, else the one
+      # operators sign in on. Customers who open a link must reach it.
+      - PUBLIC_DASHBOARD_URL=${PUBLIC_CONSOLE_URL:-${PUBLIC_DASHBOARD_URL:-${NEXTAUTH_URL}}}
       - ORCASTRA_DOMAIN=${ORCASTRA_DOMAIN:-orcastra.io}
     volumes:
       # Only config/backend: the rest of config/ (nginx's key, vault.hcl) stays out of the backend.
@@ -187,9 +187,16 @@ services:
       - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-6969}:443"
     environment:
       - AUTH_PROXY_SECRET=${AUTH_PROXY_SECRET:?AUTH_PROXY_SECRET is required}
-      - NGINX_ENVSUBST_FILTER=^AUTH_PROXY_SECRET$$
+      # The console-only server (zz-console.conf) answers to PUBLIC_CONSOLE_URL's name;
+      # console-host.envsh works it out and overrides the unused default below.
+      - PUBLIC_CONSOLE_URL=${PUBLIC_CONSOLE_URL:-}
+      - DASHBOARD_URL=${NEXTAUTH_URL}
+      - CONSOLE_SERVER_NAME=console.invalid
+      - NGINX_ENVSUBST_FILTER=^(AUTH_PROXY_SECRET|CONSOLE_SERVER_NAME)$$
     volumes:
       - ./config/nginx/mini.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./config/nginx/zz-console.conf:/etc/nginx/templates/zz-console.conf.template:ro
+      - ./config/nginx/console-host.envsh:/docker-entrypoint.d/19-console-host.envsh:ro
       - ./config/nginx/certs:/etc/nginx/certs:ro
     networks: [orcastra-mini]
     depends_on: [frontend]
