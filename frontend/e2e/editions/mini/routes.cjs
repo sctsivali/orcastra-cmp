@@ -84,6 +84,39 @@ const ORGANIZATIONS = Object.freeze([
   { id: 7, name: "Acme Hosting", slug: "acme-hosting", description: null, created_by: "admin@e2e.invalid", is_active: true, created_at: iso(-90) },
 ]);
 
+function person(user_email, role, fields = {}) {
+  return {
+    user_email, role, display_name: null, creator: false, operator_uuid: null, operator_role: null,
+    operator_status: null, removable: true, ...fields,
+  };
+}
+
+const known = (uuid, operator_role, fields = {}) => ({ operator_uuid: uuid, operator_role, operator_status: "active", ...fields });
+
+/** What GET /operators/organizations answers: every one to an Administrator, its own to a Partner. */
+const OPERATOR_ORGANIZATIONS = Object.freeze([
+  {
+    id: 7, name: "Acme Hosting", slug: "acme-hosting", description: "Shared hosting", manageable: true,
+    members: [
+      person("partner@e2e.invalid", "partner", known("op-partner", "partner", { display_name: "Pat Partner" })),
+      person("rex@e2e.invalid", "tenant", known("op-revoked", "tenant", { operator_status: "revoked" })),
+      person("robot@e2e.invalid", "tenant"),
+      person("tina@e2e.invalid", "tenant", known("op-tenant", "tenant", { display_name: "Tina Tenant" })),
+    ],
+    clusters: [{ cluster_id: "cluster-a", kind: "registered" }],
+  },
+  {
+    id: 8, name: "Borneo Labs", slug: "borneo-labs", description: null, manageable: true,
+    members: [person("admin@e2e.invalid", "partner", known("op-admin", "admin", { creator: true }))],
+    clusters: [],
+  },
+]);
+
+function organizationsFor(role) {
+  if (role === "admin") return OPERATOR_ORGANIZATIONS;
+  return OPERATOR_ORGANIZATIONS.filter((org) => org.id === 7);
+}
+
 const AUDIT_ROWS = Object.freeze([
   { id: 3, event_id: "evt-3", occurred_at: iso(-0.01), actor_email: "admin@e2e.invalid", actor_role: "admin", action: "operator.issue", category: "identity", severity: "info", result: "success", target_type: "operator", target_id: "tina@e2e.invalid", target_host: null, target_project: null, source_ip: "198.51.100.7", request_id: "req-3", details: { role: "tenant" } },
   { id: 2, event_id: "evt-2", occurred_at: iso(-0.02), actor_email: "partner@e2e.invalid", actor_role: "partner", action: "auth.cert_login", category: "auth", severity: "info", result: "success", target_type: null, target_id: null, target_host: null, target_project: null, source_ip: "198.51.100.8", request_id: "req-2", details: null },
@@ -106,11 +139,18 @@ function answer({ method, path, role, options }) {
 
   if (path === "/me/certificate") return { body: myCertificate(role, mini.myCertificate) };
 
-  if (!mini.pages) return undefined;
+  // A shared spec on the Access Requests section opens the whole Operators page around it.
+  if (!mini.pages && !options.accessRequestsPage) return undefined;
   if (path === "/operators") {
     const rows = operatorsFor(role);
     return rows ? { body: rows } : { status: 403, body: { detail: "Operators are managed by Partners and Administrators" } };
   }
+  if (path === "/operators/organizations") return { body: mini.organizations ?? organizationsFor(role) };
+  if (path === "/operators/issued-certificates") return { body: mini.issued ?? [] };
+  if (path === "/operators/ended-access") return { body: mini.endedAccess ?? [] };
+  if (path === "/tenant-access/policies") return { body: { policies: mini.policies ?? [], total: mini.policies?.length ?? 0 } };
+  if (path === "/clusters") return { body: { clusters: [], total: 0 } };
+  if (path === "/tenant-access/assignments") return { body: { assignments: [], total: 0 } };
   if (path === "/organizations") return { body: ORGANIZATIONS };
   if (role !== "admin" && path.startsWith("/audit-log")) {
     return { status: 403, body: { detail: "The audit log is open to Administrators only" } };
@@ -131,4 +171,4 @@ function answer({ method, path, role, options }) {
 // The expiry notice on every shell page reads the signed-in certificate.
 const shellReads = Object.freeze(["/me/certificate"]);
 
-module.exports = { answer, shellReads, myCertificate, OPERATORS, AUDIT_ROWS };
+module.exports = { answer, shellReads, myCertificate, OPERATORS, OPERATOR_ORGANIZATIONS, AUDIT_ROWS };

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,10 +9,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api } from "@/lib/api";
 import { miniApi, type IssuedBundle, type OperatorRole } from "../api";
 import { BundleReveal } from "./bundle-reveal";
-import { useActorQueryScope } from "@/hooks/use-query-scope";
+import { useOperatorOrganizations } from "./use-operators";
 
 const NO_ORG = "none";
 
@@ -30,8 +28,7 @@ export function IssueDialog({ open, onOpenChange, isAdmin, onIssued }: {
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ bundle: IssuedBundle; email: string } | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
-  const { scopeKey } = useActorQueryScope();
-  const orgs = useQuery({ queryKey: ["mini-organizations", scopeKey], queryFn: () => api.organizations.list(), enabled: open });
+  const orgs = useOperatorOrganizations({ enabled: open });
 
   useEffect(() => {
     if (open) {
@@ -135,13 +132,15 @@ export function IssueDialog({ open, onOpenChange, isAdmin, onIssued }: {
                 <SelectTrigger id="issue-org"><SelectValue placeholder="Choose an organization…" /></SelectTrigger>
                 <SelectContent>
                   {!needsOrg && <SelectItem value={NO_ORG}>No organization</SelectItem>}
-                  {(orgs.data ?? []).filter((o) => o.is_active).map((o) => (
+                  {(orgs.data ?? []).filter((o) => o.manageable).map((o) => (
                     <SelectItem key={o.id} value={String(o.id)}>{o.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                The operator joins it as a member. A Tenant issued for an organization is managed by its Partners.
+                {isAdmin && role === "partner"
+                  ? "The Partner runs this organization: its Tenants, its clusters, and the requests for them."
+                  : "The operator joins it. A Tenant issued for an organization is managed by its Partners."}
               </p>
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

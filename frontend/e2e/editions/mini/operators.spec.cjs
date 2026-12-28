@@ -20,7 +20,7 @@ async function openOperators(page, role) {
 
 test("an Administrator sees every operator and can narrow them by search, status and expiry", async ({ page }) => {
   const api = await openOperators(page, "admin");
-  await expect(page.getByText("Everyone who signs in, their roles and their certificates.")).toBeVisible();
+  await expect(page.getByText("Everyone who signs in, their organizations, and the clusters they may reach.")).toBeVisible();
   await expect(rowsOf(page)).toHaveCount(OPERATORS.length);
 
   await page.getByPlaceholder("Search operators").fill("tina");
@@ -75,7 +75,7 @@ test("an Administrator can change any role and issue a certificate for an organi
 
 test("a Partner sees only its organization's Tenants and cannot change a role", async ({ page }) => {
   const api = await openOperators(page, "partner");
-  await expect(page.getByText("Tenants of the organizations you run, and their certificates.")).toBeVisible();
+  await expect(page.getByText("Tenants of the organizations you run, and who may reach your clusters.")).toBeVisible();
   await expect(rowsOf(page)).toHaveCount(OPERATORS.filter((o) => o.role === "tenant").length);
   await expect(rowsOf(page).filter({ hasText: "partner@e2e.invalid" })).toHaveCount(0);
 

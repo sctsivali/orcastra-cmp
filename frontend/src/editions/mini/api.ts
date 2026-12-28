@@ -1,6 +1,7 @@
 /** Mini's own API: operators, the caller's certificate, the audit log, and the sign-in status. */
 
 import { API_URL, authHeaders, fetchAPI } from "@/lib/api";
+import type { EndedAccessEntry } from "@/types/api";
 
 export type OperatorRole = "admin" | "partner" | "tenant";
 
@@ -28,6 +29,45 @@ export interface Operator {
   expires_at: string | null;
   expiring: boolean;
   certificates: CertificateView[];
+  manageable: boolean;
+}
+
+/** Somebody in an organization. partner runs it; tenant is in it. */
+export interface OrganizationPerson {
+  user_email: string;
+  display_name: string | null;
+  role: "partner" | "tenant";
+  /** They created it, so they run it whatever their role in it says. */
+  creator: boolean;
+  /** Null when no operator signs in with this address. */
+  operator_uuid: string | null;
+  operator_role: OperatorRole | null;
+  operator_status: Operator["status"] | null;
+  /** The caller may not read about this operator, so the three above are null either way. */
+  operator_hidden?: boolean;
+  removable: boolean;
+}
+
+export interface OperatorOrganization {
+  id: number;
+  name: string;
+  slug: string;
+  description: string | null;
+  /** The caller decides who is in it and which clusters it has. */
+  manageable: boolean;
+  members: OrganizationPerson[];
+  clusters: { cluster_id: string; kind: "registered" | "granted" | "bound" }[];
+}
+
+/** A sign-in certificate somebody issued for another operator, so they hold its key. */
+export interface IssuedCertificate {
+  operator_email: string;
+  display_name: string | null;
+  fingerprint: string;
+  not_after: string | null;
+  /** The caller signed in with it. It is never ended with the others. */
+  current: boolean;
+  /** Another organization manages this operator, so only an Administrator can end it. */
   manageable: boolean;
 }
 
@@ -167,14 +207,32 @@ export const miniApi = {
   listOperators: (status?: string) => fetchAPI<Operator[]>(`/operators${query({ status })}`),
   issueOperator: (request: IssueRequest) =>
     bundle("/operators", { method: "POST", body: JSON.stringify(request) }, "The certificate could not be issued."),
-  updateOperator: (uuid: string, change: { role?: OperatorRole; status?: "active" | "revoked"; display_name?: string }) =>
+  updateOperator: (uuid: string, change: {
+    role?: OperatorRole; status?: "active" | "revoked"; display_name?: string; end_issued_certificates?: boolean;
+  }) =>
     fetchAPI<Operator>(`/operators/${encodeURIComponent(uuid)}`, { method: "PATCH", body: JSON.stringify(change) }),
   reissueCertificate: (uuid: string) =>
     bundle(`/operators/${encodeURIComponent(uuid)}/certificates`, { method: "POST" }, "The certificate could not be issued."),
   revokeCertificate: (uuid: string, fingerprint: string) =>
     fetchAPI<Operator>(`/operators/${encodeURIComponent(uuid)}/certificates/${encodeURIComponent(fingerprint)}`, { method: "DELETE" }),
-  deleteOperator: (uuid: string) => fetchAPI<Operator>(`/operators/${encodeURIComponent(uuid)}`, { method: "DELETE" }),
+  deleteOperator: (uuid: string, endIssued?: boolean) =>
+    fetchAPI<Operator>(`/operators/${encodeURIComponent(uuid)}${query({ end_issued_certificates: endIssued ? "true" : undefined })}`, { method: "DELETE" }),
   restoreOperator: (uuid: string) => fetchAPI<Operator>(`/operators/${encodeURIComponent(uuid)}/restore`, { method: "POST" }),
+
+  listOrganizations: () => fetchAPI<OperatorOrganization[]>("/operators/organizations"),
+  /** Add an operator to an organization, or change what they are there. */
+  placeOperator: (uuid: string, organizationId: number, role: "partner" | "tenant", endIssued?: boolean) =>
+    fetchAPI<{ user_email: string; organization_id: number; role: string; certificates_ended?: number }>(
+      `/operators/${encodeURIComponent(uuid)}/organizations/${organizationId}`,
+      { method: "PUT", body: JSON.stringify({ role, ...(endIssued ? { end_issued_certificates: true } : {}) }) },
+    ),
+  /** What somebody issued for others and could not issue any more after this change. */
+  listIssuedCertificates: ({ email, role, organizationId }: { email: string; role?: OperatorRole; organizationId?: number }) =>
+    fetchAPI<IssuedCertificate[]>(`/operators/issued-certificates${query({ email, role, organization_id: organizationId })}`),
+  /** Removes somebody who could issue certificates there, and ends those or puts on record that they stay. */
+  removeIssuer: (organizationId: number, email: string, endIssued: boolean) =>
+    fetchAPI<void>(`/operators/organizations/${organizationId}/members/${encodeURIComponent(email)}${query({ end_issued_certificates: String(endIssued) })}`, { method: "DELETE" }),
+  listEndedAccess: () => fetchAPI<EndedAccessEntry[]>("/operators/ended-access"),
 
   myCertificate: () => fetchAPI<MyCertificate>("/me/certificate"),
   renewMyCertificate: () => bundle("/me/certificate/renew", { method: "POST" }, "The certificate could not be renewed."),
