@@ -1,5 +1,6 @@
 const { test, expect } = require("@playwright/test");
 const { authenticate, capture, expectNoHorizontalOverflow, installApiFixtures } = require("./support/fixtures.cjs");
+const { ACCESS_REQUESTS_HREF } = require("./support/edition.cjs");
 const { installSettingsFixtures, expectCleanSettingsHarness } = require("./support/settings-fixtures.cjs");
 
 // Registering a cluster someone else registered used to end in a toast. Now the page offers a
@@ -358,10 +359,10 @@ test("an Administrator reads why, and registers a different server anyway", asyn
   expect(state.sent[1]).toMatchObject({ cluster_id: CLUSTER, endpoint: ENDPOINT, same_server_confirmed: true });
 });
 
-/** User Groups, Access Requests, with a server that keeps the list and answers from it. */
+/** The Access Requests section, with a server that keeps the list and answers from it. */
 async function openAnswers(page, { role = "partner", requests = [], viewers = [], onAnswer } = {}) {
   await authenticate(page.context(), role);
-  const api = await installSettingsFixtures(page, role);
+  const api = await installSettingsFixtures(page, role, { api: { accessRequestsPage: true } });
   const state = { list: { requests, viewers }, sent: [] };
   await page.route(/\/api\/v1\/cluster-access\/to-answer$/, (route) => route.fulfill({ json: state.list }));
   await page.route(/\/api\/v1\/cluster-access\/(requests|viewers)\/.+/, (route) => {
@@ -370,7 +371,7 @@ async function openAnswers(page, { role = "partner", requests = [], viewers = []
     state.sent.push({ method: request.method(), path, body: request.postDataJSON() });
     return onAnswer(route, state);
   });
-  await page.goto("/settings/user-groups?section=requests");
+  await page.goto(ACCESS_REQUESTS_HREF);
   return { api, state };
 }
 
@@ -543,7 +544,7 @@ test("the Clusters page points at a waiting request and marks a View Only cluste
 
   const notice = page.getByTestId("cluster-access-notice");
   await expect(notice).toContainText("bob@example.com wants access to own-cluster.");
-  await expect(notice.getByRole("link", { name: "Review Request" })).toHaveAttribute("href", /section=requests/);
+  await expect(notice.getByRole("link", { name: "Review Request" })).toHaveAttribute("href", ACCESS_REQUESTS_HREF);
   const viewed = page.getByRole("row").filter({ hasText: "Jakarta Edge" });
   await expect(viewed).toContainText("View Only");
   for (const button of await viewed.getByRole("button").all()) {
