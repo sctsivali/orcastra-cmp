@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import org_scope
 from app.core.org_scope import OrgRow
+from app.editions import current_edition
 from app.services.cluster_parties import RUNNING_ROLES
 
 NOT_YOURS = "You can't register a cluster into that organization. Pick one from the list."
@@ -73,9 +74,10 @@ class Destination:
             return None
         if self.offered.in_an_organization:
             return "The cluster is registered under your name, so only you and administrators can manage it."
+        next_step = current_edition().organization_next_step or "complete the OrcaHub integration to assign it to yours."
         return (
             "The cluster is registered under your name. Your account is not linked to an organization yet: "
-            "complete the OrcaHub integration to assign it to yours."
+            f"{next_step}"
         )
 
 

@@ -454,3 +454,30 @@ def test_an_edition_reads_its_own_release_manifest_and_full_keeps_the_cmp_one(mo
     assert [(f[0], f[1]) for f in feeds] == [("github", "https://raw.githubusercontent.com/x/y/main/m.json")]
     monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(release_feed_url="https://mirror.example/m.json"))
     assert service.feeds()[0][0] == "mirror_custom"
+
+
+# ---------------------------------------------------------------------------
+# What a registrant without an organization is told to do next
+# ---------------------------------------------------------------------------
+
+
+def _own_name_sentence() -> str:
+    from app.services.registration_organization import OWN_NAME, Destination, Places
+
+    nowhere = Places(OWN_NAME, (OWN_NAME,), in_an_organization=False)
+    return Destination(OWN_NAME, nowhere).sentence(under_own_name=True)
+
+
+def test_full_sends_a_registrant_without_an_organization_to_orcahub():
+    assert _own_name_sentence() == (
+        "The cluster is registered under your name. Your account is not linked to an organization yet: "
+        "complete the OrcaHub integration to assign it to yours."
+    )
+
+
+def test_an_edition_without_orcahub_names_its_own_next_step():
+    use_edition(Edition(name="other", organization_next_step="create one under Operators to share it."))
+    assert _own_name_sentence() == (
+        "The cluster is registered under your name. Your account is not linked to an organization yet: "
+        "create one under Operators to share it."
+    )

@@ -13,8 +13,9 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import type { PolicyOrganization } from "@/hooks/use-policy-organizations";
 import type {
-  AccessPolicy, IntegrationOrganization, PolicyCreateRequest, PolicyRule, PolicyUpdateRequest,
+  AccessPolicy, PolicyCreateRequest, PolicyRule, PolicyUpdateRequest,
 } from "@/types";
 import { RuleEditor, type DraftRule, type PolicyCluster } from "./rule-editor";
 
@@ -24,7 +25,7 @@ interface PolicyEditorDialogProps {
   /** Absent for a new policy. */
   editPolicy?: AccessPolicy | null;
   clusters: PolicyCluster[];
-  organizations: IntegrationOrganization[];
+  organizations: PolicyOrganization[];
   /** The organization a new policy starts on, ex; the tenant's own when created from its Access dialog. */
   defaultOrganizationId?: number;
   /** What "Default Policy" does, worded for where the dialog opens. */

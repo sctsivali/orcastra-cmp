@@ -13,6 +13,7 @@ import { toast } from "@/hooks/use-toast";
 import type {
   AccessHolder, AccessLevel, AccessRequestToAnswer, ClusterViewer,
 } from "@/lib/cluster-access";
+import { MEMBERS_SCREEN } from "@/lib/edition";
 import { cn } from "@/lib/utils";
 import { ClusterId, MatchCode } from "./access-message";
 
@@ -194,7 +195,7 @@ export function ApproveAccessDialog({ target, onClose, fallbackFocus }: AnswerDi
               ? "You can remove View Only here at any time."
               : holder?.synced
                 ? "To take Full Access back, ask an OrcaHub administrator: partners are removed there, not here."
-                : "To take Full Access back, remove them under Assigned Users."}
+                : `To take Full Access back, remove them under ${MEMBERS_SCREEN}.`}
           </p>
         </DialogBody>
         <DialogSubmitError message={messageOf(approve.error)} />

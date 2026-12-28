@@ -4,10 +4,9 @@ import { UserPlus } from "lucide-react";
 import { IntentLink } from "@/components/navigation/route-intent";
 import { Button } from "@/components/ui/button";
 import { useClusterAccessToAnswer } from "@/hooks/use-cluster-access";
+import { ACCESS_REQUESTS_HREF } from "@/lib/edition";
 import { plural } from "@/lib/utils";
 import { AccessMessage, ClusterId } from "./access-message";
-
-export const ACCESS_REQUESTS_HREF = "/settings/user-groups?section=requests";
 
 /** On the Clusters page, while someone waits for an answer from the caller. */
 export function AccessRequestsNotice({ className }: { className?: string }) {

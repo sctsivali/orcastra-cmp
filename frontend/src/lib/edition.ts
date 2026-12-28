@@ -23,6 +23,12 @@ export function editionShows(surface: EditionSurface): boolean {
   return !HIDDEN_SURFACES.has(surface);
 }
 
+/** Where whoever runs a cluster answers the people who asked for it. */
+export const ACCESS_REQUESTS_HREF: string = "/settings/user-groups?section=requests";
+
+/** The screen an organization's members are removed on, as copy names it. */
+export const MEMBERS_SCREEN: string = "Assigned Users";
+
 /**
  * Pages an edition adds that the authorized() callback in auth.ts refuses below their role.
  * Plain string arrays so scripts/checks/check-role-gates.mjs can read them like the lists there.

@@ -19,6 +19,8 @@ costs one attribute read:
 - ``release_feeds``: where the release notice reads this edition's manifest.
 - ``blocked_path_prefixes``: API paths of Full features the edition does not offer; they answer
   404 before any route runs (included routers cannot be removed after mounting).
+- ``organization_next_step``: how somebody without an organization gets one, as the end of the
+  sentence a registration answers with.
 - ``validate_settings``, ``configure_app``, ``on_startup``, ``on_shutdown``, ``health_fields``:
   the application factory, lifespan and public health answer (``main.py``). ``configure_app``
   adds routes; it cannot replace or remove a Full route.
@@ -76,6 +78,7 @@ class Edition:
     # (source, url) feeds of this edition's release manifest, tried in order; RELEASE_FEED_URL
     # still overrides them. Hosts must be among the release check's public hosts.
     release_feeds: Tuple[Tuple[str, str], ...] = ()
+    organization_next_step: Optional[str] = None
     validate_settings: Optional[Callable[["Settings"], None]] = None
     configure_app: Optional[Callable[[Any, "Settings"], None]] = None
     on_startup: Optional[Callable[[Any], Awaitable[None]]] = None

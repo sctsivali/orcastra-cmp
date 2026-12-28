@@ -26,10 +26,13 @@ const lostAccess = (entry: EndedAccessEntry) =>
   `lost access ${entry.organization_name ? `to ${entry.organization_name} ` : ""}on ${formatDateTime(entry.requested_at)}`;
 
 /** People who lost access and whose API keys or cluster certificates still work. Silent when everything has ended. */
-export function EndedAccessNotice() {
+export function EndedAccessNotice({ read = api.userGroups.listEndedAccess }: {
+  /** Where an edition without User Groups reads it from. Keep it stable between renders. */
+  read?: () => Promise<EndedAccessEntry[]>;
+}) {
   const { data, isError } = useQuery({
     queryKey: ["user-groups", "ended-access"],
-    queryFn: () => api.userGroups.listEndedAccess(),
+    queryFn: () => read(),
     refetchInterval: (query) => (query.state.data?.some((entry) => entry.state === "waiting") ? 15_000 : false),
   });
   if (isError && !data) {

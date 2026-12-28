@@ -25,9 +25,11 @@ import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Loader2, Plus, Trash2, Edit, ShieldCheck } from "lucide-react";
-import { api, integrationsAPI } from "@/lib/api";
+import { api } from "@/lib/api";
+import { MEMBERS_SCREEN } from "@/lib/edition";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 import { useClusters } from "@/hooks/use-lxd";
+import { usePolicyOrganizations } from "@/hooks/use-policy-organizations";
 import { useToast } from "@/hooks/use-toast";
 import { useTableSort } from "@/hooks/use-table-sort";
 import { useTableFilters } from "@/hooks/use-table-filters";
@@ -37,7 +39,7 @@ import { SortableTableHead } from "@/components/ui/sortable-table-head";
 import { PolicyEditorDialog } from "@/components/access-policies/policy-editor-dialog";
 import type { PolicyCluster } from "@/components/access-policies/rule-editor";
 import type {
-  AccessPolicy, PolicyCreateRequest, PolicyUpdateRequest, IntegrationOrganization,
+  AccessPolicy, PolicyCreateRequest, PolicyUpdateRequest,
 } from "@/types";
 import { PoliciesIllustration } from "@/components/illustrations/scenes/onboarding";
 import { plural } from "@/lib/utils";
@@ -128,16 +130,7 @@ function PolicyManagementSectionContent() {
   });
 
   const { data: clustersData } = useClusters();
-  const { data: orgs } = useQuery({
-    queryKey: ["integration-organizations"],
-    queryFn: () => integrationsAPI.listOrganizations(),
-  });
-
-  // The caller's own organizations; the backend filters by membership.
-  const { data: myOrgs } = useQuery({
-    queryKey: ["organizations"],
-    queryFn: () => api.organizations.list(),
-  });
+  const organizations = usePolicyOrganizations();
 
   const clusters = useMemo<PolicyCluster[]>(() => {
     if (!clustersData?.clusters) return [];
@@ -149,15 +142,6 @@ function PolicyManagementSectionContent() {
     }));
   }, [clustersData]);
 
-  // Only the integration organizations the caller belongs to.
-  const myOrgIds = useMemo(
-    () => new Set((myOrgs || []).map((o) => Number(o.id))),
-    [myOrgs],
-  );
-  const organizations: IntegrationOrganization[] = useMemo(
-    () => (orgs || []).filter((o) => myOrgIds.has(o.id)),
-    [orgs, myOrgIds],
-  );
   // Memoised: a fresh array every render would hand the filter engine a new identity and re-run
   // the whole pass over rows that did not change.
   const policies: AccessPolicy[] = useMemo(
@@ -304,7 +288,7 @@ function PolicyManagementSectionContent() {
               <CardTitle>Access Policies</CardTitle>
               <CardDescription className="mt-1.5">
                 Manage reusable access policy templates. Assign them to tenant users through the
-                Access button in Assigned Users.
+                Access button in {MEMBERS_SCREEN}.
               </CardDescription>
             </div>
             <div className="flex gap-2">
