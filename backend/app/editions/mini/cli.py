@@ -15,24 +15,60 @@ import asyncio
 import os
 import sys
 from datetime import datetime, timezone
+from typing import Any, BinaryIO
 
 from sqlalchemy import func, select, update
 
 
 async def recover_admin(email: str, out_dir: str, force: bool) -> int:
-    from app.core.database import async_session_maker
+    from fastapi import HTTPException
+
     from app.editions.mini import identities
-    from app.editions.mini.audit import security_event
-    from app.editions.mini.issuing import issue_bundle
-    from app.models.mini_identity_models import LocalIdentity, LocalIdentityCertificate
 
     if await identities.active_admin_exists() and not force:
         print("An Administrator can still sign in; ask them to issue a certificate instead "
               "(or pass --force to issue one anyway).", file=sys.stderr)
         return 2
     email = email.strip().lower()
+    path = os.path.join(out_dir, f"recovered-admin-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.p12")
+    try:
+        # Before anything is issued: the key exists nowhere but in this file.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as exc:
+        print(f"Cannot write to {out_dir}: {exc.strerror}. Nothing was changed.", file=sys.stderr)
+        return 2
+    done = False
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            bundle = await _issue_administrator(email, fh)
+        done = True
+    except HTTPException as exc:
+        print(f"No certificate was issued: {exc.detail}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"Cannot write to {out_dir}: {exc.strerror or exc}. Nothing was changed.", file=sys.stderr)
+        return 2
+    finally:
+        if not done:
+            os.unlink(path)
+    print(f"Administrator certificate for {email} written to {path} (on the host: the deployment's config/backend directory).")
+    print(f"Import password (shown once): {bundle.password}")
+    print("Import it into your browser, sign in, then delete the file.")
+    return 0
+
+
+async def _issue_administrator(email: str, file: BinaryIO) -> Any:
+    from app.core.database import async_session_maker
+    from app.editions.mini import identities
+    from app.editions.mini.audit import attach_sink, security_event
+    from app.editions.mini.issuing import issue_bundle
+    from app.editions.mini.placement import lock_operators
+    from app.models.mini_identity_models import LocalIdentity, LocalIdentityCertificate
+
+    attach_sink()
     bundle = await issue_bundle(email)
     async with async_session_maker() as session:
+        await lock_operators(session)
         identity = (await session.execute(
             select(LocalIdentity).where(func.lower(LocalIdentity.email) == email)
         )).scalar_one_or_none()
@@ -61,15 +97,13 @@ async def recover_admin(email: str, out_dir: str, force: bool) -> int:
         await security_event("identity.recover_admin", target_type="identity", target_id=target, severity="critical",
                              actor_user_id="host-recovery",
                              details={"email": email, "fingerprint": bundle.certificate.fingerprint}, session=session)
+        # important: on disk before the commit. The other order could revoke every certificate this
+        # operator has and then lose the only new one.
+        file.write(bundle.pfx)
+        file.flush()
+        os.fsync(file.fileno())
         await session.commit()
-    path = os.path.join(out_dir, f"recovered-admin-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.p12")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(bundle.pfx)
-    print(f"Administrator certificate for {email} written to {path} (on the host: the deployment's config/backend directory).")
-    print(f"Import password (shown once): {bundle.password}")
-    print("Import it into your browser, sign in, then delete the file.")
-    return 0
+    return bundle
 
 
 async def verify(as_json: bool) -> int:
