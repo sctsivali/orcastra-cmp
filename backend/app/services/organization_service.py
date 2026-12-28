@@ -5,9 +5,11 @@ Scoping: Admin sees all, Partner sees its own, Tenant sees assigned.
 
 import re
 import logging
+from itertools import count
 from typing import Optional
 
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -21,6 +23,9 @@ from app.services.shared_cluster_audit import (
 )
 
 logger = logging.getLogger(__name__)
+
+CREATE_ATTEMPTS = 5
+SLUG_NUMBER_ROOM = 7  # A dash and six digits.
 
 
 def _slugify(name: str) -> str:
@@ -95,24 +100,22 @@ class OrganizationService:
         self, name: str, description: Optional[str], created_by: str
     ) -> Organization:
         """Create an organization and add its creator with the legacy "member" role."""
-        slug = _slugify(name)
-
-        # ensure slug uniqueness
-        existing = await self.get_organization_by_slug(slug)
-        if existing:
-            count = await self.db.execute(
-                select(func.count()).select_from(Organization).where(Organization.slug.like(f"{slug}%"))
+        for attempts_left in reversed(range(CREATE_ATTEMPTS)):
+            org = Organization(
+                name=name,
+                slug=await self._free_slug(name),
+                description=description,
+                created_by=created_by,
             )
-            slug = f"{slug}-{count.scalar() + 1}"
-
-        org = Organization(
-            name=name,
-            slug=slug,
-            description=description,
-            created_by=created_by,
-        )
-        self.db.add(org)
-        await self.db.flush()  # get org.id
+            self.db.add(org)
+            try:
+                await self.db.flush()  # get org.id
+                break
+            except IntegrityError:
+                # Another request took the slug after this one read it, for example a double click.
+                await self.db.rollback()
+                if not attempts_left:
+                    raise
 
         # auto-add creator as member
         member = OrganizationMember(
@@ -125,6 +128,17 @@ class OrganizationService:
         await self.db.commit()
         await self.db.refresh(org)
         return org
+
+    async def _free_slug(self, name: str) -> str:
+        """The name's slug, or with the first number that is free."""
+        slug = _slugify(name)
+        stem = slug[:Organization.__table__.c.slug.type.length - SLUG_NUMBER_ROOM]
+        taken = set((await self.db.execute(
+            select(Organization.slug).where(or_(Organization.slug == slug, Organization.slug.like(f"{stem}-%")))
+        )).scalars())
+        if slug not in taken:
+            return slug
+        return next(numbered for n in count(2) if (numbered := f"{stem}-{n}") not in taken)
 
     async def update_organization(
         self, org_id: int, name: Optional[str] = None, description: Optional[str] = None
