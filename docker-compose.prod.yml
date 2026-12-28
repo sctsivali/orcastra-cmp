@@ -249,6 +249,8 @@ services:
       - ./config/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./config/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./config/fluent-bit/parse_json.lua:/fluent-bit/etc/parse_json.lua:ro
+      # The CA the OpenSearch outputs verify the server with (tls.ca_file in fluent-bit.conf).
+      - ./config/fluent-bit/orcastra-logging-ca.pem:/fluent-bit/etc/orcastra-logging-ca.pem:ro
       - fluent-bit-data:/fluent-bit/data
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/log/containers:/var/log/containers:ro
