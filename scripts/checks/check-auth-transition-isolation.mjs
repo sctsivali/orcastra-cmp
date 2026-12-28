@@ -257,6 +257,7 @@ const wsTicketApi = compileCommonJs(
 const wsUrls = compileCommonJs(
   "frontend/src/lib/ws-url.ts",
   {
+    "@/lib/edition": compileCommonJs("frontend/src/lib/edition.ts", { "../../package.json": {} }),
     "@/lib/ws-ticket-api": wsTicketApi,
     "@/lib/ws-close": compileCommonJs("frontend/src/lib/ws-close.ts", {}),
     "@/types/api": { APIError: TestAPIError },
