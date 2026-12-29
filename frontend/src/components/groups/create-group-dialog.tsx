@@ -455,7 +455,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                   value={newPermission.entity_type}
                   onValueChange={handleEntityTypeChange}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Resource Type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -599,7 +599,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                     setNewPermission({ ...newPermission, entitlement: value })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Permission Level">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

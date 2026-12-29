@@ -1322,7 +1322,7 @@ function InstanceCreateFormContent() {
         value={adv[key] || "default"}
         onValueChange={(v) => updateAdv(key, v === "default" ? "" : v)}
       >
-        <SelectTrigger>
+        <SelectTrigger aria-label={label}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -1842,7 +1842,7 @@ function InstanceCreateFormContent() {
                     // value change together; "" is no unit.
                     onValueChange={(v) => isFormSizeUnit(v) && updateField("memoryUnit", v)}
                   >
-                    <SelectTrigger className="w-24">
+                    <SelectTrigger aria-label="Memory unit" className="w-24">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1896,7 +1896,7 @@ function InstanceCreateFormContent() {
                       updateField("memorySwap", v === "default" ? "" : v)
                     }
                   >
-                    <SelectTrigger>
+                    <SelectTrigger aria-label="Memory swap">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2018,7 +2018,7 @@ function InstanceCreateFormContent() {
                     value={form.storageUnit}
                     onValueChange={(v) => isFormSizeUnit(v) && updateField("storageUnit", v)}
                   >
-                    <SelectTrigger className="w-24">
+                    <SelectTrigger aria-label="Storage unit" className="w-24">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2339,7 +2339,7 @@ function InstanceCreateFormContent() {
                             })
                           }
                         >
-                          <SelectTrigger>
+                          <SelectTrigger aria-label="Identify by">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -2448,7 +2448,7 @@ function InstanceCreateFormContent() {
                           updateAdv("migEvacuate", v === "default" ? "" : v)
                         }
                       >
-                        <SelectTrigger>
+                        <SelectTrigger aria-label="Cluster Evacuation">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -2599,7 +2599,7 @@ function InstanceCreateFormContent() {
                 <div key={f.label} className="space-y-1">
                   <Label className="text-xs text-muted-foreground">{f.label}</Label>
                   <Select value={f.value} onValueChange={f.set}>
-                    <SelectTrigger>
+                    <SelectTrigger aria-label={f.label}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2617,7 +2617,7 @@ function InstanceCreateFormContent() {
                 <Label className="text-xs text-muted-foreground">Type</Label>
                 {/* Locked to the instance type. See filteredImageRows. */}
                 <Select value={fType} onValueChange={setFType} disabled>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

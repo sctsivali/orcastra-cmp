@@ -413,7 +413,7 @@ export function ProjectCreateForm() {
                       value={watch("maxRamUnit")}
                       onValueChange={(value) => { if (isFormSizeUnit(value)) setValue("maxRamUnit", value); }}
                     >
-                      <SelectTrigger className="w-24">
+                      <SelectTrigger aria-label="Max Memory unit" className="w-24">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -448,7 +448,7 @@ export function ProjectCreateForm() {
                       value={watch("maxStorageUnit")}
                       onValueChange={(value) => { if (isFormSizeUnit(value)) setValue("maxStorageUnit", value); }}
                     >
-                      <SelectTrigger className="w-24">
+                      <SelectTrigger aria-label="Max Storage unit" className="w-24">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

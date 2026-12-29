@@ -22,7 +22,8 @@ async function expectNamed(page, scope) {
       .filter((el) => {
         const named = el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.title || el.labels?.length;
         // innerText leaves out text hidden with display:none, as a screen reader does.
-        return !named && !el.innerText.trim() && el.getAttribute("role") !== "combobox";
+        // A picker's text is its value, never its name.
+        return !named && (el.getAttribute("role") === "combobox" || !el.innerText.trim());
       })
       .map((el) => el.outerHTML.slice(0, 160)));
   expect(nameless).toEqual([]);
@@ -73,6 +74,7 @@ test("Advanced Options on the create form opens from the keyboard", async ({ pag
   await page.keyboard.press("Enter");
   await expect(header).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByText("Security Policies")).toBeVisible();
+  await expectNamed(page, page.locator("main"));
   // Opening a section inside the form must not send the form.
   expect(api.requests.filter((r) => r.method === "POST" && r.path === "/instances")).toEqual([]);
 

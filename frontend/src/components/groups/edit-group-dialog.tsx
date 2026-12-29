@@ -731,7 +731,7 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
                   value={newPermission.entity_type}
                   onValueChange={handleEntityTypeChange}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Resource Type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -868,7 +868,7 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
                     setNewPermission({ ...newPermission, entitlement: value })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Permission Level">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1035,7 +1035,7 @@ export function EditGroupDialog({ open, onOpenChange, group, onRefresh }: EditGr
                         setIdentitySearchValue("");
                       }}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger aria-label="Filter by Type">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
