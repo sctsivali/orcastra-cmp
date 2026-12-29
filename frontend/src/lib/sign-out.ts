@@ -4,10 +4,10 @@ import { idpEndSessionUrl } from "@/lib/idp-urls";
 import { clearPersonalizationHint } from "@/lib/personalization-cookie";
 
 /**
- * Sign out of the dashboard and of the SSO session behind it.
+ * Sign out of the dashboard, then hand the browser to the IdP's end-session endpoint.
  *
- * Clears the NextAuth session first, then ends the Authentik session so the next sign-in asks for
- * credentials again rather than silently reusing the same account.
+ * Whether the IdP's own session ends too is the provider's setting there. Authentik keeps it with
+ * the default provider invalidation flow, so the next sign-in may not ask for a password.
  */
 export async function federatedSignOut(): Promise<void> {
   await signOut({ redirect: false });
