@@ -143,66 +143,70 @@ function RegionCard({
   return (
     <Card id={`region-card-${region.region_id}`} className="overflow-hidden transition-all duration-300">
       <Collapsible open={isExpanded} onOpenChange={onToggle}>
-        <CollapsibleTrigger asChild>
-          <CardHeader className="cursor-pointer hover:bg-muted/50 transition-colors pb-3">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-background">
-                  {isWholeCountry(region) ? <Globe className="h-5 w-5" aria-hidden /> : <MapPin className="h-5 w-5" aria-hidden />}
-                </div>
-                <div>
-                  <CardTitle className="text-base flex items-center gap-2">
-                    {region.region_name}
-                    {hasCountry && (
-                      <Badge variant="outline" className="text-xs">
-                        {region.country_code}
-                      </Badge>
-                    )}
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    {hasCountry ? placeDetail(region) : "No location data"}
-                  </CardDescription>
-                  {region.facility_name && (
-                    <div className="flex items-center gap-1.5 mt-1">
-                      <Building2 className="h-3 w-3 text-muted-foreground" />
-                      <span className="text-xs text-muted-foreground font-medium">
-                        {region.facility_name}
-                        {region.facility_provider && `, ${region.facility_provider}`}
-                      </span>
-                    </div>
-                  )}
-                </div>
+        {/* A mouse opens it anywhere on the header; the name is the button a keyboard reaches. */}
+        <CardHeader className="cursor-pointer hover:bg-muted/50 transition-colors pb-3" onClick={onToggle}>
+          <div className="flex items-start justify-between">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-foreground text-background">
+                {isWholeCountry(region) ? <Globe className="h-5 w-5" aria-hidden /> : <MapPin className="h-5 w-5" aria-hidden />}
               </div>
-              <div className="flex items-center gap-2">
-                <div className="text-right">
-                  <p className="text-sm font-medium">
-                    {plural(region.node_count, "cluster")}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {onlineClusters} online
-                  </p>
-                </div>
-                {isExpanded ? (
-                  <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              <div>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <CollapsibleTrigger
+                    className="rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {region.region_name}
+                  </CollapsibleTrigger>
+                  {hasCountry && (
+                    <Badge variant="outline" className="text-xs">
+                      {region.country_code}
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  {hasCountry ? placeDetail(region) : "No location data"}
+                </CardDescription>
+                {region.facility_name && (
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <Building2 className="h-3 w-3 text-muted-foreground" />
+                    <span className="text-xs text-muted-foreground font-medium">
+                      {region.facility_name}
+                      {region.facility_provider && `, ${region.facility_provider}`}
+                    </span>
+                  </div>
                 )}
               </div>
             </div>
-            
-            {/* Quick stats: hardware for a Partner or Administrator, the caller's own
-                instances for a Tenant, who is sent no hardware. */}
-            <div className="mt-3 pt-3 border-t">
-              {!showsHardware ? (
-                <InstanceCounts region={region} />
-              ) : region.hardware ? (
-                <HardwareSummary hardware={region.hardware} compact />
+            <div className="flex items-center gap-2">
+              <div className="text-right">
+                <p className="text-sm font-medium">
+                  {plural(region.node_count, "cluster")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {onlineClusters} online
+                </p>
+              </div>
+              {isExpanded ? (
+                <ChevronUp className="h-4 w-4 text-muted-foreground" />
               ) : (
-                <p className="text-xs text-muted-foreground">{HARDWARE_NOT_READ}</p>
+                <ChevronDown className="h-4 w-4 text-muted-foreground" />
               )}
             </div>
-          </CardHeader>
-        </CollapsibleTrigger>
+          </div>
+          
+          {/* Quick stats: hardware for a Partner or Administrator, the caller's own
+              instances for a Tenant, who is sent no hardware. */}
+          <div className="mt-3 pt-3 border-t">
+            {!showsHardware ? (
+              <InstanceCounts region={region} />
+            ) : region.hardware ? (
+              <HardwareSummary hardware={region.hardware} compact />
+            ) : (
+              <p className="text-xs text-muted-foreground">{HARDWARE_NOT_READ}</p>
+            )}
+          </div>
+        </CardHeader>
         
         <CollapsibleContent>
           <CardContent className="pt-0 space-y-4">

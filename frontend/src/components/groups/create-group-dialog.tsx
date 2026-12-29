@@ -436,6 +436,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                       type="button"
                       variant="ghost"
                       size="sm"
+                      aria-label={`Remove ${permission.entitlement} on ${permission.url}`}
                       onClick={() => handleRemovePermission(index)}
                     >
                       <X className="h-3 w-3" />

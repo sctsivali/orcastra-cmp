@@ -482,6 +482,7 @@ export function OnScreenKeyboard({ onKeyPress, onClose, className }: OnScreenKey
             variant="ghost"
             size="icon"
             className="h-6 w-6 text-zinc-300 hover:text-white hover:bg-zinc-700"
+            aria-label="Close on-screen keyboard"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onClose}
           >

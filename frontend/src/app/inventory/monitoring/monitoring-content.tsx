@@ -107,7 +107,7 @@ const MetricCard = memo(function MetricCard({
             <Illustration size="sm" />
           </div>
           {progress !== undefined && (
-            <Progress value={progress} className="h-2 mt-2" />
+            <Progress value={progress} className="h-2 mt-2" aria-label={title} />
           )}
         </div>
       </CardContent>
@@ -1355,6 +1355,7 @@ export default function MonitoringContent() {
                       variant="ghost"
                       size="sm"
                       className="h-7 w-7 p-0"
+                      aria-label="Pan Left (Earlier)"
                       onClick={handlePanLeft}
                       disabled={zoomLevel <= 1 || brushStartIndex <= 0}
                     >
@@ -1370,6 +1371,7 @@ export default function MonitoringContent() {
                       variant="ghost"
                       size="sm"
                       className="h-7 w-7 p-0"
+                      aria-label="Zoom Out"
                       onClick={handleZoomOut}
                       disabled={zoomLevel <= 1}
                     >
@@ -1389,6 +1391,7 @@ export default function MonitoringContent() {
                       variant="ghost"
                       size="sm"
                       className="h-7 w-7 p-0"
+                      aria-label="Zoom In"
                       onClick={handleZoomIn}
                       disabled={zoomLevel >= 8}
                     >
@@ -1404,6 +1407,7 @@ export default function MonitoringContent() {
                       variant="ghost"
                       size="sm"
                       className="h-7 w-7 p-0"
+                      aria-label="Pan Right (Recent)"
                       onClick={handlePanRight}
                       disabled={zoomLevel <= 1 || brushEndIndex >= displayChartData.length - 1}
                     >
@@ -1420,6 +1424,7 @@ export default function MonitoringContent() {
                         variant="ghost"
                         size="sm"
                         className="h-7 w-7 p-0"
+                        aria-label="Reset Zoom"
                         onClick={handleResetZoom}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />

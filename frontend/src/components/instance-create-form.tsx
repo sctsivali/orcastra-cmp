@@ -2384,14 +2384,17 @@ function InstanceCreateFormContent() {
 
         <Card>
           <Collapsible open={advOpen} onOpenChange={setAdvOpen}>
-            <CollapsibleTrigger asChild>
-              <CardHeader className="cursor-pointer flex-row items-center justify-between space-y-0">
-                <CardTitle>{canUseAdvancedCreate ? "Advanced Options" : "Cloud-Init"}</CardTitle>
-                <ChevronDown
-                  className={`h-5 w-5 transition-transform ${advOpen ? "rotate-180" : ""}`}
-                />
-              </CardHeader>
-            </CollapsibleTrigger>
+            <CardHeader className="p-0">
+              <CardTitle>
+                <CollapsibleTrigger className="flex w-full items-center justify-between rounded-xl p-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  {canUseAdvancedCreate ? "Advanced Options" : "Cloud-Init"}
+                  <ChevronDown
+                    className={`h-5 w-5 transition-transform motion-reduce:transition-none ${advOpen ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  />
+                </CollapsibleTrigger>
+              </CardTitle>
+            </CardHeader>
             <CollapsibleContent>
               <CardContent className="space-y-8">
                 {advancedPolicyMessage && (

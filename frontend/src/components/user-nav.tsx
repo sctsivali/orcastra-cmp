@@ -53,7 +53,7 @@ export function UserNav() {
   // A spinner while the session loads; nothing once it is known there is no user.
   if (status === "loading") {
     return (
-      <Button variant="ghost" size="sm" disabled>
+      <Button variant="ghost" size="sm" disabled aria-label="Loading account">
         <Loader2 className="h-4 w-4 animate-spin" />
       </Button>
     );

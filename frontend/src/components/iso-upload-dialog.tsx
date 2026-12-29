@@ -392,6 +392,7 @@ export function IsoUploadDialog({ open, onOpenChange, onUploaded }: IsoUploadDia
             <div className="space-y-1">
               <Progress
                 value={phase === "importing" || phase === "done" ? 100 : progress}
+                aria-label="Upload progress"
               />
               <p className="text-xs text-muted-foreground">{statusLine}</p>
             </div>
