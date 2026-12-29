@@ -5,6 +5,7 @@ import { useMap } from "react-leaflet";
 import L from "leaflet";
 import { useTheme } from "@/components/theme-provider";
 import { OFFLINE_BASEMAP_ATTRIBUTION, OFFLINE_BASEMAP_URL, loadGeoAsset } from "@/lib/map-basemap";
+import { landCanvas } from "./land-canvas";
 import { themeColor } from "./map-icons";
 
 /**
@@ -53,7 +54,7 @@ export function OfflineBasemap({ onLoadError }: OfflineBasemapProps) {
             // `style` because GeoJSON applies the style before adding the layer and
             // Path.beforeAdd reads options.renderer, and only this spelling is in the
             // published types.
-            renderer: L.canvas({ padding: 0.5 }),
+            renderer: landCanvas({ padding: 0.5 }),
             fillColor: themeColor("--muted"),
             fillOpacity: 1,
             // The coastline carries the shapes: land and water are only five points of
