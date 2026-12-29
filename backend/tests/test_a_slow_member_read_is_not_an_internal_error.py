@@ -170,3 +170,34 @@ def test_no_transport_failure_reaches_the_blanket_handler(exc, expected):
     r = _read(_Client(exc))
     assert r.status_code == expected
     assert r.status_code != 500
+
+
+def test_a_worker_that_never_connected_connects_on_demand():
+    """Registration connects one worker. Another one, asked first, must dial instead of answering 503."""
+    dialed = []
+
+    class _ColdManager(_ConnectionManager):
+        def __init__(self) -> None:
+            super().__init__(None)
+
+    def _factory() -> LXDService:
+        svc = LXDService.__new__(LXDService)
+        svc.connection_manager = _ColdManager()
+        svc.cert_manager = None
+
+        def _ensure(cluster_id, **_kwargs):
+            dialed.append(cluster_id)
+            svc.connection_manager._client = _Client(_pooled_read_timeout())
+            return True
+
+        svc.ensure_connection = _ensure
+        return svc
+
+    client = _app(None)
+    from app.services.lxd_service import get_lxd_service
+
+    client.app.dependency_overrides[get_lxd_service] = _factory
+    r = client.get(f"/cluster-members/m-{uuid.uuid4().hex[:8]}/resources", params={"node": HOST})
+    assert dialed == [HOST]
+    # The dialed client answers slowly here, so a 504 proves the read went through it.
+    assert r.status_code == 504, r.text[:300]
