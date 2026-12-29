@@ -317,7 +317,7 @@ export function ISOManagerPanel({
                   onValueChange={(v) => handleChangeBootPriority(parseInt(v))}
                   disabled={savingPriority}
                 >
-                  <SelectTrigger className="h-7 text-xs w-[15rem]">
+                  <SelectTrigger aria-label="Boot Priority" className="h-7 text-xs w-[15rem]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -425,7 +425,7 @@ export function ISOManagerPanel({
                 value={String(bootPriority)}
                 onValueChange={(v) => setBootPriority(parseInt(v))}
               >
-                <SelectTrigger className="h-8 mt-1">
+                <SelectTrigger aria-label="Boot Priority" className="h-8 mt-1">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

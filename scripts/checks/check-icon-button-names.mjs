@@ -23,7 +23,7 @@ const src = join(root, 'frontend', 'src');
 
 // Lower this when you fix one. A toggle whose name should change with state wants a pass with
 // the keyboard rather than a bulk attribute edit.
-const BASELINE = 19;
+const BASELINE = 0;
 
 // A dead file that nothing imports goes here rather than into a baseline bump.
 const EXEMPT_FILES = new Set([]);

@@ -436,6 +436,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                       type="button"
                       variant="ghost"
                       size="sm"
+                      aria-label={`Remove ${permission.entitlement} on ${permission.url}`}
                       onClick={() => handleRemovePermission(index)}
                     >
                       <X className="h-3 w-3" />
@@ -454,7 +455,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                   value={newPermission.entity_type}
                   onValueChange={handleEntityTypeChange}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Resource Type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -598,7 +599,7 @@ export function CreateGroupDialog({ open, onOpenChange, onSaved }: CreateGroupDi
                     setNewPermission({ ...newPermission, entitlement: value })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Permission Level">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

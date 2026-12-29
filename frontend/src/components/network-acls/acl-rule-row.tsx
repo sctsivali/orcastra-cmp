@@ -63,7 +63,7 @@ export function AclRuleRow({ dir, index, rule, onChange, onRemove }: AclRuleRowP
       <div className="space-y-1">
         <Label className="text-xs text-muted-foreground">Action</Label>
         <Select value={rule.action} onValueChange={(v) => onChange({ action: v })}>
-          <SelectTrigger>
+          <SelectTrigger aria-label={`Action of ${dir} rule ${index + 1}`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -90,7 +90,7 @@ export function AclRuleRow({ dir, index, rule, onChange, onRemove }: AclRuleRowP
             );
           }}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label={`Protocol of ${dir} rule ${index + 1}`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -130,7 +130,7 @@ export function AclRuleRow({ dir, index, rule, onChange, onRemove }: AclRuleRowP
       <div className="col-span-2 sm:col-span-6 space-y-1">
         <Label className="text-xs text-muted-foreground">State</Label>
         <Select value={rule.state || "enabled"} onValueChange={(v) => onChange({ state: v })}>
-          <SelectTrigger className="sm:w-48">
+          <SelectTrigger aria-label={`State of ${dir} rule ${index + 1}`} className="sm:w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

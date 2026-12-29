@@ -47,7 +47,7 @@ test("Partner safe policy keeps typed create fields and hides host-level control
   await page.goto("/inventory/instances/create?node=cluster-a&type=container&project=tenant-a");
 
   await expect(page.getByLabel("vCPUs")).toBeVisible();
-  await expect(page.getByLabel("Memory")).toBeVisible();
+  await expect(page.getByLabel("Memory", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Storage", { exact: true })).toBeVisible();
   await expect(page.getByText("GPU Passthrough")).toHaveCount(0);
   await expect(page.getByText("Security Policies")).toHaveCount(0);

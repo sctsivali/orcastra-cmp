@@ -309,7 +309,7 @@ export function ProjectEditDialog({ project, open, onOpenChange, refetch, isRead
                 setEditMaxRamSource(null);
                 setRamLimitDirty(true);
               }}>
-                <SelectTrigger className="w-[100px]">
+                <SelectTrigger aria-label="Max Memory unit" className="w-[100px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -353,7 +353,7 @@ export function ProjectEditDialog({ project, open, onOpenChange, refetch, isRead
                 setEditMaxStorageSource(null);
                 setStorageLimitDirty(true);
               }}>
-                <SelectTrigger className="w-[100px]">
+                <SelectTrigger aria-label="Max Storage unit" className="w-[100px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

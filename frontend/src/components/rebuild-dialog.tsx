@@ -614,7 +614,7 @@ export function RebuildDialog({ open, onOpenChange, instance, onDone }: RebuildD
                 {STATUS_LABEL[jobStatus]}
               </div>
             )}
-            <Progress value={phase === "done" ? 100 : PROGRESS[jobStatus]} />
+            <Progress value={phase === "done" ? 100 : PROGRESS[jobStatus]} aria-label="Rebuild progress" />
             {(phase === "failed" || phase === "unknown") && runError && (
               <Alert variant={phase === "failed" ? "destructive" : "warning"}>
                 <AlertTriangle className="h-4 w-4" aria-hidden />

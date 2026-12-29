@@ -299,8 +299,9 @@ function ClustersContent() {
         <div className="flex gap-2">
           <Button asChild variant="outline" className="gap-2 shrink-0" size="sm">
             <IntentLink href="/inventory/clusters/certificates">
-              <Shield className="h-4 w-4" />
+              <Shield className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline">Certificates</span>
+              <span className="sr-only sm:hidden">Certificates</span>
             </IntentLink>
           </Button>
           <Button

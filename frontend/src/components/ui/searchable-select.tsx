@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { defaultFilter } from "cmdk";
 import { Check, ChevronDown, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -31,8 +32,8 @@ export interface SearchableSelectOption {
   sublabel?: string;
   // Trailing hint shown on the right (ex; hypervisor type), also matched while searching.
   //
-  // important: keep this a string. The cmdk match key below is a template literal, so a
-  // ReactNode here interpolates to "[object Object]" and every option matches "object".
+  // important: keep this a string. It is joined into the search text, where a ReactNode reads
+  // "[object Object]" and every option matches "object".
   // Anything richer belongs in `status`.
   badge?: string;
   disabled?: boolean;
@@ -79,6 +80,26 @@ interface SearchableSelectProps {
   freezeOptionsWhileOpen?: boolean;
 }
 
+/** The rows as they were opened, with the state each option has now. Nothing here changes a row's height. */
+function withLiveState(rows: SearchableSelectOption[], latest: SearchableSelectOption[]): SearchableSelectOption[] {
+  const byValue = new Map(latest.map((option) => [option.value, option]));
+  return rows.map((row) => {
+    const now = byValue.get(row.value);
+    if (!now || now === row) return row;
+    // The full name may arrive with the state. It is searchable at once and shown at the next opening.
+    const keywords = [...(now.keywords ?? []), now.label, now.sublabel ?? ""];
+    return { ...row, status: now.status, disabled: now.disabled, keywords };
+  });
+}
+
+// cmdk keeps the highlighted row by this key, so it holds only what stays the same while the list is open.
+const rowKey = (option: SearchableSelectOption) => `${option.value} ${option.label}`.trim();
+
+const searchText = (option: SearchableSelectOption) =>
+  [option.value, option.label, option.sublabel, option.badge, option.status?.label, ...(option.keywords ?? [])]
+    .filter(Boolean)
+    .join(" ");
+
 // Single-select combobox with optional in-list search. Drop-in replacement for a shadcn Select
 // where the option list can grow large (cluster/node pickers). cmdk handles the filtering.
 export function SearchableSelect({
@@ -104,12 +125,15 @@ export function SearchableSelect({
   const selected = options.find((o) => o.value === value);
   const commandRef = React.useRef<HTMLDivElement>(null);
 
-  // important: freeze the rendered order while the popover is open. Status arrives on a poll,
-  // and re-sorting a live list moves a row out from under the cursor; on a control that
-  // creates infrastructure, the click then lands on the wrong cluster.
+  // important: freeze the order, names and height of the rows while the popover is open. Status
+  // arrives on a poll, and re-sorting or growing a live list moves a row out from under the cursor;
+  // on a control that creates infrastructure, the click then lands on the wrong cluster. The state
+  // itself stays live: a list opened before the first answer would otherwise never say which
+  // clusters are down, and would offer one the form has to refuse.
   const frozen = React.useRef(options);
   if (!open || !freezeOptionsWhileOpen) frozen.current = options;
-  const rendered = open && freezeOptionsWhileOpen ? frozen.current : options;
+  const rendered = open && freezeOptionsWhileOpen ? withLiveState(frozen.current, options) : options;
+  const textByKey = new Map(rendered.map((option) => [rowKey(option), searchText(option)]));
 
   const showSearch = rendered.length > searchThreshold;
   // A combobox must name the listbox it controls. Radix renders the list in a portal, so only
@@ -186,7 +210,14 @@ export function SearchableSelect({
           contentClassName
         )}
       >
-        <Command ref={commandRef} tabIndex={-1} className="outline-none">
+        <Command
+          ref={commandRef}
+          tabIndex={-1}
+          className="outline-none"
+          // Every part of an option feeds the match, so typing "offline" narrows the list to the
+          // clusters in that state.
+          filter={(key, search) => defaultFilter(textByKey.get(key) ?? key, search)}
+        >
           {showSearch && <CommandInput placeholder={searchPlaceholder} />}
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
@@ -194,9 +225,7 @@ export function SearchableSelect({
               {rendered.map((opt) => (
                 <CommandItem
                   key={opt.value}
-                  // Value, sublabel, badge, status and keywords all feed the match, so typing
-                  // "offline" narrows the list to the clusters in that state.
-                  value={`${opt.value} ${opt.label} ${opt.sublabel ?? ""} ${opt.badge ?? ""} ${opt.status?.label ?? ""} ${opt.keywords?.join(" ") ?? ""}`}
+                  value={rowKey(opt)}
                   disabled={opt.disabled}
                   onSelect={() => {
                     onValueChange(opt.value);

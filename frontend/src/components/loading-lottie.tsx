@@ -109,6 +109,7 @@ export function LoadingLottiePageEnhanced({
           <Progress 
             value={progress} 
             className="h-2.5 bg-secondary/50"
+            aria-label="Loading"
             animated
           />
           <div className="absolute -right-4 top-1/2 -translate-y-1/2 text-xs text-foreground/70 font-mono w-8 text-right">
@@ -217,7 +218,7 @@ export function LoadingLottieMediumEnhanced({
       
       {showProgress && (
         <div className="w-36 space-y-1.5">
-          <Progress value={displayProgress} className="h-1.5" animated />
+          <Progress value={displayProgress} className="h-1.5" aria-label="Loading" animated />
           <p className="text-xs text-center text-muted-foreground truncate transition-opacity duration-500">
             {displayMessage}
           </p>

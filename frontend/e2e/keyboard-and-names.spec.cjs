@@ -1,0 +1,117 @@
+const { test, expect } = require("@playwright/test");
+const { authenticate, expectCleanHarness, installApiFixtures } = require("./support/fixtures.cjs");
+
+// Every control answers to the keyboard and has a name a screen reader can say.
+
+const REGION = {
+  region_id: "id-3174", region_name: "Jakarta Selatan", country_code: "ID", country_name: "Indonesia",
+  city: "Jakarta Selatan", province: "Daerah Khusus Ibukota Jakarta", latitude: -6.2615, longitude: 106.8106,
+  continent: "AS", facility_name: null, facility_provider: null, node_count: 1, instance_count: 3,
+  instance_running: 2, hardware: null,
+  nodes: [{ cluster_id: "cluster-a", display_name: "Cluster A", status: "online", node_type: "lxd", hardware: null }],
+};
+const REGIONS = {
+  regions: [REGION], total_nodes: 1, total_instances: 3, total_cpu: null, total_memory: null,
+  total_storage: null, total_gpu: null, total_gpu_cards: null, total_gpu_integrated: null,
+};
+
+async function expectNamed(page, scope) {
+  const nameless = await scope.evaluate((root) =>
+    [...root.querySelectorAll("button, a[href], input[type=range], [role=progressbar]")]
+      .filter((el) => el.checkVisibility())
+      .filter((el) => {
+        const named = el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.title || el.labels?.length;
+        // innerText leaves out text hidden with display:none, as a screen reader does.
+        // A picker's text is its value, never its name.
+        return !named && (el.getAttribute("role") === "combobox" || !el.innerText.trim());
+      })
+      .map((el) => el.outerHTML.slice(0, 160)));
+  expect(nameless).toEqual([]);
+}
+
+async function tabTo(page, target) {
+  for (let i = 0; i < 80; i += 1) {
+    await page.keyboard.press("Tab");
+    if (await target.evaluate((el) => el === document.activeElement)) return;
+  }
+  throw new Error("Tab never reached the control");
+}
+
+test("a region opens and closes from the keyboard, and anywhere on its header with a mouse", async ({ page }) => {
+  await authenticate(page.context(), "tenant");
+  const api = await installApiFixtures(page, "tenant", { regionsOverview: () => REGIONS });
+  await page.goto("/regions");
+  const card = page.locator("#region-card-id-3174");
+  const header = card.getByRole("button", { name: "Jakarta Selatan" });
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("heading", { level: 3, name: /Jakarta Selatan/ })).toBeVisible();
+
+  await header.focus();
+  await page.keyboard.press("Enter");
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await expect(card).toContainText("Cluster A");
+  await page.keyboard.press("Space");
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+
+  // The counts sit at the far end of the header, well away from the region's name.
+  const counts = await card.getByText("1 cluster", { exact: true }).boundingBox();
+  await page.mouse.click(counts.x + counts.width / 2, counts.y + counts.height / 2);
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await expectCleanHarness(api);
+});
+
+test("Advanced Options on the create form opens from the keyboard", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  const api = await installApiFixtures(page, "admin", {
+    snapshotInstancePage: true, instanceCreatePage: true, instanceWritePolicyMode: "full",
+  });
+  await page.goto("/inventory/instances/create?node=cluster-a&type=container&project=tenant-a");
+  const header = page.getByRole("button", { name: "Advanced Options" });
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await header.scrollIntoViewIfNeeded();
+  await page.getByText("GPU Passthrough").click();
+  await tabTo(page, header);
+  await page.keyboard.press("Enter");
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("Security Policies")).toBeVisible();
+  await expectNamed(page, page.locator("main"));
+  // Opening a section inside the form must not send the form.
+  expect(api.requests.filter((r) => r.method === "POST" && r.path === "/instances")).toEqual([]);
+
+  const box = await header.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + 6);
+  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await expectCleanHarness(api);
+});
+
+test("the chart controls and usage bars on Monitoring are named", async ({ page }) => {
+  await authenticate(page.context(), "partner");
+  await installApiFixtures(page, "partner", { monitoringInstanceList: true });
+  await page.goto("/inventory/monitoring");
+  const zoomIn = page.getByRole("button", { name: "Zoom In" });
+  await expect(zoomIn).toBeVisible();
+  for (const name of ["Pan Left (Earlier)", "Zoom Out", "Pan Right (Recent)"]) {
+    await expect(page.getByRole("button", { name })).toBeVisible();
+  }
+  await expectNamed(page, page.locator("main"));
+});
+
+test("the opacity sliders in Personalization are named", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin");
+  await page.goto("/settings/personalization");
+  const slider = page.getByRole("slider").first();
+  await expect(slider).toBeVisible();
+  for (const each of await page.getByRole("slider").all()) await expect(each).toHaveAccessibleName(/\S/);
+});
+
+test("Registered Clusters keeps its link names at phone width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin");
+  await page.route(/\/api\/v1\/clusters(\?.*)?$/, (route) => route.fulfill({ json: { clusters: [], total: 0 } }));
+  await page.goto("/inventory/clusters");
+  await expect(page.getByRole("heading", { level: 1, name: "Registered Clusters" })).toBeVisible();
+  await expect(page.locator("main").getByRole("link", { name: "Certificates" }).first()).toBeVisible();
+  await expectNamed(page, page.locator("main"));
+});

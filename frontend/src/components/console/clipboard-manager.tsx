@@ -228,6 +228,7 @@ export function ClipboardManager({ onInsert, onClose, className }: ClipboardMana
             variant="ghost"
             size="icon"
             className="h-7 w-7"
+            aria-label="Close clipboard manager"
             onClick={onClose}
           >
             <X className="h-4 w-4" />
@@ -271,6 +272,7 @@ export function ClipboardManager({ onInsert, onClose, className }: ClipboardMana
                 variant="outline"
                 size="sm"
                 className="h-8"
+                aria-label="Clear all entries"
                 onClick={handleClearAll}
                 disabled={entries.length === 0}
               >
@@ -346,6 +348,7 @@ export function ClipboardManager({ onInsert, onClose, className }: ClipboardMana
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6"
+                        aria-label="Copy entry"
                         onClick={(e) => { e.stopPropagation(); handleCopy(entry); }}
                       >
                         {copiedId === entry.id ? (
@@ -358,6 +361,7 @@ export function ClipboardManager({ onInsert, onClose, className }: ClipboardMana
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 text-destructive"
+                        aria-label="Delete entry"
                         onClick={(e) => { e.stopPropagation(); handleDelete(entry.id); }}
                       >
                         <Trash2 className="h-3 w-3" />

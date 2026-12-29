@@ -295,10 +295,11 @@ async def get_member_resources(
     logger.info(f"Cache MISS for member resources: {node}/{member_name}")
 
     try:
-        # get_client revalidates the pooled connection with a live request and may rebuild it
-        # through a TLS handshake, so it runs off the event loop.
+        # Revalidates the pooled connection with a live request, or connects a worker that never
+        # reached this cluster (ex; it was registered through another one), so off the event loop.
         raw_client = await run_blocking(
-            lxd_service.connection_manager.get_client,
+            connect_or_get_client,
+            lxd_service,
             node,
             timeout=MEMBER_CONNECT_TIMEOUT,
             label=f"member_resources_connect[{node}]",
