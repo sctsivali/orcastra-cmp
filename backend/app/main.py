@@ -12,12 +12,15 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+import requests
 
 from app.core.api_key_errors import key_first_validation_handler
 from app.core.error_sanitizer import (
-    client_error_body, cluster_error_text, public_server_detail, redact_database_values, reference_for, sanitize_error,
+    GENERIC_SERVER_ERROR, client_error_body, cluster_error_text, public_server_detail, redact_database_values, reference_for, sanitize_error,
 )
-from app.core.lxd_errors import read_timed_out, transport_failure_behind
+from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.outage import cause_of, outage_from
+from app.core.vault_client import VaultClientError
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
 from app.middleware.security import apply_security_headers
@@ -62,6 +65,7 @@ from app.routers.terminal import router as terminal_router
 from app.routers.system import router as system_router
 from app.routers.host_health import router as host_health_router
 from app.routers.cluster_registration import router as cluster_registration_router
+from app.services.lxd_cert_manager import LXDCertManagerError
 from app.services.lxd_service import (
     get_lxd_service,
     LXDConnectionError,
@@ -1584,24 +1588,27 @@ Ensure your client certificates are properly configured.
             return await http_exception_handler(request, exc)
 
         reference, full = reference_for(exc)
-        # important: many routes turn every exception into a 500. When a requests or urllib3
-        # transport failure is on the chain, the cluster or service behind it is slow or
-        # unreachable, and that is an outage to report, not a server fault. The reason stays
-        # generic because the upstream may be a cluster, Vault or another service; the log
+        # important: many routes turn every exception into a 500. When an outage is on the chain
+        # (a silent cluster, a full pool, an unreadable Vault) that is what is answered. The log
         # keeps the full text against the reference.
-        transport = transport_failure_behind(exc) if exc.status_code == 500 else None
-        if transport is not None:
-            slow = read_timed_out(transport)
-            full = f"{full}; caused by {type(transport).__name__}: {transport}"
-            exc = StarletteHTTPException(
-                status_code=504 if slow else 503,
-                detail=(
-                    "A cluster or service this request needs did not answer in time. Try again shortly."
-                    if slow
-                    else "A cluster or service this request needs could not be reached. Try again shortly."
-                ),
-                headers=getattr(exc, "headers", None),
+        cause = cause_of(exc) if exc.status_code == 500 else None
+        if isinstance(cause, LXDLocalStorageError):
+            return await lxd_local_storage_error_handler(request, cause)
+        if cause is not None:
+            changes = request.method not in ("GET", "HEAD", "OPTIONS")
+            # A refused Vault token is told apart by asking Vault, so that one leaves the loop.
+            outage = (
+                await asyncio.to_thread(outage_from, cause, changes_something=changes)
+                if isinstance(cause, VaultClientError)
+                else outage_from(cause, changes_something=changes)
             )
+            full = f"{full}; caused by {type(cause).__name__}: {cause}"
+            if outage is not None:
+                exc = StarletteHTTPException(
+                    status_code=outage.status_code,
+                    detail=outage.detail,
+                    headers={**(getattr(exc, "headers", None) or {}), **outage.headers} or None,
+                )
         # A 502/503/504 here is an answer this application chose (a cluster known to be down, a
         # saturated proxy), so it logs at WARNING: at ERROR, one caller polling a dead cluster
         # would bury real faults. The access log still records each status.
@@ -1630,7 +1637,19 @@ Ensure your client certificates are properly configured.
         )
         return apply_security_headers(response)
 
-    # Global exception handler
+    async def unhandled_dependency_error(request: Request, exc: Exception):
+        """A cluster, pool or Vault failure no route caught, answered like one a route wrapped."""
+        logger.debug("Unhandled %s", type(exc).__name__, exc_info=exc)
+        fault = StarletteHTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
+        fault.__cause__ = exc
+        return await sanitized_http_exception_handler(request, fault)
+
+    for kind in (
+        BlockingTimeout, BlockingPoolFull, VaultClientError, LXDCertManagerError,
+        requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+    ):
+        app.add_exception_handler(kind, unhandled_dependency_error)
+
     @app.exception_handler(LXDLocalStorageError)
     async def lxd_local_storage_error_handler(
         request: Request,
