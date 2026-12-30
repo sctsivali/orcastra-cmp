@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+import * as z from "@/lib/zod";
 import { ArrowLeft, Info, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
