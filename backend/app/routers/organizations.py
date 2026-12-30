@@ -320,7 +320,7 @@ async def delete_organization(
                 ),
             )
         try:
-            deleted = await svc.delete_organization(org_id)
+            deleted = await svc.delete_organization(org_id, deleted_by=user.email)
         except IntegrityError as exc:
             await db.rollback()
             logger.warning("Organization %s delete refused by a foreign key: %s", org_id, exc.orig)

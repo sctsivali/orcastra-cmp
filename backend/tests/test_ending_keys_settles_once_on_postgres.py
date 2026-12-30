@@ -53,7 +53,7 @@ async def two_teams(clusters: int = 12) -> AsyncIterator[Dict[str, Any]]:
         yield {"maker": maker, "tag": tag, "orgs": orgs, "clusters": names}
     finally:
         async with maker() as cleanup:
-            await cleanup.execute(delete(AccessEnding).where(AccessEnding.user_email == LEAVER))
+            await cleanup.execute(delete(AccessEnding).where(AccessEnding.user_email.in_((LEAVER, "qa@example.test"))))
             await cleanup.execute(delete(ExtensionInstallation).where(ExtensionInstallation.organization_id.in_(orgs)))
             await cleanup.execute(delete(Extension).where(Extension.slug.like(f"end-{tag}%")))
             await cleanup.execute(delete(OrganizationMember).where(OrganizationMember.organization_id.in_(orgs)))
@@ -179,6 +179,29 @@ async def test_a_removal_beside_a_taken_role_waits_for_nobody_who_waits_for_it()
                 AccessEnding.user_email == LEAVER, AccessEnding.organization_id.is_(None)
             ))).scalars().all()
             assert [(row.cluster_id, row.member_since) for row in everything] == [(EVERYTHING, None)]
+
+
+async def test_a_deletion_records_everybody_in_it_while_one_of_them_is_being_removed() -> None:
+    async with two_teams(1) as teams:
+        gone = teams["orgs"][0]
+        async with teams["maker"]() as db:
+            db.add(OrganizationMember(organization_id=gone, user_email=LEAVER, role="partner"))
+            await db.commit()
+
+        async def deleted() -> bool:
+            async with teams["maker"]() as db:
+                return await OrganizationService(db).delete_organization(gone, deleted_by="ops@example.test")
+
+        async def removed() -> bool:
+            async with teams["maker"]() as db:
+                return await OrganizationService(db).remove_member(gone, LEAVER, "qa@example.test")
+
+        results = await asyncio.wait_for(asyncio.gather(deleted(), removed(), return_exceptions=True), timeout=20)
+        assert results[0] is True, results
+        async with teams["maker"]() as db:
+            rows = (await db.execute(select(AccessEnding).where(AccessEnding.user_email == LEAVER))).scalars().all()
+        assert {row.cluster_id for row in rows} >= {EVERYTHING, teams["clusters"][0]}
+        assert all(row.organization_id is None and row.member_since is not None for row in rows)
 
 
 async def test_an_open_removal_outlives_its_organization_and_grows_no_wider(monkeypatch: pytest.MonkeyPatch) -> None:

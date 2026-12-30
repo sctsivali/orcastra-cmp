@@ -175,8 +175,9 @@ class OrganizationService:
         )
         return int(jobs or 0), int(plans or 0)
 
-    async def delete_organization(self, org_id: int) -> bool:
-        """Delete organization (cascades members + cluster bindings)."""
+    async def delete_organization(self, org_id: int, deleted_by: Optional[str] = None) -> bool:
+        """Delete organization (cascades members + cluster bindings). The keys and certificates its people
+        had only through it end soon after (services/ended_access.py)."""
         from app.services.key_party_bound import forget_cluster_bounds
 
         org = await self.get_organization(org_id)
@@ -191,13 +192,30 @@ class OrganizationService:
             .order_by(ClusterAccessRequest.id).with_for_update()
         )
         await self.db.execute(select(Organization.id).where(Organization.id == org_id).with_for_update())
+        await member_removals.hold_rosters(self.db, [org_id])
+        await ended_access.record(self.db, await self._everybody_in(org), by=deleted_by)
         await self.db.delete(org)
         await self.db.commit()
+        ended_access.kick()
         # Its bindings went with it, which moves who holds those clusters for every key's cached
         # bound (services/key_party_bound.py).
         for cluster_id in bound_clusters:
             forget_cluster_bounds(cluster_id)
         return True
+
+    async def _everybody_in(self, org: Organization) -> list[ended_access.Left]:
+        """Its members as they are now, and whoever created it, who runs it without a member row."""
+        people: list[ended_access.Left] = [
+            (org.id, email, joined_at)
+            for email, joined_at in (await self.db.execute(
+                select(OrganizationMember.user_email, OrganizationMember.joined_at)
+                .where(OrganizationMember.organization_id == org.id)
+            )).tuples()
+        ]
+        # An organization OrcaHub manages was created by the sync, not by somebody who runs it.
+        if org.source != "orcahub" and org.created_by:
+            people.append((org.id, org.created_by, org.created_at))
+        return people
 
     # ------------------------------------------------------------------
     # Member management
