@@ -2900,6 +2900,25 @@ export type ClusterBindingKind = "registered" | "granted" | "purchase" | "bound"
 export interface ClusterBindingEntry {
   cluster_id: string;
   kind: ClusterBindingKind;
+  // For a purchase: active, read_only (its paid term is over, retention runs) or ended.
+  purchase_phase?: PurchasePhase | null;
+  access_ends_at?: string | null;
+}
+
+export type PurchasePhase = "active" | "read_only" | "ended";
+
+/** What ending a purchase removes, or removed. Never an instance, a project or data. */
+export interface PurchaseEnd {
+  cluster_id: string;
+  organization_id: number;
+  phase: PurchasePhase;
+  access_ends_at?: string | null;
+  projects: string[];
+  people: string[];
+  rules: number;
+  policies: number;
+  // The other organizations on the cluster whose limits there are lifted.
+  organizations_freed: string[];
 }
 
 /** What binding a cluster to an organization would change. Nothing is written to read it. */

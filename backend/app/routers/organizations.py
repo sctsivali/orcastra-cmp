@@ -8,9 +8,10 @@ import logging
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from contextlib import asynccontextmanager
-from typing import Any, Dict, Optional
+from datetime import datetime
+from typing import Annotated, Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +30,7 @@ from app.core.org_scope import get_owned_clusters_ignoring_admin, verify_cluster
 from app.core.sale_term import binding_kind, reaches_only_by_purchase
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL, the_party_holds_it_whole
 from app.editions import current_edition
-from app.services import cluster_bind_preview
+from app.services import cluster_bind_preview, purchase_end
 from app.services.activity_logger import get_activity_logger
 from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.key_party_bound import forget_cluster_bounds
@@ -719,3 +720,78 @@ async def unbind_cluster(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster binding not found")
     _binding_changed(cluster_id)
     _record("organization.cluster.unbind", org_id, details={"cluster_id": cluster_id, "binding_kind": kind})
+
+
+class PurchaseEndRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] = Field(
+        ..., description="Why the purchase ends, kept in the activity log",
+    )
+
+
+class PurchaseEndResponse(BaseModel):
+    """What ending the purchase removes, or removed. Nothing in it is an instance, a project or data."""
+
+    cluster_id: str
+    organization_id: int
+    phase: str = Field(..., description="active, read_only (retention) or ended, before anything is removed")
+    access_ends_at: Optional[datetime] = None
+    projects: list[str] = []
+    people: list[str] = []
+    rules: int = 0
+    policies: int = 0
+    organizations_freed: list[str] = []
+
+
+async def _require_purchase(svc: OrganizationService, org_id: int, cluster_id: str) -> None:
+    kind = await svc.binding_kind(org_id, cluster_id)
+    if kind is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster binding not found")
+    if kind != "purchase":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This organization did not get the cluster by a purchase. Remove the binding instead.",
+        )
+
+
+@router.get("/{org_id}/clusters/{cluster_id}/end-purchase", response_model=PurchaseEndResponse)
+async def preview_purchase_end(
+    org_id: int,
+    cluster_id: str,
+    _user: AuthenticatedUser = Depends(require_admin()),
+    db: AsyncSession = Depends(get_db),
+):
+    """Who loses access and who is no longer limited when this purchase ends. Nothing is written."""
+    await _require_purchase(OrganizationService(db), org_id, cluster_id)
+    return PurchaseEndResponse.model_validate(asdict(await purchase_end.preview_end(db, org_id, cluster_id)))
+
+
+@router.post(
+    "/{org_id}/clusters/{cluster_id}/end-purchase",
+    response_model=PurchaseEndResponse,
+    dependencies=[Depends(check_read_only_mode)],
+)
+async def end_purchase(
+    org_id: int,
+    cluster_id: str,
+    body: PurchaseEndRequest,
+    _user: AuthenticatedUser = Depends(require_admin()),
+    db: AsyncSession = Depends(get_db),
+):
+    """End a purchase OrcaHub never ended: its access on this cluster goes, everything else stays.
+
+    Repeating it is safe and answers that nothing was left. Selling to the organization again, or a
+    later update from an OrcaHub that still counts the sale as running, brings the access back.
+    """
+    svc = OrganizationService(db)
+    async with _guard_cluster_write(db, cluster_id):
+        await _require_purchase(svc, org_id, cluster_id)
+        ended = await purchase_end.end_purchase(db, org_id, cluster_id)
+    if ended.rules:
+        _binding_changed(cluster_id)
+        _record("organization.purchase.end", org_id, details={
+            "cluster_id": cluster_id, "reason": body.reason, "phase_before": ended.phase,
+            "projects": ended.projects, "people": len(ended.people), "rules_removed": ended.rules,
+            "policies_removed": ended.policies,
+        })
+        logger.info("Purchase of organization %s on %s ended by an administrator", org_id, cluster_id)
+    return PurchaseEndResponse.model_validate(asdict(ended))

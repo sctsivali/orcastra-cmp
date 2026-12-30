@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Info, Loader2 } from "lucide-react";
 
+import { EndPurchaseDialog } from "@/components/integrations/end-purchase-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,10 +20,12 @@ import { DialogSubmitError } from "@/components/ui/dialog-submit-error";
 import { Label } from "@/components/ui/label";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import { usePermissions } from "@/hooks/use-permissions";
 import { toast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
-import type { ClusterBindPreview, ClusterBindingKind, IntegrationOrganization } from "@/types/api";
+import { formatDateTime } from "@/lib/utils";
+import type { ClusterBindPreview, ClusterBindingEntry, ClusterBindingKind, IntegrationOrganization } from "@/types/api";
 
 const KIND_LABEL: Record<ClusterBindingKind, string> = {
   registered: "Registered",
@@ -34,9 +37,23 @@ const KIND_LABEL: Record<ClusterBindingKind, string> = {
 const KIND_HINT: Record<ClusterBindingKind, string> = {
   registered: "A partner of this organization registered the cluster.",
   granted: "An administrator bound the cluster to this organization.",
-  purchase: "Provisioning bound it for a sale; it ends with the sale.",
+  purchase: "Provisioning bound it for a sale that still gives access.",
   bound: "Bound before the dashboard recorded who granted it.",
 };
+
+function bindingLabel(binding: ClusterBindingEntry): string {
+  return binding.purchase_phase === "ended" ? "Purchase Ended" : KIND_LABEL[binding.kind];
+}
+
+function bindingHint(binding: ClusterBindingEntry): string {
+  if (binding.purchase_phase === "ended") return "The sale ended. This is its record and limits nobody.";
+  if (binding.purchase_phase === "read_only") {
+    return binding.access_ends_at
+      ? `The paid term ended. View only until ${formatDateTime(binding.access_ends_at)}.`
+      : "The paid term ended. View only.";
+  }
+  return KIND_HINT[binding.kind];
+}
 
 /** The consequences a preview names, in the order an operator weighs them. */
 function consequences(preview: ClusterBindPreview): { tone: "info" | "warn"; text: string }[] {
@@ -85,7 +102,7 @@ function consequences(preview: ClusterBindPreview): { tone: "info" | "warn"; tex
 }
 
 interface OrganizationClustersDialogProps {
-  organization: Pick<IntegrationOrganization, "id" | "name" | "slug" | "cluster_ids" | "cluster_bindings">;
+  organization: Pick<IntegrationOrganization, "id" | "name" | "slug" | "cluster_ids" | "cluster_bindings" | "owner_key_state">;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -102,12 +119,15 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
   const orgId = String(organization.id);
   const [target, setTarget] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [ending, setEnding] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const { isAdmin } = usePermissions();
   const inFlight = useRef(false);
 
   useEffect(() => {
     setTarget("");
     setConfirmRemove(null);
+    setEnding(null);
     setSubmitError(null);
   }, [organization.id]);
 
@@ -158,7 +178,7 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
     }
   };
 
-  const bindings = organization.cluster_bindings ?? (organization.cluster_ids ?? []).map((id) => ({ cluster_id: id, kind: "bound" as const }));
+  const bindings: ClusterBindingEntry[] = organization.cluster_bindings ?? (organization.cluster_ids ?? []).map((id) => ({ cluster_id: id, kind: "bound" as const }));
   const busy = bind.isPending || unbind.isPending;
   const answer = preview.data;
   const blocked =
@@ -188,9 +208,15 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
                       <p className="font-medium">
                         <OverflowText value={binding.cluster_id} label={`cluster bound to ${organization.slug}`} mono />
                       </p>
-                      <p className="text-xs text-muted-foreground">{KIND_HINT[binding.kind]}</p>
+                      <p className="text-xs text-muted-foreground">{bindingHint(binding)}</p>
                     </div>
-                    <Badge variant="outline">{KIND_LABEL[binding.kind]}</Badge>
+                    <Badge variant="outline">{bindingLabel(binding)}</Badge>
+                    {isAdmin && binding.kind === "purchase" && binding.purchase_phase !== "ended" && (
+                      <Button type="button" size="sm" variant="outline" disabled={busy}
+                        onClick={() => { setEnding(binding.cluster_id); setSubmitError(null); }}>
+                        End Purchase<span className="sr-only">: {binding.cluster_id}</span>
+                      </Button>
+                    )}
                     {binding.kind !== "purchase" &&
                       (confirmRemove === binding.cluster_id ? (
                         <>
@@ -276,6 +302,7 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
             Bind Cluster
           </Button>
         </DialogFooter>
+        <EndPurchaseDialog organization={organization} clusterId={ending} onClose={() => setEnding(null)} />
       </DialogContent>
     </Dialog>
   );

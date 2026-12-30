@@ -144,6 +144,25 @@ async def orcahub_terms(
     return out
 
 
+async def purchase_states(
+    db: AsyncSession, bindings: Iterable[Tuple[int, str]],
+) -> Dict[Tuple[int, str], Tuple[str, Optional[datetime]]]:
+    """(phase, when access ends) of these purchase bindings, as whoever holds the cluster is judged by."""
+    pairs = set(bindings)
+    if not pairs:
+        return {}
+    terms = await orcahub_terms(db, {org_id for org_id, _cluster in pairs})
+    over = await ended_purchases(db, {cluster_id for _org, cluster_id in pairs})
+    now = datetime.now(timezone.utc)
+    out: Dict[Tuple[int, str], Tuple[str, Optional[datetime]]] = {}
+    for pair in pairs:
+        phase = ENDED if pair in over else sale_phase(terms.get(pair, []), now)
+        if phase == ENDED and pair not in over:
+            phase = ACTIVE  # terms are not enforced here, so a past date ends nothing
+        out[pair] = (phase, latest_access_end(terms.get(pair, [])))
+    return out
+
+
 async def _reach(db: AsyncSession, email: str) -> Tuple[Set[str], Dict[str, Set[int]]]:
     """The clusters this account reaches outright, and those it reaches only by purchase (with whose)."""
     from app.models.db_models import Organization, OrganizationCluster, OrganizationMember

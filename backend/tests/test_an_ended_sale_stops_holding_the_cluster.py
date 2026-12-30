@@ -189,3 +189,20 @@ async def test_two_buyers_do_not_hear_each_other_after_one_ends() -> None:
     await _buy(db, SECOND)
     assert await _hears(db, "shop-2") == set(), "the former buyer's leftover project is nobody's"
     assert await _hears(db, "shop-4") == {SECOND}
+
+
+# ── what the organization list says about a purchase ───────────────────────────────────────────
+
+@pytest.mark.parametrize("term,phase", [(RUNNING, "active"), (RETENTION, "read_only"), (OVER, "ended"), (None, "ended")])
+async def test_a_purchase_says_where_it_stands(term: Optional[tuple], phase: str) -> None:
+    db = await _world(term)
+    pair = (SOLD, CLUSTER)
+    said, ends = (await sale_term.purchase_states(db, [pair]))[pair]
+    assert said == phase
+    assert (ends is not None) is bool(term and term[1])
+
+
+async def test_a_past_date_is_running_while_terms_are_not_enforced(monkeypatch) -> None:
+    monkeypatch.setattr("app.core.config.get_settings", lambda: SimpleNamespace(tenant_term_enforcement_enabled=False))
+    db = await _world(OVER)
+    assert (await sale_term.purchase_states(db, [(SOLD, CLUSTER)]))[(SOLD, CLUSTER)][0] == "active"

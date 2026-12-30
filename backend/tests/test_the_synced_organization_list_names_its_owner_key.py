@@ -21,10 +21,16 @@ from app.core.auth import AuthenticatedUser, get_current_user
 from app.core.database import get_db
 from app.core.org_scope import org_scope_dependency
 from app.core.vault_client import VaultClientError
-from app.models.db_models import Organization, OrganizationCluster, OrganizationMember
+from app.models.db_models import (
+    Organization,
+    OrganizationCluster,
+    OrganizationMember,
+    TenantAccessPolicy,
+    TenantPolicyRule,
+)
 from app.routers import integrations
 from app.services.lxd_service import get_lxd_service
-from tests._sqlite_session import org_tables, sqlite_session
+from tests._sqlite_session import org_tables, sqlite_session, with_json_tables
 
 _HTTP = httpx.AsyncClient
 ADMIN = AuthenticatedUser(user_id="a1", email="admin@example.test", groups=["role_admin"])
@@ -71,7 +77,7 @@ class Vault:
 def listing(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     vault = Vault()
     monkeypatch.setattr(integrations, "get_vault_integrations_client", lambda: vault)
-    db = sqlite_session(*org_tables())
+    db = with_json_tables(sqlite_session(*org_tables()), TenantAccessPolicy, TenantPolicyRule)
     owners = {state: meta["id"] for state, meta in OWNERS.items()}
     owners.update({"missing": MISSING, "unknown": UNREADABLE, "unclaimed": None})
     for state, owner in owners.items():

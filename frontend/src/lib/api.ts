@@ -67,6 +67,7 @@ import {
   OrganizationMember,
   OrganizationCluster,
   ClusterBindPreview,
+  PurchaseEnd,
   EndedAccessEntry,
   MemberRemovalEntry,
   UserGroupEntry,
@@ -3108,6 +3109,14 @@ export const api = {
         `/organizations/${orgId}/clusters/${encodeURIComponent(clusterId)}`,
         { method: "DELETE" }
       ),
+    // End a purchase OrcaHub never ended. Administrators only; the preview writes nothing.
+    previewPurchaseEnd: (orgId: string, clusterId: string) =>
+      fetchAPI<PurchaseEnd>(`/organizations/${orgId}/clusters/${encodeURIComponent(clusterId)}/end-purchase`),
+    endPurchase: (orgId: string, clusterId: string, reason: string) =>
+      fetchAPI<PurchaseEnd>(`/organizations/${orgId}/clusters/${encodeURIComponent(clusterId)}/end-purchase`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }),
     // What a bind would change, read before it (nothing is written), and the clusters this caller
     // may bind to the organization.
     previewClusterBind: (orgId: string, clusterId: string) =>

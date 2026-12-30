@@ -146,6 +146,7 @@ AUDIT_ACTION_WORDING: Dict[str, str] = {
     "organization.branding.update": "Updating the branding of organization",
     "organization.cluster.bind": "Giving a cluster to organization",
     "organization.cluster.unbind": "Taking a cluster from organization",
+    "organization.purchase.end": "Ending a purchase of organization",
     "organization.create": "Creating organization",
     "organization.delete": "Deleting organization",
     "organization.member.add": "Adding a member to organization",

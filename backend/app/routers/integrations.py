@@ -209,7 +209,7 @@ from app.core.org_scope import (
 from app.core import swr
 from app.core.cache import CAPACITY_GENERATION_KIND, get_cache_manager, get_resource_list_generation
 from app.core.swr import Built
-from app.core.sale_term import binding_kind
+from app.core.sale_term import binding_kind, purchase_states
 from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -6823,6 +6823,10 @@ class IntegrationOrgResponse(BaseModel):
 class ClusterBindingEntry(BaseModel):
     cluster_id: str
     kind: str = Field(..., description="registered, granted, purchase or bound")
+    purchase_phase: Optional[str] = Field(
+        None, description="For a purchase: active, read_only (its paid term is over, retention runs) or ended",
+    )
+    access_ends_at: Optional[datetime] = Field(None, description="For a purchase in retention: when viewing ends too")
 
 
 class OwnerKeyEntry(BaseModel):
@@ -6923,6 +6927,10 @@ async def list_synced_organizations(
                         registered_by, granted_by, sources.get(org_id)
                     )
 
+        purchases = await purchase_states(db, [
+            (org_id, cluster_id) for org_id, held in kinds.items() for cluster_id, kind in held.items() if kind == "purchase"
+        ])
+
         # important: the owner key's name, state and expiry only for an Admin or a current partner of
         # that key's home organization (keys_whose_home_the_user_partners). Membership lists the
         # organization for a tenant too, OrcaHub makes a buyer's founder a partner of the buyer, and
@@ -6972,7 +6980,11 @@ async def list_synced_organizations(
                 owner_key_expiry_state=expiry_state(meta.get("expires_at")) if meta and shown else None,
                 cluster_ids=sorted(set(clusters.get(org.id, []))),
                 cluster_bindings=[
-                    ClusterBindingEntry(cluster_id=cluster_id, kind=kind)
+                    ClusterBindingEntry(
+                        cluster_id=cluster_id, kind=kind,
+                        purchase_phase=purchases.get((org.id, cluster_id), (None, None))[0],
+                        access_ends_at=purchases.get((org.id, cluster_id), (None, None))[1],
+                    )
                     for cluster_id, kind in sorted(kinds.get(org.id, {}).items())
                 ],
                 can_manage_clusters=(

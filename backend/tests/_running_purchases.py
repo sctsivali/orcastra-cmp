@@ -14,6 +14,7 @@ from app.models.db_models import (
     OrganizationMember,
     OrganizationOwnerKey,
     TenantAccessPolicy,
+    TenantPolicyAssignment,
     TenantPolicyRule,
 )
 from tests._sqlite_session import sqlite_session, with_json_tables
@@ -21,7 +22,7 @@ from tests._sqlite_session import sqlite_session, with_json_tables
 
 def party_session(*more_json: Type[Any]) -> Any:
     """The tables the party rules read."""
-    wanted = dict.fromkeys((TenantAccessPolicy, TenantPolicyRule, *more_json))
+    wanted = dict.fromkeys((TenantAccessPolicy, TenantPolicyRule, TenantPolicyAssignment, *more_json))
     return with_json_tables(
         sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey), *wanted
     )

@@ -306,6 +306,7 @@ ACTION_CATEGORIES = {
     "organization.delete": EventCategory.ADMIN,
     "organization.cluster.bind": EventCategory.ADMIN,
     "organization.cluster.unbind": EventCategory.ADMIN,
+    "organization.purchase.end": EventCategory.ADMIN,
     # Who joined or left an organization, and what OrcaHub answered (services/member_removals.py).
     "organization.member.add": EventCategory.ADMIN,
     "organization.member.role": EventCategory.ADMIN,
@@ -359,6 +360,7 @@ HIGH_SEVERITY_ACTIONS = {
     "organization.delete",
     "organization.cluster.bind",
     "organization.cluster.unbind",
+    "organization.purchase.end",
     # Each changes who can reach a cluster, or how it runs, past the dashboard's own checks.
     "server.config.update",
     "lxd.group.create",
