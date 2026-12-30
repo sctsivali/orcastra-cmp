@@ -148,7 +148,7 @@ def _node_warnings(lxd_service: Any, name: str) -> List[Dict[str, Any]]:
     try:
         client = lxd_service.get_client_with_reconnect(name)
         if client:
-            return client.api.warnings.get(params={"recursion": "1"}).json().get("metadata", [])
+            return client.api.warnings.get(params={"recursion": "1"}).json().get("metadata") or []
     except Exception as exc:  # noqa: BLE001 - a cluster's warnings are optional to the sweep
         logger.debug("Could not get warnings for node %s: %s", name, exc)
     return []

@@ -743,7 +743,8 @@ def _vm_info_from_row(
         ),
         effective_limits_known=isinstance(expanded_config, dict),
         expanded_devices_known=isinstance(expanded_devices, dict),
-        profiles=row.get("profiles", []),
+        # Incus answers null, not [], for an instance without a profile.
+        profiles=row.get("profiles") or [],
         tags=tags,
         project=row.get("project") or "default",
         location=_cluster_member(row.get("location")),

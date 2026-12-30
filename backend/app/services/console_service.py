@@ -190,7 +190,7 @@ class ConsoleService:
 
             instance_type = instance_data.get("type", "container")
             instance_status = instance_data.get("status", "Unknown")
-            devices = instance_data.get("devices", {})
+            devices = instance_data.get("devices") or {}
             
             caps = ConsoleCapabilities(
                 instance_name=instance_name,
@@ -311,7 +311,7 @@ class ConsoleService:
                 instances_data = response.json().get("metadata", [])
                 
                 for inst in instances_data:
-                    config = inst.get("config", {})
+                    config = inst.get("config") or {}
                     
                     autostart = config.get("boot.autostart", "false").lower() == "true"
                     priority_str = config.get("boot.autostart.priority", "0")
@@ -384,12 +384,12 @@ class ConsoleService:
                     else:
                         instance = client.instances.get(safe_segment(instance_name))
                         instance_data = {
-                            "config": dict(instance.config),
-                            "devices": dict(instance.devices),
-                            "profiles": list(instance.profiles),
+                            "config": dict(instance.config or {}),
+                            "devices": dict(instance.devices or {}),
+                            "profiles": list(instance.profiles or []),
                         }
                     
-                    config = dict(instance_data.get("config", {}))
+                    config = dict(instance_data.get("config") or {})
                     
                     if "priority" in update:
                         config["boot.autostart.priority"] = str(update["priority"])
@@ -464,7 +464,7 @@ class ConsoleService:
                             vol_name = vol.get("name", "")
                             vol_type = vol.get("type", "")
                             content_type = vol.get("content_type", "")
-                            config = vol.get("config", {})
+                            config = vol.get("config") or {}
                             
                             # An ISO is a volume with the iso content type, or one named *.iso.
                             is_iso = (
@@ -534,10 +534,10 @@ class ConsoleService:
                         params={"project": project}
                     )
                     instance_data = response.json().get("metadata", {})
-                    devices = instance_data.get("devices", {})
+                    devices = instance_data.get("devices") or {}
                 else:
                     instance = client.instances.get(safe_segment(instance_name))
-                    devices = instance.devices
+                    devices = instance.devices or {}
                 
                 for device_name, device_config in devices.items():
                     device_type = device_config.get("type", "")
@@ -604,11 +604,11 @@ class ConsoleService:
                         params={"project": project}
                     )
                     instance_data = response.json().get("metadata", {})
-                    devices = dict(instance_data.get("devices", {}))
+                    devices = dict(instance_data.get("devices") or {})
                     instance_status = instance_data.get("status", "Unknown")
                 else:
                     instance = client.instances.get(safe_segment(instance_name))
-                    devices = dict(instance.devices)
+                    devices = dict(instance.devices or {})
                     instance_status = instance.status
                 
                 # Allowed while running; the reply asks for a restart.
@@ -670,10 +670,10 @@ class ConsoleService:
                         params={"project": project}
                     )
                     instance_data = response.json().get("metadata", {})
-                    devices = dict(instance_data.get("devices", {}))
+                    devices = dict(instance_data.get("devices") or {})
                 else:
                     instance = client.instances.get(safe_segment(instance_name))
-                    devices = dict(instance.devices)
+                    devices = dict(instance.devices or {})
                 
                 if device_name not in devices:
                     return False, f"Device {device_name} not found"

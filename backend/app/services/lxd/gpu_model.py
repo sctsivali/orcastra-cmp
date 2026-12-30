@@ -225,7 +225,7 @@ def parse_gpu_cards(
                             api=profile_data.get("api"),
                             available=profile_data.get("available", 0),
                             description=profile_data.get("description"),
-                            devices=profile_data.get("devices", []),
+                            devices=profile_data.get("devices") or [],
                         ))
 
             classification = classify_gpu_card(card)
