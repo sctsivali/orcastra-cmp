@@ -72,10 +72,17 @@ async def organizations_reaching(
     """
     if not orgs:
         return []
-    rows = (await db.execute(
-        select(OrganizationCluster.organization_id).where(OrganizationCluster.cluster_id == cluster_id)
-    )).scalars().all()
+    from app.core.sale_term import ended_purchases, stamped
+
+    bindings = (await db.execute(
+        select(OrganizationCluster.organization_id, stamped()).where(OrganizationCluster.cluster_id == cluster_id)
+    )).all()
+    rows = [org_id for org_id, _made in bindings]
     holders = {org_id for org_id in rows if org_id is not None}
+    # A purchase that ended holds nothing for a party that has the cluster by more than a purchase,
+    # as in cluster_parties.clusters_held_by_another_party.
+    outright = {org_id for org_id, made in bindings if made and org_id is not None}
+    current = holders - {org_id for org_id, _cluster in await ended_purchases(db, {cluster_id})}
     # A row not yet bound to an organization was registered by someone outside every party
     # this can name, so it counts as another holder (cluster_parties.clusters_held_by_another_party).
     unbound = any(org_id is None for org_id in rows)
@@ -90,7 +97,7 @@ async def organizations_reaching(
         if party & held:
             reaching.append(org)
             continue
-        if not unbound and holders <= party:
+        if not unbound and (current if party & outright else holders) <= party:
             reaching.append(org)
             continue
         if deleted:

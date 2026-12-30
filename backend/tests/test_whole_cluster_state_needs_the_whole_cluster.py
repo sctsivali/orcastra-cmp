@@ -23,6 +23,7 @@ from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember, OrganizationOwnerKey
 from app.routers import permissions, storage_pools
 from app.services.lxd.fanout import NodeRead
+from tests._running_purchases import keep_purchases_running, party_session
 from tests._sqlite_session import sqlite_session, with_json_tables
 
 SELLER = "seller@example.test"
@@ -39,9 +40,7 @@ def _user(email: str, group: str = "role_partner") -> AuthenticatedUser:
 
 async def _world(*json_tables: Any):
     """A sale on the seller's own cluster, and another partner beside the seller on 'mixed'."""
-    db = with_json_tables(
-        sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey), *json_tables
-    )
+    db = party_session(*json_tables)
     db.add_all([
         Organization(id=1, name="home", slug="home", created_by="system", is_active=True, source="orcahub", api_key_id=KEY),
         Organization(id=2, name="buyer", slug="buyer", created_by=SELLER, is_active=True, source="orcahub", api_key_id=KEY),
@@ -62,6 +61,7 @@ async def _world(*json_tables: Any):
         OrganizationCluster(organization_id=4, cluster_id=SOLO, registered_by=OTHER),
     ])
     await db.commit()
+    await keep_purchases_running(db)
     return db
 
 

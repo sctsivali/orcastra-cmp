@@ -48,6 +48,7 @@ from app.models.db_models import (
     TenantPolicyAssignment,
 )
 from app.services.cluster_parties import buyers_own_clusters
+from app.services.key_party_bound import forget_purchase_bounds
 from app.services.migration_fence import (
     MIGRATION_CLUSTER_FENCE_UNAVAILABLE_DETAIL,
     MigrationFenceConflict,
@@ -809,9 +810,11 @@ async def delete_policy(
     await _require_shown(policy, user, db)
 
     async with _guard_rules_mutation([], db, policy_id=policy_id):
+        ruled = [rule.cluster_id for rule in policy.rules]
         await db.delete(policy)
         await db.commit()
     _invalidate_acl_caches()
+    forget_purchase_bounds(ruled)
     logger.info(f"Policy '{policy.name}' (id={policy_id}) deleted by {user.email}")
 
 

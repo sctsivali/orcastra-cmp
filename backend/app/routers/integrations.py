@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from functools import partial
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Optional, List, Dict, Any, Awaitable, Callable, FrozenSet, NamedTuple, Tuple, Type, TypeVar, Union
+from typing import Annotated, Optional, List, Dict, Any, Awaitable, Callable, FrozenSet, NamedTuple, Set, Tuple, Type, TypeVar, Union
 from fastapi import APIRouter, HTTPException, Depends, Query, Header, Request, Response
 from pydantic import AwareDatetime, BaseModel, Field, SecretStr, StringConstraints, TypeAdapter, ValidationError, field_validator
 import requests
@@ -93,6 +93,7 @@ from app.services.key_paid_term import (
 from app.services.key_party_bound import (
     forget_creator_bound_of,
     forget_organization_bounds,
+    forget_purchase_bounds,
     is_party_bounded,
     narrow_to_party_bound,
     project_change_refusal,
@@ -7924,6 +7925,7 @@ async def sync_policies_from_external(
     api_key_id = api_key.get("id", "")
 
     synced_count = 0
+    purchases_moved: Set[str] = set()
     errors = []
     # Read once, before any policy is touched: a registry outage is a 503 for the whole call,
     # never a half-applied sync.
@@ -8038,7 +8040,10 @@ async def sync_policies_from_external(
             # row) rolls back this policy alone and leaves the session usable for the rest; without
             # it the failed flush poisoned every later policy and the final commit lost the push.
             async with db.begin_nested():
-                await _write_synced_policy(db, sync_policy, org, policy, merged_term, expiries, api_key, api_key_id)
+                moved = await _write_synced_policy(
+                    db, sync_policy, org, policy, merged_term, expiries, api_key, api_key_id,
+                )
+            purchases_moved |= moved
             synced_count += 1
 
         except IntegrityError as e:
@@ -8053,6 +8058,7 @@ async def sync_policies_from_external(
 
     await db.commit()
 
+    forget_purchase_bounds(purchases_moved)
     # This path changes what tenants may see on behalf of an external system, with no UI open to
     # notice a stale list. The helper advances the generation the instance lists fence on, so a
     # read already in flight cannot write the previous scope back.
@@ -8073,8 +8079,11 @@ async def _write_synced_policy(
     expiries: Dict[str, Optional[datetime]],
     api_key: Dict[str, Any],
     api_key_id: str,
-) -> None:
-    """One synced policy's writes: the policy row, its rules replaced, its assignments merged."""
+) -> Set[str]:
+    """One synced policy's writes: the policy row, its rules replaced, its assignments merged.
+
+    Returns the clusters on which the purchase changed: a rule came or went, or its term moved.
+    """
     from app.models.db_models import (
         OrganizationMember,
         TenantAccessPolicy,
@@ -8103,6 +8112,11 @@ async def _write_synced_policy(
         policy.term_as_of = merged_term.as_of
 
     # Replace the rules.
+    ruled_before = set((await db.execute(
+        select(TenantPolicyRule.cluster_id).where(TenantPolicyRule.policy_id == policy.id)
+    )).scalars().all())
+    ruled_after = {rule_data.cluster_id for rule_data in sync_policy.rules}
+    moved = ruled_before ^ ruled_after if merged_term is None else ruled_before | ruled_after
     await db.execute(
         delete(TenantPolicyRule).where(TenantPolicyRule.policy_id == policy.id)
     )
@@ -8159,6 +8173,7 @@ async def _write_synced_policy(
             # keeps its own.
             assignment.expires_at = expires_at
     await db.flush()
+    return moved
 
 
 @external_router.get(
@@ -8459,17 +8474,6 @@ async def _ensure_provision_cluster_mapping(
         )
         await db.flush()
         return True
-
-
-def _provision_binding_changed(cluster_id: str) -> None:
-    """A new holder moves every key's bound on the cluster: drop the cached verdicts here and on
-    every worker once the binding is committed (key_party_bound.forget_cluster_bounds)."""
-    from app.services.key_party_bound import forget_cluster_bounds
-
-    try:
-        forget_cluster_bounds(cluster_id)
-    except Exception as exc:  # noqa: BLE001 - the purchase stands; the verdicts expire in 30 s
-        logger.warning("Could not drop the key bounds on %s after a provision: %s", cluster_id, type(exc).__name__)
 
 
 @external_router.post(
@@ -8847,8 +8851,9 @@ async def provision_tenant_access(
         assignments_created += 1
 
     await db.commit()
-    if cluster_mapped:
-        _provision_binding_changed(body.cluster_id)
+    term_after = {"term_ended_at": _iso(policy.term_ended_at), "access_ends_at": _iso(policy.access_ends_at)}
+    if cluster_mapped or policy_created or rules_created or term_before != term_after:
+        forget_purchase_bounds([body.cluster_id])
 
     # Invalidate caches so tenants see access immediately.
     try:
@@ -8858,7 +8863,6 @@ async def provision_tenant_access(
 
     # A replay that changed nothing writes no record; a narrower permission set is the downgrade
     # OrcaHub sends at the end of a paid term, recorded as such.
-    term_after = {"term_ended_at": _iso(policy.term_ended_at), "access_ends_at": _iso(policy.access_ends_at)}
     permissions_after = sorted(set(body.permissions))
     changed = (
         policy_created
@@ -9044,9 +9048,10 @@ async def revoke_tenant_access(
     if not policy:
         return RevokeTenantAccessResponse(organization_id=org.id)
 
-    rule_count = len((await db.execute(
-        select(TenantPolicyRule).where(TenantPolicyRule.policy_id == policy.id)
-    )).scalars().all())
+    rules_on = (await db.execute(
+        select(TenantPolicyRule.cluster_id).where(TenantPolicyRule.policy_id == policy.id)
+    )).scalars().all()
+    rule_count = len(rules_on)
     assignment_rows = (await db.execute(
         select(TenantPolicyAssignment).where(TenantPolicyAssignment.policy_id == policy.id)
     )).scalars().all()
@@ -9058,6 +9063,7 @@ async def revoke_tenant_access(
         await db.delete(policy)
         await db.commit()
         _invalidate_tenant_caches()
+        forget_purchase_bounds(rules_on)
         _audit_revoke(org, policy_deleted=True, rules=rule_count, assignments=len(assignment_rows))
         logger.info(f"Tenant access revoked (policy): {policy_name}, org={org.slug}, rules={rule_count}, assignments={len(assignment_rows)}")
         return RevokeTenantAccessResponse(
@@ -9077,6 +9083,7 @@ async def revoke_tenant_access(
         await db.delete(policy)
         await db.commit()
         _invalidate_tenant_caches()
+        forget_purchase_bounds(rules_on)
         _audit_revoke(org, policy_deleted=True, rules=rule_count, assignments=len(to_delete))
         logger.info(f"Tenant access revoked (last users -> policy): {policy_name}, org={org.slug}")
         return RevokeTenantAccessResponse(

@@ -382,6 +382,17 @@ def forget_cluster_bounds(cluster_id: str) -> None:
     _publish_change(cluster_id)
 
 
+def forget_purchase_bounds(cluster_ids: Iterable[str]) -> None:
+    """forget_cluster_bounds for clusters on which a purchase began, ended or changed its term, which
+    moves who holds them (core/sale_term.ended_purchases). Call it once the change is committed.
+    Never raises: the change stands, and the verdicts expire within BOUND_SECONDS."""
+    for cluster_id in sorted({c for c in cluster_ids if c}):
+        try:
+            forget_cluster_bounds(cluster_id)
+        except Exception as exc:  # noqa: BLE001 - see above
+            logger.warning("Could not drop the key bounds on %s after a purchase changed: %s", cluster_id, type(exc).__name__)
+
+
 async def forget_organization_bounds(db: Any, organization_ids: Iterable[int]) -> None:
     """forget_cluster_bounds for every cluster these organizations are bound to.
 

@@ -39,6 +39,45 @@ def audits(monkeypatch) -> List[Dict[str, Any]]:
     return recorded
 
 
+@pytest.fixture
+def moved(monkeypatch) -> List[str]:
+    """The clusters whose cached key limits every worker is told to read again."""
+    told: List[str] = []
+    monkeypatch.setattr("app.services.key_party_bound.forget_cluster_bounds", told.append)
+    return told
+
+
+async def test_every_worker_reads_the_key_limits_again_when_a_purchase_begins_or_ends(sale, moved) -> None:
+    db = world_db()
+    assert (await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))).status_code == 200
+    assert moved == [SALE]
+    moved.clear()
+    assert (await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))).status_code == 200
+    assert moved == [], "a replay that changed nothing costs nobody a second read"
+
+    body = {"organization_external_id": BUYER1, "cluster_id": SALE, "project_name": "orc-p-1", "reason": "term_ended"}
+    assert (await provision(db, body, path=REVOKE)).json()["policy_deleted"] is True
+    assert moved == [SALE]
+    moved.clear()
+
+    again = await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))
+    assert again.status_code == 200 and again.json()["cluster_mapped"] is False, "the binding stayed as the record of the sale"
+    assert moved == [SALE], "bought again on a binding that was already there"
+
+
+async def test_a_term_that_moves_is_told_to_every_worker(sale, moved) -> None:
+    db = world_db()
+    assert (await provision(db, provision_body(BUYER1, [BUYER_LOGIN]))).status_code == 200
+    moved.clear()
+    dated = provision_body(BUYER1, [BUYER_LOGIN]) | {
+        "term_ended_at": NOW.isoformat(), "access_ends_at": (NOW + timedelta(days=30)).isoformat(),
+        "as_of": NOW.isoformat(),
+    }
+    response = await provision(db, dated)
+    assert response.status_code == 200, response.text
+    assert moved == [SALE]
+
+
 def _aware(value):
     return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 

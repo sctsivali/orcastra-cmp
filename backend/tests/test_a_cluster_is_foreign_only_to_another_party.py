@@ -12,6 +12,7 @@ import pytest
 
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember, OrganizationOwnerKey
 from app.services import cluster_parties
+from tests._running_purchases import keep_purchases_running, party_session
 from tests._sqlite_session import sqlite_session
 
 A = "partner-a@example.test"
@@ -38,7 +39,7 @@ def _bind(cluster: str, *org_ids: "int | None", registered_by: "str | None" = No
 
 
 async def _world():
-    db = sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey)
+    db = party_session()
     db.add_all([
         # A's home org, synced from OrcaHub on A's connection key, run by A and A2. The admin
         # account is a partner member too.
@@ -93,6 +94,7 @@ async def _world():
         *_bind("x-sold", 8, registered_by=X), *_bind("x-sold", 16),
     ])
     await db.commit()
+    await keep_purchases_running(db)
     return db
 
 
