@@ -1,20 +1,23 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { DestructiveConfirmDialog } from "@/components/ui/destructive-confirm-dialog";
 import { toast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
+import { anOwnerKeyWorks } from "@/lib/key-ownership-display";
 import { reconcileMutationImpact } from "@/lib/mutation-coherence";
 import { plural } from "@/lib/utils";
 import type { IntegrationOrganization } from "@/types/api";
 
 interface EndPurchaseDialogProps {
-  organization: Pick<IntegrationOrganization, "id" | "name" | "owner_key_state">;
+  organization: Pick<IntegrationOrganization, "id" | "name" | "owner_key_state" | "owner_keys">;
   /** The cluster whose purchase ends, or null while the dialog is closed. */
   clusterId: string | null;
   onClose: () => void;
+  /** Takes focus once the purchase ended, because its End Purchase button is gone then. */
+  fallbackFocus: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -22,7 +25,7 @@ interface EndPurchaseDialogProps {
  * gone, so the revoke can no longer arrive: the buyer keeps its access and everybody else on the
  * cluster stays limited. Only access is removed, and selling to the organization again restores it.
  */
-export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurchaseDialogProps) {
+export function EndPurchaseDialog({ organization, clusterId, onClose, fallbackFocus }: EndPurchaseDialogProps) {
   const queryClient = useQueryClient();
   const orgId = String(organization.id);
   const [error, setError] = useState<string | null>(null);
@@ -33,8 +36,10 @@ export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurch
   const cluster = shown.current;
 
   const preview = useQuery({
-    queryKey: ["organizations", orgId, "purchase-end", clusterId],
-    queryFn: () => api.organizations.previewPurchaseEnd(orgId, clusterId as string),
+    // Outside the "organizations" family, which ending the purchase reads again: this one would run
+    // once more for a purchase that is already gone.
+    queryKey: ["purchase-end", orgId, cluster],
+    queryFn: () => api.organizations.previewPurchaseEnd(orgId, cluster),
     enabled: Boolean(clusterId),
     staleTime: 0,
     gcTime: 0,
@@ -43,7 +48,6 @@ export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurch
     mutationFn: (reason: string) => api.organizations.endPurchase(orgId, cluster, reason),
     onSuccess: async () => {
       await reconcileMutationImpact(queryClient, "organization.write").catch(() => undefined);
-      await queryClient.invalidateQueries({ queryKey: ["organizations", orgId] });
       toast({ title: "Purchase ended", description: `${organization.name} no longer has access on ${cluster}.` });
       onClose();
     },
@@ -65,7 +69,8 @@ export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurch
 
   const answer = preview.data;
   const freed = answer?.organizations_freed ?? [];
-  const keyWorks = organization.owner_key_state === "active" || organization.owner_key_state === "expiring";
+  const alreadyEnded = answer?.phase === "ended";
+  const syncs = anOwnerKeyWorks(organization);
 
   return (
     <DestructiveConfirmDialog
@@ -80,7 +85,10 @@ export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurch
         <>
           {organization.name} loses the access it bought on {cluster}. Instances, projects, and data stay.
           {freed.length > 0 && ` The limits it puts on ${freed.join(", ")} here are lifted.`}
-          {keyWorks && " Its owner key still works, so cancel the sale in OrcaHub first, or OrcaHub may restore it."}
+          {answer && !alreadyEnded && answer.people.length === 0 && " Nobody has access through it now."}
+          {syncs && " Its owner key still works, so cancel the sale in OrcaHub first, or OrcaHub may restore it."}
+          {!syncs && organization.owner_key_state === "unknown" &&
+            " Its owner key could not be checked. If it still works, OrcaHub may restore the sale."}
         </>
       }
       dependents={
@@ -91,13 +99,22 @@ export function EndPurchaseDialog({ organization, clusterId, onClose }: EndPurch
       confirmLabel="End Purchase"
       pendingLabel="Ending…"
       pending={end.isPending}
-      preparing={!answer}
-      preparingLabel={preview.isError ? undefined : "Checking who loses access…"}
+      // A preview kept from an earlier look may name people who have changed since.
+      preparing={!answer || preview.isFetching || alreadyEnded}
+      preparingLabel={clusterId && preview.isFetching ? "Checking who loses access…" : undefined}
       confirmPhrase={{ prompt: "Type the cluster name to confirm", value: cluster }}
       reasonLabel="Reason"
       reasonPlaceholder="Why it ends, kept in the activity log"
       onConfirm={(reason) => void confirm(reason)}
-      error={error ?? (preview.isError ? `Who loses access could not be read: ${(preview.error as Error).message}` : null)}
+      error={
+        error ??
+        (preview.isError
+          ? `Who loses access could not be read: ${(preview.error as Error).message} Close this and open it again.`
+          : alreadyEnded
+            ? "This purchase has already ended. Close this to see the current list."
+            : null)
+      }
+      fallbackFocus={fallbackFocus}
     />
   );
 }

@@ -47,6 +47,8 @@ const UPSTREAM_HEADERS_TIMEOUT_MS = 100_000;
 const UPSTREAM_DELETE_HEADERS_TIMEOUT_MS = 300_000;
 
 const CLIENT_CLOSED_REQUEST = 499;
+// People leave a page within seconds. A wait this long is the backend not answering.
+const SLOW_BACKEND_MS = 30_000;
 
 const HOP_BY_HOP_HEADERS = [
   "connection",
@@ -176,6 +178,7 @@ async function proxyRequest(req: NextRequest): Promise<Response> {
   const headers = buildForwardHeaders(req);
   applyProxyAuth(headers, auth);
 
+  const startedAt = Date.now();
   const headersDeadline = new AbortController();
   const deadlineTimer = setTimeout(
     () => headersDeadline.abort(new Error("upstream headers timeout")),
@@ -247,6 +250,16 @@ async function proxyRequest(req: NextRequest): Promise<Response> {
     // The browser left first: a closed tab, a page change, a refresh that replaced this read. The
     // backend did not fail, and nobody is there to read an answer.
     if (req.signal.aborted && !headersDeadline.signal.aborted) {
+      // important: a read gives up before this proxy's own deadline does, so a backend that takes a
+      // connection and never answers shows only here.
+      const waitedMs = Date.now() - startedAt;
+      if (waitedMs >= SLOW_BACKEND_MS) {
+        console.warn("[api-proxy] the browser gave up waiting for the backend", {
+          method: req.method,
+          path: pathname,
+          waitedMs,
+        });
+      }
       return new Response(null, { status: CLIENT_CLOSED_REQUEST });
     }
     console.error("[api-proxy] upstream fetch failed", {

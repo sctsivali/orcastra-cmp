@@ -77,7 +77,9 @@ export function StatsOverview({ data, clustersData, isLoading, clustersLoading }
   
   const totalClusters = clusters?.total || 0;
   const onlineClusters = clusters?.clusters?.filter(c => c.status === ClusterStatus.ONLINE).length || 0;
-  const offlineClusters = Math.max(totalClusters - onlineClusters, 0);
+  // A slow cluster's status arrives with a later read, so it is neither online nor offline yet.
+  const checkingClusters = clusters?.late_nodes?.length ?? 0;
+  const offlineClusters = Math.max(totalClusters - onlineClusters - checkingClusters, 0);
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -106,7 +108,7 @@ export function StatsOverview({ data, clustersData, isLoading, clustersLoading }
         label="Registered Clusters"
         illustration={ClustersIllustration}
         value={clusters === null ? null : totalClusters}
-        subtext={totalClusters > 0 ? `${onlineClusters} online, ${offlineClusters} offline` : "No clusters"}
+        subtext={totalClusters > 0 ? `${onlineClusters} online, ${offlineClusters} offline${checkingClusters ? `, ${checkingClusters} checking` : ""}` : "No clusters"}
         delay={150}
       />
     </div>

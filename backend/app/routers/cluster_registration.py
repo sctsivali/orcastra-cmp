@@ -918,7 +918,10 @@ async def check_cluster_authentication(
         )
 
 
-def _row_without_status(cluster_id: str, message: str, record: Optional[Dict[str, Any]] = None) -> ClusterInfo:
+def _row_without_status(
+    cluster_id: str, message: str, record: Optional[Dict[str, Any]] = None, *,
+    status: ClusterStatus = ClusterStatus.ERROR,
+) -> ClusterInfo:
     """A list row whose live status is not known, with what its stored record says when it was read."""
     metadata = (record or {}).get("metadata") or {}
     certificate = (record or {}).get("certificate") or {}
@@ -933,7 +936,7 @@ def _row_without_status(cluster_id: str, message: str, record: Optional[Dict[str
         merchant_id=metadata.get("merchant_id"),
         cluster_type=resolve_cluster_type(metadata.get("type"), None) if known_type else None,
         clustered=resolve_clustered(stored_clustered, None),
-        status=ClusterStatus.ERROR,
+        status=status,
         has_certificate=bool(certificate.get("has_certificate")),
         certificate_common_name=certificate.get("common_name"),
         location=stored_location(cluster_id, metadata) if metadata else None,
@@ -1268,7 +1271,9 @@ async def list_clusters(
         for cluster_id, row in zip(cluster_ids, rows):
             if isinstance(row, LateRead):
                 late.append(cluster_id)
-                row = _row_without_status(cluster_id, _ROW_LATE, records.get(cluster_id))
+                row = _row_without_status(
+                    cluster_id, _ROW_LATE, records.get(cluster_id), status=ClusterStatus.PENDING,
+                )
             elif isinstance(row, (BlockingTimeout, BlockingPoolFull)):
                 logger.warning("Cluster %s status read did not finish: %s", cluster_id, row)
                 finished = False

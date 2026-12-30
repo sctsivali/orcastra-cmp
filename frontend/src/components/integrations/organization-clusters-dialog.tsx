@@ -102,7 +102,7 @@ function consequences(preview: ClusterBindPreview): { tone: "info" | "warn"; tex
 }
 
 interface OrganizationClustersDialogProps {
-  organization: Pick<IntegrationOrganization, "id" | "name" | "slug" | "cluster_ids" | "cluster_bindings" | "owner_key_state">;
+  organization: Pick<IntegrationOrganization, "id" | "name" | "slug" | "cluster_ids" | "cluster_bindings" | "owner_key_state" | "owner_keys">;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -123,6 +123,7 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
   const [submitError, setSubmitError] = useState<string | null>(null);
   const { isAdmin } = usePermissions();
   const inFlight = useRef(false);
+  const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     setTarget("");
@@ -201,7 +202,8 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
             {bindings.length === 0 ? (
               <p className="text-sm text-muted-foreground">No cluster is bound to this organization yet.</p>
             ) : (
-              <ul className="space-y-2" aria-label={`Clusters bound to ${organization.slug}`}>
+              <ul ref={listRef} tabIndex={-1} className="space-y-2 focus:outline-none"
+                aria-label={`Clusters bound to ${organization.slug}`}>
                 {bindings.map((binding) => (
                   <li key={binding.cluster_id} className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm">
                     <div className="min-w-0 flex-1">
@@ -302,7 +304,8 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
             Bind Cluster
           </Button>
         </DialogFooter>
-        <EndPurchaseDialog organization={organization} clusterId={ending} onClose={() => setEnding(null)} />
+        <EndPurchaseDialog organization={organization} clusterId={ending} onClose={() => setEnding(null)}
+          fallbackFocus={listRef} />
       </DialogContent>
     </Dialog>
   );

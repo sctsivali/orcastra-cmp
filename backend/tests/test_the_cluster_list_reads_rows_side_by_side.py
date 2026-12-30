@@ -252,7 +252,7 @@ def test_a_silent_cluster_keeps_its_registered_name_and_address(client, silent, 
     assert body["late_nodes"] == [DEAD]
     assert rows[DEAD]["display_name"] == f"{DEAD} display"
     assert rows[DEAD]["endpoint"] == f"https://{DEAD}:8443"
-    assert rows[DEAD]["status"] == ClusterStatus.ERROR.value
+    assert rows[DEAD]["status"] == ClusterStatus.PENDING.value, "slow is not a fault"
     assert "slow to answer" in rows[DEAD]["error_message"]
     assert rows[LIVE]["status"] == ClusterStatus.ONLINE.value
 

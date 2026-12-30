@@ -239,7 +239,7 @@ function SyncedOrganizationsContent() {
                             <li key={binding.cluster_id} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                               <NodeLink clusterId={binding.cluster_id} className="break-all font-mono" wrap />
                               <span className="shrink-0 text-xs text-muted-foreground">
-                                {BINDING_KIND_LABEL[binding.kind]}
+                                {binding.purchase_phase === "ended" ? "purchase ended" : BINDING_KIND_LABEL[binding.kind]}
                               </span>
                             </li>
                           ))}

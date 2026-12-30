@@ -724,6 +724,8 @@ const WARNING_DELETE_TIMEOUT_MS = 65_000;
 // fresh they are slow (/regions takes 15 to 45 s cold), and the default 45 s
 // budget would often end in a false timeout.
 const HEAVY_FRESH_TIMEOUT_MS = 90000;
+// With the secret store hanging, a deletion tries twice before it says what is left.
+const CLUSTER_DELETE_TIMEOUT_MS = 105_000;
 
 /** GET helper for the read paths behind a refresh button. */
 export function fetchRead<T>(
@@ -2406,9 +2408,7 @@ export const clusterAPI = {
   },
 
   delete: async (clusterId: string): Promise<ClusterDeleteResponse> => {
-    return fetchAPI<ClusterDeleteResponse>(`/clusters/${clusterId}`, {
-      method: "DELETE",
-    });
+    return fetchAPI<ClusterDeleteResponse>(`/clusters/${clusterId}`, { method: "DELETE" }, CLUSTER_DELETE_TIMEOUT_MS);
   },
 
   /** Absent `lifetime` keeps the cluster's last choice. */

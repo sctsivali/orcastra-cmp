@@ -57,6 +57,13 @@ export function ownerKeyIsFrozen(state: OwnerStateShown): boolean {
   return state === "expired" || state === "revoked" || state === "inactive" || state === "missing";
 }
 
+/** Whether some owner key can still sync the organization. Any of its owners may, not only the first. */
+export function anOwnerKeyWorks(org: Pick<IntegrationOrganization, "owner_key_state" | "owner_keys">): boolean {
+  return [org.owner_key_state, ...(org.owner_keys ?? []).map((key) => key.state)].some(
+    (state) => state === "active" || state === "expiring",
+  );
+}
+
 /**
  * An organization no owner key can sync any more. With several owner keys, a dead primary is not
  * enough: another owner that is active or expiring keeps it syncing (OrcaHub calls back through it).

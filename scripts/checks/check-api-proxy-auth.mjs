@@ -367,6 +367,28 @@ assert.deepEqual(await decide("GET", { [ACTOR_HEADER]: "anyone" }, undefined), {
     assert.equal(left.status, 499);
     assert.deepEqual(logged, [], "a closed tab was logged as a backend failure");
 
+    // The browser's own timeout runs out before the proxy's, so a hanging backend ends the same way.
+    const realNow = Date.now;
+    const realWarn = console.warn;
+    const warned = [];
+    console.warn = (...args) => warned.push(args);
+    try {
+      const patient = new AbortController();
+      globalThis.fetch = (_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        const now = realNow();
+        Date.now = () => now + 45_000;
+        patient.abort();
+      });
+      const hung = await route.GET(new NextRequest("http://app.test/api/v1/nodes", { signal: patient.signal }));
+      assert.equal(hung.status, 499);
+      assert.equal(warned.length, 1, "a backend that never answered left no trace");
+      assert.ok(warned[0][1].waitedMs >= 45_000 && warned[0][1].path === "/api/v1/nodes");
+    } finally {
+      Date.now = realNow;
+      console.warn = realWarn;
+    }
+
     globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
     const down = await route.GET(new NextRequest("http://app.test/api/v1/nodes"));
     assert.equal(down.status, 502);
