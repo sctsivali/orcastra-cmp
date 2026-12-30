@@ -12,6 +12,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.responses import Response
 import requests
 
 from app.core.api_key_errors import key_first_validation_handler
@@ -20,6 +22,7 @@ from app.core.error_sanitizer import (
 )
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
 from app.core.outage import cause_of, outage_from
+from app.core.refusals import KINDS as REFUSAL_KINDS, refusal_behind
 from app.core.vault_client import VaultClientError
 from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.byte_units import ByteUnitsMiddleware
@@ -1598,14 +1601,19 @@ Ensure your client certificates are properly configured.
             return await sanitized_http_exception_handler(request, refusal)
 
         reference, full = reference_for(exc)
+        # A WebSocket route reaches this handler too, and its connection has no method.
+        method = getattr(request, "method", "WEBSOCKET")
         # important: many routes turn every exception into a 500. When an outage is on the chain
         # (a silent cluster, a full pool, an unreadable Vault) that is what is answered. The log
         # keeps the full text against the reference.
         cause = cause_of(exc) if exc.status_code == 500 else None
         if isinstance(cause, LXDLocalStorageError):
             return await lxd_local_storage_error_handler(request, cause)
+        if cause is None and exc.status_code == 500 and (refused := refusal_behind(exc)) is not None:
+            logger.warning("Refused %s on %s %s: %s", reference, method, request.url.path, full)
+            return await sanitized_http_exception_handler(request, refused)
         if cause is not None:
-            changes = request.method not in ("GET", "HEAD", "OPTIONS")
+            changes = method not in ("GET", "HEAD", "OPTIONS")
             # A refused Vault token is told apart by asking Vault, so that one leaves the loop.
             outage = (
                 await asyncio.to_thread(outage_from, cause, changes_something=changes)
@@ -1625,12 +1633,14 @@ Ensure your client certificates are properly configured.
         if exc.status_code in (502, 503, 504):
             logger.warning(
                 "Unavailable %s on %s %s: %s",
-                reference, request.method, request.url.path, full,
+                reference, method, request.url.path, full,
             )
         else:
             logger.error(
                 "Server fault %s on %s %s: %s",
-                reference, request.method, request.url.path, full,
+                reference, method, request.url.path, full,
+                # A route that caught the error logged it; one no route caught is told only here.
+                exc_info=exc.__cause__ if getattr(exc, "uncaught", False) else None,
             )
 
         # important: a 500 is an unexpected fault whose text is a driver or database exception,
@@ -1648,17 +1658,22 @@ Ensure your client certificates are properly configured.
         return apply_security_headers(response)
 
     async def unhandled_dependency_error(request: Request, exc: Exception):
-        """A cluster, pool or Vault failure no route caught, answered like one a route wrapped."""
-        logger.debug("Unhandled %s", type(exc).__name__, exc_info=exc)
+        """A cluster, pool, Vault or database failure no route caught, answered like one a route wrapped."""
         fault = StarletteHTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
         fault.__cause__ = exc
+        fault.uncaught = True
         return await sanitized_http_exception_handler(request, fault)
 
     for kind in (
         BlockingTimeout, BlockingPoolFull, VaultClientError, LXDCertManagerError,
-        requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+        requests.exceptions.ConnectionError, requests.exceptions.Timeout, *REFUSAL_KINDS,
     ):
         app.add_exception_handler(kind, unhandled_dependency_error)
+
+    @app.exception_handler(ClientDisconnect)
+    async def client_left_handler(request: Request, exc: ClientDisconnect) -> Response:
+        """The caller left while its body was being read. Nobody is there to read an answer."""
+        return Response(status_code=499)
 
     @app.exception_handler(LXDLocalStorageError)
     async def lxd_local_storage_error_handler(
