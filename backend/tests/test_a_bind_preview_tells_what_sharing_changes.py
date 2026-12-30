@@ -145,11 +145,15 @@ async def test_a_bind_and_an_unbind_forget_the_key_bounds_and_the_shared_lists(s
     async def unbind(self: Any, org_id: int, cluster_id: str) -> bool:
         return True
 
+    async def kind(self: Any, org_id: int, cluster_id: str) -> str:
+        return "granted"
+
     monkeypatch.setattr(organizations, "_guard_cluster_write", lock)
     monkeypatch.setattr(organizations, "user_runs_org", runs)
     monkeypatch.setattr(OrganizationService, "get_organization", exists)
     monkeypatch.setattr(OrganizationService, "bind_cluster", bind)
     monkeypatch.setattr(OrganizationService, "unbind_cluster", unbind)
+    monkeypatch.setattr(OrganizationService, "binding_kind", kind)
     db = await _world()
     await organizations.bind_cluster(1, organizations.ClusterBindRequest(cluster_id=SOLO), _user(ADMIN, "role_admin"), db)
     await organizations.unbind_cluster(1, SOLO, _user(ADMIN, "role_admin"), db)

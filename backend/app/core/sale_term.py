@@ -23,6 +23,15 @@ ACTIVE, READ_ONLY, ENDED = "active", "read_only", "ended"
 Term = Tuple[Optional[datetime], Optional[datetime]]
 
 
+def binding_kind(registered_by: Optional[str], granted_by: Optional[str], source: Optional[str]) -> str:
+    """How a binding came to be: registered, granted by an Administrator, purchase, or bound."""
+    if registered_by:
+        return "registered"
+    if granted_by:
+        return "granted"
+    return "purchase" if source == "orcahub" else "bound"
+
+
 def _aware(value: Optional[datetime]) -> Optional[datetime]:
     if value is not None and value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)

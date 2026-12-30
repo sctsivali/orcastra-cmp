@@ -208,6 +208,7 @@ from app.core.org_scope import (
 from app.core import swr
 from app.core.cache import CAPACITY_GENERATION_KIND, get_cache_manager, get_resource_list_generation
 from app.core.swr import Built
+from app.core.sale_term import binding_kind
 from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -6821,15 +6822,6 @@ class IntegrationOrgResponse(BaseModel):
 class ClusterBindingEntry(BaseModel):
     cluster_id: str
     kind: str = Field(..., description="registered, granted, purchase or bound")
-
-
-def binding_kind(registered_by: Optional[str], granted_by: Optional[str], source: Optional[str]) -> str:
-    """How a binding came to be, as core/sale_term.py reads the same columns."""
-    if registered_by:
-        return "registered"
-    if granted_by:
-        return "granted"
-    return "purchase" if source == "orcahub" else "bound"
 
 
 class OwnerKeyEntry(BaseModel):

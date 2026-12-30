@@ -39,7 +39,7 @@ def _service(*, history: tuple[int, int], delete: Any = True) -> type:
             pass
 
         async def get_organization(self, org_id: int) -> object:
-            return object()
+            return SimpleNamespace(name="Team", slug="team", source="local", members=[], clusters=[])
 
         async def migration_history(self, org_id: int) -> tuple[int, int]:
             return history

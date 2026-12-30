@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.sale_term import binding_kind
 from app.models.cluster_access_models import ClusterAccessRequest
 from app.models.db_models import Organization, OrganizationMember, OrganizationCluster
 from app.services import ended_access, member_removals
@@ -345,6 +346,15 @@ class OrganizationService:
             await self.db.commit()
         await self.db.refresh(binding)
         return binding
+
+    async def binding_kind(self, org_id: int, cluster_id: str) -> Optional[str]:
+        """How the organization came to hold the cluster (core/sale_term.binding_kind), None when it does not."""
+        row = (await self.db.execute(
+            select(OrganizationCluster.registered_by, OrganizationCluster.granted_by, Organization.source)
+            .join(Organization, Organization.id == OrganizationCluster.organization_id)
+            .where(OrganizationCluster.organization_id == org_id, OrganizationCluster.cluster_id == cluster_id)
+        )).first()
+        return binding_kind(*row) if row is not None else None
 
     async def unbind_cluster(self, org_id: int, cluster_id: str) -> bool:
         """Remove cluster binding from an organization."""

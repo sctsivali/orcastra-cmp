@@ -300,6 +300,12 @@ ACTION_CATEGORIES = {
     "project.access.revoke": EventCategory.ADMIN,
     "tenant.rule.orphan_detected": EventCategory.ADMIN,
     "tenant.rule.remove": EventCategory.ADMIN,
+    # Organizations and the clusters they hold (routers/organizations.py).
+    "organization.create": EventCategory.ADMIN,
+    "organization.update": EventCategory.ADMIN,
+    "organization.delete": EventCategory.ADMIN,
+    "organization.cluster.bind": EventCategory.ADMIN,
+    "organization.cluster.unbind": EventCategory.ADMIN,
     # Who joined or left an organization, and what OrcaHub answered (services/member_removals.py).
     "organization.member.add": EventCategory.ADMIN,
     "organization.member.role": EventCategory.ADMIN,
@@ -349,6 +355,10 @@ PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({
 
 # High severity actions
 HIGH_SEVERITY_ACTIONS = {
+    # Each decides who reaches a cluster and whose keys are narrowed there.
+    "organization.delete",
+    "organization.cluster.bind",
+    "organization.cluster.unbind",
     # Each changes who can reach a cluster, or how it runs, past the dashboard's own checks.
     "server.config.update",
     "lxd.group.create",

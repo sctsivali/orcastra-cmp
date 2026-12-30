@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from contextlib import asynccontextmanager
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
@@ -26,10 +26,11 @@ from app.core.dependencies import (
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.core import org_scope
 from app.core.org_scope import get_owned_clusters_ignoring_admin, verify_cluster_access
-from app.core.sale_term import reaches_only_by_purchase
+from app.core.sale_term import binding_kind, reaches_only_by_purchase
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL, the_party_holds_it_whole
 from app.editions import current_edition
 from app.services import cluster_bind_preview
+from app.services.activity_logger import get_activity_logger
 from app.services.cluster_parties import buyers_own_out_of_reach
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.lxd.registry import registered_cluster_ids
@@ -46,6 +47,19 @@ from app.services.migration_fence import (
 )
 
 logger = logging.getLogger(__name__)
+activity_logger = get_activity_logger()
+
+
+def _record(action: str, organization_id: int, **fields: Any) -> None:
+    """One activity row about an organization, readable by an Administrator and by whoever did it.
+
+    important: a cluster goes into the details, never `target_host`. As the host it would show another
+    party on a shared cluster who else holds it.
+    """
+    activity_logger.log_activity(
+        action=action, target_type="organization", target_id=str(organization_id),
+        **{"target_organization_id": organization_id, **fields},
+    )
 
 router = APIRouter(
     prefix="/organizations",
@@ -272,6 +286,7 @@ async def create_organization(
         description=body.description,
         created_by=user.email,
     )
+    _record("organization.create", org.id, details={"name": org.name, "slug": org.slug})
     return _org_to_response(org, user.email)
 
 
@@ -289,9 +304,21 @@ async def update_organization(
     if not await user_runs_org(db, org_id, user.email, role):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
 
+    current = await svc.get_organization(org_id)
+    if not current:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    before = {"name": current.name, "description": current.description}
     org = await svc.update_organization(org_id, name=body.name, description=body.description)
     if not org:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    after = {"name": org.name, "description": org.description}
+    changed = [field for field in after if after[field] != before[field]]
+    if changed:
+        _record(
+            "organization.update", org_id,
+            before_state={field: before[field] for field in changed},
+            after_state={field: after[field] for field in changed},
+        )
     return _org_to_response(org, user.email)
 
 
@@ -306,6 +333,10 @@ async def delete_organization(
     org = await svc.get_organization(org_id)
     if org is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    gone = {
+        "name": org.name, "slug": org.slug, "source": org.source, "members": len(org.members),
+        "clusters": sorted(binding.cluster_id for binding in org.clusters),
+    }
     async with _guard_organization_write(db, org_id):
         # Migration records keep their organization (RESTRICT foreign keys), so an organization
         # with any is refused up front with the reason instead of failing in the database.
@@ -330,6 +361,8 @@ async def delete_organization(
             ) from exc
         if not deleted:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    # The journal's organization column is a foreign key, and this organization no longer exists.
+    _record("organization.delete", org_id, target_organization_id=None, details=gone)
     # The organization's tenant policies, members and bindings went with it.
     try:
         get_cache_manager().invalidate_after_access_change()
@@ -586,6 +619,9 @@ async def bind_cluster(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
     _binding_changed(body.cluster_id)
+    _record("organization.cluster.bind", org_id, details={
+        "cluster_id": body.cluster_id, "binding_kind": binding_kind(binding.registered_by, binding.granted_by, None),
+    })
     return ClusterBindingResponse.model_validate(binding)
 
 
@@ -678,6 +714,8 @@ async def unbind_cluster(
         if not await user_runs_org(db, org_id, user.email, role, cluster_id=cluster_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
 
-        if not await svc.unbind_cluster(org_id, cluster_id):
+        kind = await svc.binding_kind(org_id, cluster_id)
+        if kind is None or not await svc.unbind_cluster(org_id, cluster_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster binding not found")
     _binding_changed(cluster_id)
+    _record("organization.cluster.unbind", org_id, details={"cluster_id": cluster_id, "binding_kind": kind})

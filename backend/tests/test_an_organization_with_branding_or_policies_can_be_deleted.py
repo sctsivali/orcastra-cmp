@@ -104,7 +104,7 @@ async def test_the_delete_route_clears_what_the_removed_grants_shaped(monkeypatc
             pass
 
         async def get_organization(self, _org_id: int) -> object:
-            return object()
+            return SimpleNamespace(name="Team", slug="team", source="local", members=[], clusters=[])
 
         async def migration_history(self, _org_id: int) -> tuple[int, int]:
             return (0, 0)
