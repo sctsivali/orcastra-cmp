@@ -162,6 +162,14 @@ def _safe_vault_url(vault_addr: str, path: str) -> str:
 
 
 
+def vault_document_missing(exc: BaseException) -> bool:
+    """True when `exc` is, or was raised from, Vault answering that a document does not exist."""
+    from app.core.lxd_errors import first_behind
+
+    failure = first_behind(exc, (VaultClientError,))
+    return failure is not None and failure.status_code == 404
+
+
 class VaultClient:
     """Synchronous Vault client for KV secrets, PKI and certificate operations."""
     

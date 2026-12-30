@@ -33,7 +33,7 @@ from app.models.schemas import (
 from app.core.config import get_settings
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking, run_peer_read
 from app.core.lxd_errors import log_lxd_failure, lxd_offload_error
-from app.core.vault_client import get_vault_client
+from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core import vault_probe
 from app.core.registry_guard import require_known_registry, vault_unavailable_error
 from app.services.lxd_cert_manager import ConnectionProbe, LXDCertificateManager, LXDCertManagerError
@@ -1890,6 +1890,10 @@ async def regenerate_certificate(
         )
 
     except LXDCertManagerError as e:
+        if vault_document_missing(e):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=f"Cluster {cluster_id} not found"
+            ) from e
         logger.error(f"Failed to regenerate certificate for {cluster_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -17,7 +17,7 @@ from functools import partial
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional, List, Dict, Any, Awaitable, Callable, FrozenSet, NamedTuple, Tuple, Type, TypeVar, Union
 from fastapi import APIRouter, HTTPException, Depends, Query, Header, Request, Response
-from pydantic import AwareDatetime, BaseModel, Field, SecretStr, StringConstraints, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, StringConstraints, TypeAdapter, ValidationError, field_validator
 import requests
 from pylxd.exceptions import LXDAPIException
 
@@ -208,7 +208,7 @@ from app.core.org_scope import (
 from app.core import swr
 from app.core.cache import CAPACITY_GENERATION_KIND, get_cache_manager, get_resource_list_generation
 from app.core.swr import Built
-from app.core.vault_client import get_vault_client
+from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core.config import get_settings
 from app.core.database import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7063,7 +7063,12 @@ async def refresh_organizations(
             vault_client.vault_read, f"secret/data/{VAULT_INTEGRATIONS_PATH}/api_keys/{api_key_id}/secret"
         )
         secret_hash = secret_data.get("hash", "")
-    except Exception:
+    except Exception as e:
+        if vault_document_missing(e):
+            raise HTTPException(status_code=409, detail={
+                "error": "key_secret_missing",
+                "message": "This API key has no stored secret. Rotate its secret, then trigger a sync from the external app.",
+            }) from e
         raise HTTPException(status_code=500, detail="Could not read API key credentials")
 
     # important: only a URL the key's current secret stored. One stored with a secret a rotation has
@@ -7106,7 +7111,12 @@ async def refresh_organizations(
     if not orgs_data:
         return {"message": "No organizations returned from external app", "organizations_synced": 0}
 
-    sync_orgs = [SyncOrganization(**o) for o in orgs_data]
+    try:
+        sync_orgs = TypeAdapter(List[SyncOrganization]).validate_python(orgs_data)
+    except ValidationError as e:
+        # The count only: the body is the external app's content.
+        logger.error("External app answered with %d organization fields the dashboard cannot read", e.error_count())
+        raise HTTPException(status_code=502, detail="External app returned an unreadable answer") from None
     synced = await _upsert_synced_organizations(db, sync_orgs, api_key_id)
 
     return {
