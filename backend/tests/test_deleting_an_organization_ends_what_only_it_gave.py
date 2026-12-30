@@ -83,6 +83,21 @@ async def test_whoever_created_it_without_a_member_row_loses_theirs_too(store, r
     assert store.revoked("oak_creator")
 
 
+async def test_whoever_registered_its_cluster_loses_theirs_though_no_longer_a_member(store, role, audits) -> None:  # noqa: F811
+    """The registration alone kept their key working, and it goes with the organization."""
+    db = await _world()
+    binding = (await db.execute(select(OrganizationCluster).where(
+        OrganizationCluster.organization_id == LOCAL, OrganizationCluster.cluster_id == "lab",
+    ))).scalar_one()
+    binding.registered_by = ASKER
+    await db.commit()
+    store.key("oak_registrant", "lab")
+    await _deleted(db)
+    await _swept(db)
+
+    assert store.revoked("oak_registrant")
+
+
 async def test_the_address_that_synced_an_organization_is_not_one_of_its_people(store, role, audits) -> None:  # noqa: F811
     db = await _world()
     (await db.get(Organization, SYNCED)).created_by = ASKER

@@ -179,6 +179,16 @@ def _access_prefix() -> str:
     return CLUSTER_ACCESS_PREFIX
 
 
+def _registration_actions() -> frozenset:
+    from app.services.activity_catalogue import REGISTRATION_ACTIONS
+
+    return REGISTRATION_ACTIONS
+
+
+def _is_for_the_side_that_runs_it(action: Optional[str]) -> bool:
+    return str(action or "").startswith(_access_prefix()) or action in _registration_actions()
+
+
 def log_text_match(model: Any, needle: str) -> Any:
     """A search over log messages. A Tenant's covers only the text a Tenant reads, or a search would
     confirm what the presenter removed. `wording.is_provider_text` is the Python form of the rule."""
@@ -199,15 +209,20 @@ def _is_own(model: Any, caller_email: str) -> Any:
 def log_conditions(model: Any, *, caller_email: Optional[str]) -> List[Any]:
     """WHERE terms for `cluster_log`. A host-less row (identity, settings, an access denial) and
     a My Keys row reach only Admin and their own actor; the dashboard's own connections to a cluster
-    reach Admin alone. A cluster access row names who asked and who answered, so past its actor it
-    reaches only a side that holds the whole cluster."""
+    reach Admin alone. A cluster access row names who asked and who answered, and a registration row
+    who registered it and where it is, so past its actor each reaches only a side that holds the whole
+    cluster."""
     if get_current_allowed_clusters() is None:
         return []
     not_a_key_row = or_(model.resource_type.is_(None), model.resource_type.notin_(KEY_RESOURCE_TYPES))
     scoped = and_(not_a_key_row, *_scope_conditions(model, system_cluster_rows=True))
     not_a_connection = or_(model.action.is_(None), model.action.notin_(sorted(_connection_actions())))
     not_about_access = or_(
-        model.action.is_(None), ~model.action.startswith(_access_prefix(), autoescape=True),
+        model.action.is_(None),
+        and_(
+            ~model.action.startswith(_access_prefix(), autoescape=True),
+            model.action.notin_(sorted(_registration_actions())),
+        ),
         model.cluster_id.in_(sorted(_whole_clusters())),
     )
     if not caller_email:
@@ -262,7 +277,7 @@ def log_is_visible(row: Mapping[str, Any], *, caller_email: Optional[str]) -> bo
     is_own = bool(caller_email and actor) and str(actor).lower() == caller_email.lower()
     if row.get("resource_type") in KEY_RESOURCE_TYPES:
         return is_own
-    if str(row.get("action") or "").startswith(_access_prefix()) and not is_own:
+    if _is_for_the_side_that_runs_it(row.get("action")) and not is_own:
         if row.get("cluster_id") not in _whole_clusters():
             return False
     if row.get("cluster_id") is None:

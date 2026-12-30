@@ -205,7 +205,8 @@ class OrganizationService:
         return True
 
     async def _everybody_in(self, org: Organization) -> list[ended_access.Left]:
-        """Its members as they are now, and whoever created it, who runs it without a member row."""
+        """Its members as they are now, whoever created it, who runs it without a member row, and whoever
+        registered one of its clusters: that alone keeps a former member's key working on it."""
         people: list[ended_access.Left] = [
             (org.id, email, joined_at)
             for email, joined_at in (await self.db.execute(
@@ -216,6 +217,10 @@ class OrganizationService:
         # An organization OrcaHub manages was created by the sync, not by somebody who runs it.
         if org.source != "orcahub" and org.created_by:
             people.append((org.id, org.created_by, org.created_at))
+        people += [
+            (org.id, binding.registered_by, binding.registered_at)
+            for binding in org.clusters if binding.registered_by
+        ]
         return people
 
     # ------------------------------------------------------------------

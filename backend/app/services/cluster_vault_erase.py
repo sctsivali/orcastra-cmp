@@ -8,8 +8,10 @@ it alone decides whether a document is gone.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, Callable, List, Sequence
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,13 @@ async def _delete_each(delete: Callable[[str], Any], folder: str, names: Sequenc
     # on the way out.
     executor = ThreadPoolExecutor(max_workers=max(1, len(names)))
     try:
-        calls = {name: loop.run_in_executor(executor, delete, f"{folder}/{name}") for name in names}
+        # One copy of the context per call: a copy cannot be entered by two threads at once.
+        calls = {
+            name: loop.run_in_executor(
+                executor, partial(contextvars.copy_context().run, delete, f"{folder}/{name}")
+            )
+            for name in names
+        }
         await asyncio.wait(calls.values(), timeout=BATCH_SECONDS)
     finally:
         executor.shutdown(wait=False)

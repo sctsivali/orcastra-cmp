@@ -348,6 +348,8 @@ CONNECTION_ACTIONS = frozenset({
 })
 # Who asked for a cluster and who answered (services/cluster_access).
 CLUSTER_ACCESS_PREFIX = "cluster.access."
+# Who brought a cluster in or pinned its certificate again, with the server's address.
+REGISTRATION_ACTIONS = frozenset({"cluster.register", "cluster.server_certificate.repin"})
 # What the dashboard does underneath a request. The request has a record of its own, so these are
 # left out of a person's own activity.
 PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({

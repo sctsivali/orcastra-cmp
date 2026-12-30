@@ -121,7 +121,19 @@ async def preview_end(db: AsyncSession, organization_id: int, cluster_id: str) -
 
 
 async def end_purchase(db: AsyncSession, organization_id: int, cluster_id: str) -> PurchaseEnd:
-    """Remove the access the purchase gives on this cluster. Safe to repeat: then nothing is left to remove."""
+    """Remove the access the purchase gives on this cluster. Safe to repeat: then nothing is left to remove.
+
+    important: one policy serves a project on every cluster, and a purchase on another cluster holds
+    another lock. Its policies are held here before their rules are read, so a rule being added elsewhere
+    is either seen, and the policy stays, or waits.
+    """
+    from app.models.db_models import TenantAccessPolicy
+
+    await db.execute(
+        select(TenantAccessPolicy.id)
+        .where(TenantAccessPolicy.organization_id == organization_id, TenantAccessPolicy.source == "orcahub")
+        .order_by(TenantAccessPolicy.id).with_for_update()
+    )
     purchase, rule_ids, policy_ids = await _purchase(db, organization_id, cluster_id)
     await _remove(db, rule_ids, policy_ids)
     await db.commit()
