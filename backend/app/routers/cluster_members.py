@@ -228,7 +228,7 @@ def _member_of(record: Dict[str, Any], name: str) -> ClusterMember:
         architecture=record.get("architecture"),
         failure_domain=record.get("failure_domain", "default"),
         description=record.get("description"),
-        groups=record.get("groups", [])
+        groups=record.get("groups") or [],
     )
 
 

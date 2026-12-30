@@ -8132,13 +8132,18 @@ async def _write_synced_policy(
     await db.execute(
         delete(TenantPolicyRule).where(TenantPolicyRule.policy_id == policy.id)
     )
+    # A scope sent twice is one rule with the permissions of both.
+    scopes: Dict[tuple, List[str]] = {}
     for rule_data in sync_policy.rules:
+        scope = (rule_data.cluster_id, rule_data.project_name, rule_data.instance_name)
+        scopes[scope] = list(dict.fromkeys([*scopes.get(scope, []), *rule_data.permissions]))
+    for (cluster_id, project_name, instance_name), permissions in scopes.items():
         db.add(TenantPolicyRule(
             policy_id=policy.id,
-            cluster_id=rule_data.cluster_id,
-            project_name=rule_data.project_name,
-            instance_name=rule_data.instance_name,
-            permissions=rule_data.permissions,
+            cluster_id=cluster_id,
+            project_name=project_name,
+            instance_name=instance_name,
+            permissions=permissions,
         ))
     # The branding link a provision makes, for an organization only ever synced (fill-only).
     sold_on = next((r.cluster_id for r in sync_policy.rules if r.cluster_id and r.cluster_id != "*"), None)

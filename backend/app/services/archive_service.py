@@ -74,6 +74,9 @@ class ArchiveService:
             raise ArchiveServiceError(
                 f"OpenSearch connection error: {exc}"
             ) from exc
+        except ValueError as exc:
+            # A proxy or a login page in front of it answers 200 with something else.
+            raise ArchiveServiceError(f"OpenSearch {method} {path} did not answer with JSON") from exc
 
     async def _get(self, path: str, **kw: Any) -> Dict[str, Any]:
         return await self._request("GET", path, **kw)

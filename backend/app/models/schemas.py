@@ -1995,6 +1995,13 @@ class TagCategoryUpdate(BaseModel):
     sort_order: Optional[int] = None
     is_active: Optional[bool] = None
 
+    @field_validator("name")
+    @classmethod
+    def _keeps_a_name(cls, value: Optional[str]) -> str:
+        if value is None:
+            raise ValueError("A category needs a name. Leave it out to keep the present one.")
+        return value
+
 
 class TagCategoryResponse(TagCategoryBase):
     """Response schema for tag category."""

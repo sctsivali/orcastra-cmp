@@ -13,7 +13,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import List, Optional, Set
 
 from fastapi import APIRouter, HTTPException, Depends, status
 from pydantic import BaseModel, Field, field_validator
@@ -449,6 +449,22 @@ def _refuse_a_project_the_caller_cannot_see(rule) -> None:
         )
 
 
+def _refuse_repeated_rules(rules: List[PolicyRuleCreate]) -> None:
+    """One rule per cluster, project and instance: two would leave it open which permissions count."""
+    seen: Set[tuple] = set()
+    for rule in rules:
+        scope = (rule.cluster_id, rule.project_name, rule.instance_name)
+        if scope in seen:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Two rules cover instance '{rule.instance_name}' in project '{rule.project_name}' on "
+                    f"cluster '{rule.cluster_id}'. Combine their permissions into one rule."
+                ),
+            )
+        seen.add(scope)
+
+
 @asynccontextmanager
 async def _guard_rules_mutation(
     rules: List[object],
@@ -596,6 +612,7 @@ async def create_policy(
     result = await db.execute(org_cluster_stmt)
     org_cluster_ids = set(result.scalars().all())
 
+    _refuse_repeated_rules(body.rules)
     for rule in body.rules:
         if rule.cluster_id not in org_cluster_ids:
             raise HTTPException(
@@ -645,6 +662,7 @@ async def create_policy(
         await db.commit()
         await db.refresh(policy)
     _invalidate_acl_caches()
+    forget_purchase_bounds({rule.cluster_id for rule in body.rules})
 
     logger.info(f"Policy '{body.name}' created by {user.email} in org {org.slug}")
     return await _policy_to_response(policy)
@@ -720,6 +738,7 @@ async def update_policy(
     await _verify_org_access(user, policy.organization_id, db, require_write=True)
     await _require_shown(policy, user, db)
     if body.rules is not None:
+        _refuse_repeated_rules(body.rules)
         await _refuse_rules_a_purchase_does_not_pay_for(
             db, user, policy.organization_id, [r.cluster_id for r in body.rules],
         )
@@ -748,7 +767,9 @@ async def update_policy(
         if body.is_default is not None:
             policy.is_default = body.is_default
 
+        ruled: Set[str] = set()
         if body.rules is not None:
+            ruled = {rule.cluster_id for rule in [*policy.rules, *body.rules]}
             allowed_clusters = get_current_allowed_clusters()
             org_cluster_stmt = select(OrganizationCluster.cluster_id).where(
                 OrganizationCluster.organization_id == policy.organization_id
@@ -785,6 +806,7 @@ async def update_policy(
         await db.commit()
         await db.refresh(policy)
     _invalidate_acl_caches()
+    forget_purchase_bounds(ruled)
 
     logger.info(f"Policy '{policy.name}' (id={policy_id}) updated by {user.email}")
     return await _policy_to_response(policy)

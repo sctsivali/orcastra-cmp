@@ -21,6 +21,7 @@ from app.core.dependencies import (
 )
 from app.core.error_sanitizer import sanitize_error
 from app.core.lxd_names import LXD_NAME_DESCRIPTION, LXD_NAME_PATTERN
+from app.core.outage import cause_of
 from app.core.org_scope import (
     org_scope_dependency,
     verify_instance_view_access,
@@ -206,6 +207,9 @@ def _raise_service_error(exc: BaseException, host: str) -> None:
             status_code=503,
             detail=f"Could not read the instance specification from {host}.",
         ) from exc
+    if cause_of(exc) is not None:
+        # An unreachable cluster or a call past its wall is no refusal; main.py names it.
+        raise exc
     raise HTTPException(status_code=400, detail=cluster_refusal_text(exc)) from exc
 
 
