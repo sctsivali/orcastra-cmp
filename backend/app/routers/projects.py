@@ -99,9 +99,9 @@ router = APIRouter(
 # Shared thread pool for blocking operations
 _projects_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="projects_")
 
-# The LXD project reader admits at most 10 blocking calls per worker. Keep fleet reads below
-# that ceiling so one cold fleet request cannot reject its own later clusters and so the
-# selected-cluster picker retains capacity while the fleet cache is rebuilding.
+# The LXD project reader admits a bounded number of blocking calls per worker. Keep one fleet list
+# well below that ceiling, so it cannot reject its own later clusters and leaves room for another
+# person's list and for the selected-cluster picker while the cache is rebuilding.
 _PROJECT_FLEET_BATCH_SIZE = 8
 _PROJECT_RESOURCE_WALL_SECONDS = 90.0
 _PROJECT_RESOURCE_MAX_IN_FLIGHT = 10

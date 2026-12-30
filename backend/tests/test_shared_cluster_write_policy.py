@@ -991,7 +991,7 @@ async def test_project_writes_use_bounded_per_cluster_executor(
 
     assert seen["timeout"] == lxd_projects_module._PROJECT_WRITE_WALL_SECONDS
     assert seen["executor"] is lxd_projects_module._projects_executor
-    assert seen["max_in_flight"] == lxd_projects_module._PROJECT_LIST_WORKERS
+    assert seen["max_in_flight"] == lxd_projects_module._PROJECT_WRITE_WORKERS
     assert seen["concurrency_key"] == HOST
     assert (
         seen["max_in_flight_per_key"]
