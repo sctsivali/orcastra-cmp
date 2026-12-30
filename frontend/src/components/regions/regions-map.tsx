@@ -17,6 +17,7 @@ import type { CountryAreas } from "@/lib/regions/country-areas";
 import { isWholeCountry } from "@/lib/regions/place";
 import { OfflineBasemap } from "./offline-basemap";
 import { CountryAreasLayer, countryAreaFor, focusBounds } from "./country-areas-layer";
+import { MapTeardown } from "./map-teardown";
 import { createClusterIcon, createCountryChip, createPopupContent, getRegionIcon } from "./map-icons";
 
 /** Repeated failures mean the endpoint is wrong or gone; one is a hiccup on a single tile. */
@@ -313,6 +314,7 @@ export default function RegionsMap({
       zoomControl={false}
       scrollWheelZoom={true}
     >
+      <MapTeardown />
       <MaxZoomSync maxZoom={maxZoom} />
 
       {/* important: before the basemap. Leaflet wires an attribution's removal only through
