@@ -1,7 +1,9 @@
 name: snap-publish
 
 # Upload the snaps a green snap.yml run built to the Snap Store's edge channel.
-# Trigger: push a tag snap-edge-<snap.yml run id>, e.g. git tag snap-edge-52065042228.
+# Trigger: push a tag snap-edge-<snap.yml run id> on the commit that run built, for example
+# git tag snap-edge-52065042228 <commit>. A run that failed, that belongs to another workflow or
+# that built another commit is refused, because installs update from the store by themselves.
 on:
   push:
     tags: ['snap-edge-*']
@@ -15,9 +17,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - id: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          set -euo pipefail
           id="${GITHUB_REF_NAME#snap-edge-}"
           case "$id" in ''|*[!0-9]*) echo "tag must be snap-edge-<run id>"; exit 1 ;; esac
+          read -r path conclusion sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
+            --jq '[.path, .conclusion // "unfinished", .head_sha] | join(" ")')
+          refuse() { echo "::error::run $id is not published: $1"; exit 1; }
+          [ "${path%@*}" = .github/workflows/snap.yml ] || refuse "it ran $path"
+          [ "$conclusion" = success ] || refuse "it is $conclusion, not green"
+          [ "$sha" = "$GITHUB_SHA" ] || refuse "it built $sha and the tag is on $GITHUB_SHA"
           echo "run_id=$id" >>"$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:

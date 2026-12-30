@@ -5,9 +5,12 @@ name: snap
 # Nothing is published to the Snap Store.
 on:
   push:
-    branches: [feature/snap-poc]
+    branches: [orcastra-mini, 'feature/snap-**']
     paths: ['snap/**', '.github/workflows/snap.yml', '.github/snap-ci/**', 'backend/**', 'frontend/**', 'mini/**']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: snap-${{ github.ref }}
