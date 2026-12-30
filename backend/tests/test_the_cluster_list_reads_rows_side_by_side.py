@@ -10,7 +10,6 @@ dead clusters and clears the verdict on success, so the list reports the verdict
 """
 
 import threading
-import time
 from types import SimpleNamespace
 from typing import Any, List
 
@@ -36,7 +35,7 @@ class _CertManager:
 
     def get_cluster_info(self, cluster_id: str, include_cert_content: bool = False) -> dict:
         return {
-            "metadata": {"endpoint": f"https://{cluster_id}:8443", "display_name": cluster_id},
+            "metadata": {"endpoint": f"https://{cluster_id}:8443", "display_name": f"{cluster_id} display"},
             "certificate": {"has_certificate": True, "common_name": "orcastra"},
         }
 
@@ -117,7 +116,7 @@ def test_rows_are_built_side_by_side_off_the_event_loop(client, monkeypatch) -> 
     together = threading.Barrier(6, timeout=10)
     broken: List[str] = []
 
-    def slow_row(cluster_id: str, cert_manager: Any, *, force: bool = False) -> ClusterInfo:
+    def slow_row(cluster_id: str, cert_manager: Any, *, force: bool = False, records: Any = None) -> ClusterInfo:
         threads.append(threading.get_ident())
         try:
             together.wait()
@@ -195,95 +194,141 @@ def test_a_cluster_this_worker_never_saw_fail_is_still_dialed_once(client, conne
     assert rows[DEAD]["status"] == ClusterStatus.OFFLINE.value
 
 
-def test_a_row_that_outlives_its_budget_does_not_hold_the_list(client, monkeypatch) -> None:
+class _Cache:
+    def __init__(self) -> None:
+        self.entries: dict = {}
+        self.writes: List[Any] = []
+
+    def get(self, namespace: str, key: str) -> Any:
+        return self.entries.get(key)
+
+    def set(self, namespace: str, key: str, value: Any, ttl: int = 0) -> None:
+        self.entries[key] = value
+        self.writes.append((value, ttl))
+
+
+@pytest.fixture
+def cache(monkeypatch: pytest.MonkeyPatch) -> _Cache:
     from app.routers import cluster_registration as module
 
-    real_row = module._cluster_info_blocking
-    # The hung row is held until the list has answered, so "the list did not wait for it" is
-    # checked as an order of events, which a busy runner cannot stretch.
+    held = _Cache()
+    monkeypatch.setattr("app.core.cache.get_cache_manager", lambda: held)
+    monkeypatch.setattr(module, "get_resource_list_generation", lambda *_args, **_kwargs: 1)
+    return held
+
+
+@pytest.fixture
+def silent(monkeypatch: pytest.MonkeyPatch, connections: _ConnectionManager) -> threading.Event:
+    """DEAD accepts the connection and never answers until the event is set."""
+    from app.routers import cluster_registration as module
+    from app.services.lxd import fanout
+
+    monkeypatch.setattr(fanout, "_late", type(fanout._late)())
     release = threading.Event()
-    finished = threading.Event()
 
-    def hung_row(cluster_id: str, cert_manager: Any, *, force: bool = False) -> Any:
-        if cluster_id == DEAD:
-            # The thread outlives the request, so it must not reach the real service afterwards.
-            release.wait(10)
-            finished.set()
-            return None
-        return real_row(cluster_id, cert_manager, force=force)
+    def connect(cluster_id: str, **kwargs: Any) -> Any:
+        release.wait(10)
+        raise ConnectionError("read timed out")
 
-    monkeypatch.setattr(module, "_cluster_info_blocking", hung_row)
-    monkeypatch.setattr(module, "_CLUSTER_ROW_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(connections, "connect_with_vault_cert", connect)
+    monkeypatch.setattr(module, "_CLUSTER_ROW_TIMEOUT_SECONDS", 0.3)
+    yield release
+    release.set()
 
-    try:
-        rows = _rows(client)
-        assert not finished.is_set(), "the list waited for the hung row"
-    finally:
-        release.set()
 
+def test_the_wall_is_short_enough_for_a_page(client) -> None:
+    from app.routers import cluster_registration as module
+
+    assert module._CLUSTER_ROW_TIMEOUT_SECONDS <= 8
+    assert module._CLUSTER_DETAIL_PROBE_SECONDS <= 15
+
+
+def test_a_silent_cluster_keeps_its_registered_name_and_address(client, silent, cache) -> None:
+    """The answer leaves while the check is still running: its thread is released only after."""
+    body = client.get("/clusters").json()
+
+    assert not silent.is_set()
+    rows = {row["cluster_id"]: row for row in body["clusters"]}
+    assert body["late_nodes"] == [DEAD]
+    assert rows[DEAD]["display_name"] == f"{DEAD} display"
+    assert rows[DEAD]["endpoint"] == f"https://{DEAD}:8443"
     assert rows[DEAD]["status"] == ClusterStatus.ERROR.value
-    assert "did not finish in time" in rows[DEAD]["error_message"]
+    assert "slow to answer" in rows[DEAD]["error_message"]
     assert rows[LIVE]["status"] == ClusterStatus.ONLINE.value
 
 
-def test_a_list_with_an_unfinished_row_is_never_cached(client, monkeypatch) -> None:
+def test_a_list_waiting_on_a_cluster_is_kept_for_seconds_only(client, silent, cache) -> None:
+    from app.services.lxd.fanout import LATE_FRESH_SECONDS
+
+    client.get("/clusters")
+
+    assert [envelope["s"] for envelope, _ttl in cache.writes] == [LATE_FRESH_SECONDS]
+
+
+def test_the_late_status_fills_in_without_another_dial(monkeypatch, silent, cache, connections) -> None:
+    """The check that outlived the answer ends, and the rebuilt list carries its verdict."""
+    import asyncio
+
+    from app.core import swr
     from app.routers import cluster_registration as module
 
-    class _Cache:
-        def __init__(self) -> None:
-            self.writes: List[str] = []
+    import app.services.lxd_service as lxd_service_module
 
-        def get(self, namespace: str, key: str) -> Any:
-            return None
+    monkeypatch.setattr(
+        lxd_service_module, "get_lxd_service", lambda: SimpleNamespace(connection_manager=connections)
+    )
+    monkeypatch.setattr(module, "apply_cluster_filter", lambda ids: ids)
+    dials: List[str] = []
+    waiting = connections.connect_with_vault_cert
 
-        def set(self, namespace: str, key: str, value: Any, ttl: int = 0) -> None:
-            self.writes.append(key)
+    def connect(cluster_id: str, **kwargs: Any) -> Any:
+        dials.append(cluster_id)
+        return waiting(cluster_id, **kwargs)
 
-    cache = _Cache()
-    monkeypatch.setattr("app.core.cache.get_cache_manager", lambda: cache)
-    monkeypatch.setattr(module, "get_resource_list_generation", lambda *_args, **_kwargs: 1)
-    real_row = module._cluster_info_blocking
+    monkeypatch.setattr(connections, "connect_with_vault_cert", connect)
 
-    def hung_row(cluster_id: str, cert_manager: Any, *, force: bool = False) -> Any:
-        if cluster_id == DEAD:
-            time.sleep(1.0)
-            return None
-        return real_row(cluster_id, cert_manager, force=force)
+    async def scenario() -> Any:
+        first = await module.list_clusters(cert_manager=_CertManager(), fresh=False)
+        assert first.late_nodes == [DEAD]
+        silent.set()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if len(cache.writes) > 1 and not swr._refreshing:
+                break
+        return await module.list_clusters(cert_manager=_CertManager(), fresh=False)
 
-    monkeypatch.setattr(module, "_cluster_info_blocking", hung_row)
-    monkeypatch.setattr(module, "_CLUSTER_ROW_TIMEOUT_SECONDS", 0.2)
+    second = asyncio.run(scenario())
 
-    assert _rows(client)[DEAD]["status"] == ClusterStatus.ERROR.value
+    rows = {row.cluster_id: row for row in second.clusters}
+    assert second.late_nodes == []
+    assert rows[DEAD].status == ClusterStatus.OFFLINE
+    assert dials == [DEAD]
+
+
+def test_a_list_with_a_refused_row_is_never_cached(client, monkeypatch, cache) -> None:
+    """A full pool refuses the row before anything is read, which says nothing about the cluster."""
+    from app.routers import cluster_registration as module
+
+    monkeypatch.setattr(module, "_CLUSTER_ROW_MAX_IN_FLIGHT", 0)
+
+    rows = _rows(client)
+
+    assert "did not finish in time" in rows[LIVE]["error_message"]
     assert cache.writes == []
 
     # The same read with every row answered is cached as before.
-    monkeypatch.setattr(module, "_cluster_info_blocking", real_row)
+    monkeypatch.setattr(module, "_CLUSTER_ROW_MAX_IN_FLIGHT", 64)
     _rows(client)
     assert len(cache.writes) == 1
 
 
-def test_a_finished_list_is_fresh_for_thirty_seconds(client, monkeypatch) -> None:
+def test_a_finished_list_is_fresh_for_thirty_seconds(client, cache) -> None:
     """A cluster going down shows in the list within about 35 s.
 
     A recovery clears the cached list at once and a failure does not, so a cluster that stops
     answering reads online until the entry ages out; the fresh window bounds that delay.
     """
     from app.core.swr import SWR_MAX_STALE_SECONDS
-    from app.routers import cluster_registration as module
-
-    class _Cache:
-        def __init__(self) -> None:
-            self.writes: List[Any] = []
-
-        def get(self, namespace: str, key: str) -> Any:
-            return None
-
-        def set(self, namespace: str, key: str, value: Any, ttl: int = 0) -> None:
-            self.writes.append((value, ttl))
-
-    cache = _Cache()
-    monkeypatch.setattr("app.core.cache.get_cache_manager", lambda: cache)
-    monkeypatch.setattr(module, "get_resource_list_generation", lambda *_args, **_kwargs: 1)
 
     _rows(client)
 

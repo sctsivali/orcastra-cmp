@@ -1508,6 +1508,8 @@ export interface ClusterAuthCheckResponse {
 export interface ClusterListResponse {
   clusters: ClusterInfo[];
   total: number;
+  /** Clusters whose status check is still running; a later answer carries their status. */
+  late_nodes?: string[];
   /** When the list was read; a cached answer keeps its read time. */
   collected_at?: string | null;
 }

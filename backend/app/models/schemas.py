@@ -1520,6 +1520,13 @@ class ClusterListResponse(BaseModel):
     """Response for listing all clusters."""
     clusters: List[ClusterInfo] = Field(..., description="List of registered clusters")
     total: int = Field(..., description="Total number of clusters")
+    late_nodes: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Clusters whose status check is still running. Their rows carry the registered name "
+            "and address; a later answer carries their status."
+        ),
+    )
     collected_at: Optional[datetime] = Field(
         None,
         description="When this list was read. A cached answer keeps the time of its read. None means unknown.",

@@ -39,6 +39,7 @@ from app.core.registry_guard import require_known_registry, vault_unavailable_er
 from app.services.lxd_cert_manager import ConnectionProbe, LXDCertificateManager, LXDCertManagerError
 from app.services.lxd.exceptions import LXDLocalStorageError
 from app.services.lxd.exceptions import LXDAuthorizationError
+from app.services.lxd.fanout import LATE_FRESH_SECONDS, LateRead, gather_clusters
 from app.core.dependencies import check_read_only_mode, require_admin, require_partner, require_tenant, AuthenticatedUser
 from app.core.cache import (
     NODES_STATUS_CACHE_KEY,
@@ -914,18 +915,52 @@ async def check_cluster_authentication(
         )
 
 
+def _row_without_status(cluster_id: str, message: str, record: Optional[Dict[str, Any]] = None) -> ClusterInfo:
+    """A list row whose live status is not known, with what its stored record says when it was read."""
+    metadata = (record or {}).get("metadata") or {}
+    certificate = (record or {}).get("certificate") or {}
+    # Only a stored `clustered` shows that the stored type came from the host (see below).
+    stored_clustered = metadata.get("clustered")
+    known_type = isinstance(stored_clustered, bool)
+    return ClusterInfo(
+        cluster_id=cluster_id,
+        display_name=metadata.get("display_name") or cluster_id,
+        endpoint=metadata.get("endpoint") or "unknown",
+        zone=metadata.get("zone"),
+        merchant_id=metadata.get("merchant_id"),
+        cluster_type=resolve_cluster_type(metadata.get("type"), None) if known_type else None,
+        clustered=resolve_clustered(stored_clustered, None),
+        status=ClusterStatus.ERROR,
+        has_certificate=bool(certificate.get("has_certificate")),
+        certificate_common_name=certificate.get("common_name"),
+        location=stored_location(cluster_id, metadata) if metadata else None,
+        error_message=message,
+    )
+
+
 def _cluster_info_blocking(
-    cluster_id: str, cert_manager: LXDCertificateManager, *, force: bool = False
+    cluster_id: str,
+    cert_manager: LXDCertificateManager,
+    *,
+    force: bool = False,
+    records: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[ClusterInfo]:
-    """One cluster list row. Blocking: run it through ``_get_cluster_info_async``.
+    """One cluster list row. Blocking: the list runs it on its own workers.
 
     Also adds connected clusters to the connection manager for later calls. Order: reuse the
     pooled connection; if this worker last saw the cluster fail, report that verdict (unless
     ``force``); otherwise reconnect with the Vault certificate, then fall back to a probe.
+
+    The stored record is read before the cluster is contacted and left in ``records``, so a list
+    that stops waiting for this row still knows the cluster's name and address.
     """
     try:
         from app.services.lxd_service import get_lxd_service
         from app.services.lxd import health as lxd_health
+
+        info = cert_manager.get_cluster_info(cluster_id)
+        if records is not None:
+            records[cluster_id] = info
 
         lxd_service = get_lxd_service()
         manager = lxd_service.connection_manager
@@ -962,8 +997,7 @@ def _cluster_info_blocking(
             # No pooled connection: reconnect with the Vault certificate.
             try:
                 cert_data = cert_manager.get_cluster_certificate(cluster_id)
-                info = cert_manager.get_cluster_info(cluster_id)
-                
+
                 # Keep the client this returns: reading its cached host_info below is how the
                 # type is resolved, and a second get_client would pay for another revalidation.
                 live_client = manager.connect_with_vault_cert(
@@ -986,9 +1020,6 @@ def _cluster_info_blocking(
                 # Fall back to a probe, which reports reachability and trust separately
                 probe = cert_manager.probe_connection(cluster_id)
                 connected, reachable, error_msg = probe.trusted, probe.reachable, probe.message
-        
-        # Get cluster info (may already be cached from above)
-        info = cert_manager.get_cluster_info(cluster_id)
         
         current_status, _reason_code, derived_message = derive_status(
             connected=connected, reachable=reachable, error=error_msg
@@ -1035,25 +1066,20 @@ def _cluster_info_blocking(
         # The text stays in the log. It is Vault's, pydantic's or a driver's and can carry paths
         # and stored values, and the row reaches every caller of the list.
         logger.warning(f"Failed to get info for cluster {cluster_id}: {e}")
-        return ClusterInfo(
-            cluster_id=cluster_id,
-            display_name=cluster_id,
-            endpoint="unknown",
-            cluster_type=None,
-            status=ClusterStatus.ERROR,
-            has_certificate=False,
-            error_message=_row_unreadable_message(e),
-        )
+        return _row_without_status(cluster_id, _row_unreadable_message(e))
 
 
 # Sized for a fleet's worth of rows at once. A row's own sockets carry (3, 8)s budgets, so the
-# wall cap below only bounds how long the list waits for a row, never a leaked thread.
+# walls below only bound how long a caller waits for a cluster, never a leaked thread.
 _cluster_list_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="cluster-list")
-_CLUSTER_ROW_TIMEOUT_SECONDS = 30.0
+# The list waits this long for its slowest cluster; that row then finishes in the background.
+_CLUSTER_ROW_TIMEOUT_SECONDS = 8.0
+_CLUSTER_DETAIL_PROBE_SECONDS = 15.0
 # The wall also counts time queued behind other lists' rows, so the queue is bounded too: past
 # this many rows in flight a row is refused at once rather than waiting out its wall.
 _CLUSTER_ROW_MAX_IN_FLIGHT = 64
 _ROW_UNFINISHED = "The status check did not finish in time. Refresh to try again."
+_ROW_LATE = "This cluster is slow to answer. Its status appears here when the check finishes."
 # How long a cluster list read stays fresh (see the build below).
 _LIST_FRESH_SECONDS = 30
 _ROW_UNREADABLE = "This cluster's record could not be read. The server log has the detail."
@@ -1191,38 +1217,6 @@ async def _read_cluster_record(cluster_id: str, cert_manager: LXDCertificateMana
             detail=GENERIC_SERVER_ERROR,
         ) from None
 
-async def _get_cluster_info_async(
-    cluster_id: str, cert_manager: LXDCertificateManager, *, force: bool = False
-) -> Optional[ClusterInfo]:
-    """Build one list row on a worker thread, so the rows are probed side by side.
-
-    The row build is blocking (pooled-client revalidation, Vault reads, a TLS connect). Awaited
-    inline, the rows would run one after another on the loop thread and stall the worker.
-    """
-    try:
-        return await run_blocking(
-            _cluster_info_blocking,
-            cluster_id,
-            cert_manager,
-            force=force,
-            timeout=_CLUSTER_ROW_TIMEOUT_SECONDS,
-            label=f"clusters.list[{cluster_id}]",
-            executor=_cluster_list_executor,
-            max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
-        )
-    except (BlockingTimeout, BlockingPoolFull) as exc:
-        logger.warning(f"Cluster {cluster_id} status read did not finish: {exc}")
-        return ClusterInfo(
-            cluster_id=cluster_id,
-            display_name=cluster_id,
-            endpoint="unknown",
-            cluster_type=None,
-            status=ClusterStatus.ERROR,
-            has_certificate=False,
-            error_message=_ROW_UNFINISHED,
-        )
-
-
 @router.get(
     "",
     response_model=ClusterListResponse,
@@ -1249,33 +1243,57 @@ async def list_clusters(
         # An unreadable registry with nothing known is not "no clusters registered".
         require_known_registry(cluster_ids)
 
-        # Rows are built in parallel. `force=fresh` is captured, so a background refresh (always
+        # Rows are built side by side. `force=fresh` is captured, so a background refresh (always
         # fresh=False) never forces a probe past the reachability breaker.
-        tasks = [
-            _get_cluster_info_async(cluster_id, cert_manager, force=fresh)
-            for cluster_id in cluster_ids
-        ]
-        clusters = await asyncio.gather(*tasks)
-
-        # Drop None rows defensively.
-        clusters = [c for c in clusters if c is not None]
+        records: Dict[str, Dict[str, Any]] = {}
+        rows = await gather_clusters(
+            cluster_ids,
+            lambda cluster_id: _cluster_info_blocking(
+                cluster_id, cert_manager, force=fresh, records=records
+            ),
+            executor=_cluster_list_executor,
+            label="clusters.list",
+            memo_key="clusters",
+            generation=lambda: get_resource_list_generation(cache, "clusters"),
+            wall=_CLUSTER_ROW_TIMEOUT_SECONDS,
+            keep=_LIST_FRESH_SECONDS,
+            max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
+        )
+        clusters: List[ClusterInfo] = []
+        late: List[str] = []
+        finished = True
+        for cluster_id, row in zip(cluster_ids, rows):
+            if isinstance(row, LateRead):
+                late.append(cluster_id)
+                row = _row_without_status(cluster_id, _ROW_LATE, records.get(cluster_id))
+            elif isinstance(row, (BlockingTimeout, BlockingPoolFull)):
+                logger.warning("Cluster %s status read did not finish: %s", cluster_id, row)
+                finished = False
+                row = _row_without_status(cluster_id, _ROW_UNFINISHED, records.get(cluster_id))
+            elif isinstance(row, BaseException):
+                raise row
+            if row is not None:
+                clusters.append(row)
 
         response = ClusterListResponse(
             clusters=clusters,
             total=len(clusters),
+            late_nodes=late,
             collected_at=datetime.now(timezone.utc),
         )
 
-        # important: a row that did not finish says nothing about its cluster. Cached, it would
-        # show every reader of this scope an error row for the whole TTL.
-        finished = not any(c.error_message == _ROW_UNFINISHED for c in clusters)
-        if not finished:
-            logger.info("Not caching clusters list: a row did not finish in time")
         # Fresh for 30 s. A recovery clears this list at once but a failure does not, so a longer
         # TTL would show a downed cluster online until the entry aged out. Past 30 s a read is
         # served stale and refreshed in the background, so an open page shows the change on its
         # next look.
-        return Built(value=response, body=response.model_dump(), fresh_for=_LIST_FRESH_SECONDS if finished else None)
+        # important: a row that was refused a worker says nothing about its cluster, so that list
+        # is not kept at all. A late row is kept for seconds: its read is still running, and the
+        # list is rebuilt when it ends.
+        fresh_for: Optional[int] = LATE_FRESH_SECONDS if late else _LIST_FRESH_SECONDS
+        if not finished:
+            logger.info("Not caching clusters list: a row was refused a worker")
+            fresh_for = None
+        return Built(value=response, body=response.model_dump(), fresh_for=fresh_for)
 
     try:
         # e1: the stale-while-revalidate envelope, with collected_at in the body.
@@ -1393,7 +1411,7 @@ async def get_cluster(
                 _cluster_live_state_blocking,
                 cluster_id,
                 cert_manager,
-                timeout=_CLUSTER_ROW_TIMEOUT_SECONDS,
+                timeout=_CLUSTER_DETAIL_PROBE_SECONDS,
                 label=f"clusters.detail[{cluster_id}].probe",
                 executor=_cluster_list_executor,
                 max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
