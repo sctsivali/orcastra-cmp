@@ -39,7 +39,7 @@ const OWNERS = ['OverflowText', 'CopyableText', 'OverflowCell', 'Tooltip', 'Tool
 // components/sidebar/session-menu-items.tsx clips a nav label inside a Radix menu, where roving
 // focus makes a nested button unreachable; components/ui/select.tsx keeps Radix's trigger
 // contract, without which every form row grows with its content.
-const CSS_TRUNCATION_BASELINE = 31;
+const CSS_TRUNCATION_BASELINE = 29;
 
 // Array previews that show the first N and are not id-shaped, so rule 1e skips them. The four
 // counted are legitimate: avatar initials from a name and from an email, the 63-character LXD

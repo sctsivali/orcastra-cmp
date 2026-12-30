@@ -206,7 +206,7 @@ export function NodeStatusCard({ node, onViewDetails, onTagsUpdate }: NodeStatus
                 <h3 className="min-w-0 break-words font-semibold">{node.display_name || node.name}</h3>
               </div>
               {node.display_name && (
-                <p className="text-xs text-muted-foreground truncate">
+                <p className="break-words text-xs text-muted-foreground">
                   {node.name}
                 </p>
               )}
