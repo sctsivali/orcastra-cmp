@@ -67,6 +67,35 @@ async def test_a_cluster_out_of_time_is_named_and_the_rest_of_the_fleet_answers(
 
 
 @pytest.mark.asyncio
+async def test_a_chosen_cluster_is_read_alone(monkeypatch, scoped):
+    """The list for one cluster waited for the slowest cluster of the fleet, and for the registry."""
+    answers = {"mine": (["vm-mine"], True, True), "hung": BlockingTimeout("instance.inventory[hung]", 30.0)}
+    asked = []
+    run = _bounded(answers)
+
+    async def recorded(fn, *args, **kwargs):
+        asked.append(kwargs.get("label"))
+        return await run(fn, *args, **kwargs)
+
+    monkeypatch.setattr(instance_module, "run_blocking", recorded)
+
+    fleet = await _manager(answers).read_fleet_inventory("mine")
+
+    assert fleet == (["vm-mine"], ["mine"], [], {})
+    assert asked == ["instance.inventory[mine]"]
+
+
+@pytest.mark.asyncio
+async def test_a_chosen_cluster_out_of_time_is_named(monkeypatch, scoped):
+    answers = {"mine": BlockingTimeout("instance.inventory[mine]", 30.0)}
+    monkeypatch.setattr(instance_module, "run_blocking", _bounded(answers))
+
+    fleet = await _manager(answers).read_fleet_inventory("mine")
+
+    assert (fleet.vms, fleet.connected, fleet.incomplete, fleet.timed_out) == ([], [], ["mine"], {"mine": "inventory"})
+
+
+@pytest.mark.asyncio
 async def test_the_instance_pages_keep_refusing_a_list_with_a_hole_in_it(monkeypatch, scoped):
     answers = {"fast": (["vm-fast"], True, True), "hung": BlockingTimeout("instance.inventory[hung]", 30.0)}
     monkeypatch.setattr(instance_module, "run_blocking", _bounded(answers))

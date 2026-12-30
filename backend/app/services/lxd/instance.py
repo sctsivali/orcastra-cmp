@@ -1125,14 +1125,15 @@ class InstanceManager:
         logger.info(f"Fetched {len(all_vms)} VMs from {len(connected_nodes)} nodes")
         return all_vms, connected_nodes, incomplete_nodes
 
-    async def read_fleet_inventory(self) -> FleetInventory:
-        """The fleet's instances for the monitoring sweep, which reports rather than raises.
+    async def read_fleet_inventory(self, only: Optional[str] = None) -> FleetInventory:
+        """The fleet's instances for the monitoring sweep, which reports rather than raises. With
+        ``only``, that one cluster's, without asking the registry or any other cluster.
 
         A cluster whose read ran past the wall, or found the pool full, is named in
         ``timed_out`` and the other clusters' answer stands, so one hung cluster cannot cost the
         sweep its history point. Only a registry that cannot be read raises.
         """
-        node_names = await self._inventory_registry()
+        node_names = [only] if only else await self._inventory_registry()
         if not node_names:
             return FleetInventory([], [], [], {})
         all_vms, connected_nodes, incomplete_nodes, capacity_errors = await self._inventory_fan_out(

@@ -39,9 +39,10 @@ class _Service:
     def get_node_names(self):
         return ["nuc2", "nuc1"]
 
-    async def read_fleet_inventory(self):
+    async def read_fleet_inventory(self, only=None):
         # The instance list reads the fleet through this. It names a late cluster instead of
         # raising, which these doubles never produce.
+        self.only = only
         vms, connected, incomplete = await self.list_all_vms_with_failures()
         return FleetInventory(vms, connected, incomplete, {})
 
@@ -109,6 +110,14 @@ def test_an_exact_host_and_project_never_reads_the_fleet(monkeypatch):
     assert _names(response) == ["b", "c"]
     assert service.scoped_reads == [("nuc2", "qa-a")]
     assert service.fleet_reads == 0
+
+
+def test_a_chosen_cluster_reads_only_that_cluster(monkeypatch):
+    client, _, service = _client(monkeypatch)
+    assert _names(client.get("/instances?host=nuc2")) == ["a", "b", "c", "d"]
+    assert service.only == "nuc2"
+    client.get("/instances")
+    assert service.only is None
 
 
 def test_a_malformed_project_is_refused(monkeypatch):

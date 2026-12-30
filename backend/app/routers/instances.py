@@ -249,9 +249,9 @@ async def list_instances(
             # The fleet read names a cluster that ran past the inventory wall instead of failing
             # the whole fleet, so one slow cluster cannot turn every list into a 503. The late
             # cluster is in incomplete_nodes, so it lands in unreachable_nodes below and its rows
-            # are not claimed.
+            # are not claimed. A chosen cluster is the only one read, so no other can slow it down.
             all_vms, connected_nodes, incomplete_nodes, late = (
-                await lxd_service.read_fleet_inventory()
+                await lxd_service.read_fleet_inventory(host)
             )
     
         if host:

@@ -457,9 +457,9 @@ class LXDService:
         """One cluster's instances across every project, without a fleet fan-out."""
         return await self.instance_manager.list_node_instances(node_name)
 
-    async def read_fleet_inventory(self) -> FleetInventory:
-        """The monitoring sweep's fleet read; clusters that run out of time are listed."""
-        return await self.instance_manager.read_fleet_inventory()
+    async def read_fleet_inventory(self, only: Optional[str] = None) -> FleetInventory:
+        """The monitoring sweep's fleet read, or one cluster's; clusters that run out of time are listed."""
+        return await self.instance_manager.read_fleet_inventory(only)
 
     async def list_vms_in_project_with_failures(
         self,
