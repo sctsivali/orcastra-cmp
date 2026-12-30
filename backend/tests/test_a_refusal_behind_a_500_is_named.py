@@ -83,6 +83,12 @@ def test_a_refusal_is_answered_as_one(client, path, name) -> None:
         assert leak not in answer.text
 
 
+def test_a_name_that_is_taken_is_told_apart_from_a_resource_in_use(client) -> None:
+    taken, in_use = (client.post(f"/__qa_bare/{name}").json()["detail"] for name in ("lxd-exists", "lxd-in-use"))
+    assert taken == "The cluster already has a resource with this name."
+    assert "already has" not in in_use
+
+
 @pytest.mark.parametrize("path", ["__qa_wrapped", "__qa_bare"])
 @pytest.mark.parametrize("name", FAULTS)
 def test_a_fault_of_this_service_stays_a_500(client, path, name) -> None:

@@ -137,3 +137,25 @@ async def test_two_people_making_the_same_tag_share_it(service, monkeypatch) -> 
     assert (await service.get_or_create_tag("prod")).name == "prod"
     monkeypatch.undo()
     assert len((await service.db.execute(select(Tag.id))).all()) == 1
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+async def test_every_change_is_copied_to_the_cluster_and_its_failure_costs_nothing(service, monkeypatch, reachable) -> None:
+    copied: List[List[str]] = []
+
+    async def _copy(*_where: Any) -> bool:
+        copied.append(await _tags(service))
+        if not reachable:
+            raise OSError("no route")
+        return True
+
+    service.lxd_service = object()
+    monkeypatch.setattr(service, "_sync_tags_to_lxd", _copy)
+    first = await service.set_resource_tags(tags=["prod", "blue"], **VM)
+    assert await service.remove_tag_from_resource("blue", **VM)
+    last = await service.set_resource_tags(tags=[], **VM)
+    assert copied == [["blue", "prod"], ["prod"], []], "each time with what the resource holds then"
+    assert (first.success, first.synced_to_lxd, last.synced_to_lxd) == (True, reachable, reachable)
+
+    quiet = await service.set_resource_tags(tags=["prod"], sync_to_lxd=False, **VM)
+    assert len(copied) == 3 and quiet.synced_to_lxd is False

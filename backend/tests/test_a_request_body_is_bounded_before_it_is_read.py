@@ -5,6 +5,7 @@ account could make the backend hold a body of any size. The routes that stream a
 a guest check who is asking first, and keep their own, larger limits.
 """
 
+import base64
 import math
 import re
 from pathlib import Path
@@ -130,8 +131,8 @@ async def test_a_body_without_a_length_stops_at_the_cap(monkeypatch) -> None:
 
 async def test_a_declared_length_over_the_cap_is_refused_before_a_byte_is_read(monkeypatch) -> None:
     monkeypatch.setattr(body_limit, "request_body_limit", lambda: CAP)
-    seen = await _drive([(b"content-length", b"1001")], [b"x"])
-    assert seen == {"asked": 0, "held": 0, "status": 413}
+    for headers in ([(b"content-length", b"1001")], [(b"host", b"example.test"), (b"content-length", b"1001")]):
+        assert await _drive(headers, [b"x"]) == {"asked": 0, "held": 0, "status": 413}
 
 
 @pytest.mark.parametrize("length", [b"", b"abc", b"-5", b"9" * 5000, "²".encode("latin-1")])
@@ -165,6 +166,12 @@ def test_the_cap_holds_every_documented_request() -> None:
     assert cap >= text * 6 + body_limit.ENVELOPE_BYTES
     assert cap >= validation.MAX_BODY_BYTES
     assert cap >= 4 * math.ceil(lxd_proxy.FILE_WRITE_LIMIT / 3) + body_limit.ENVELOPE_BYTES
+
+
+def test_the_cap_is_16_mib_and_grows_only_as_far_as_a_file_needs(monkeypatch) -> None:
+    assert body_limit.MAX_BODY_BYTES == 16 * 1024 * 1024 and body_limit.ENVELOPE_BYTES == 64 * 1024
+    monkeypatch.setattr(lxd_proxy, "FILE_WRITE_LIMIT", 30 * 1024 * 1024)
+    assert request_body_limit() == len(base64.b64encode(b"x" * (30 * 1024 * 1024))) + 64 * 1024
 
 
 def test_a_larger_file_limit_raises_the_cap_with_it(monkeypatch) -> None:

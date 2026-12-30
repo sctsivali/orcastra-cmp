@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.core.auth import AuthenticatedUser, get_current_user
 from app.core.database import get_db
 from app.models.db_models import (
+    Organization,
     OrganizationCluster,
     OrganizationMember,
     TenantAccessPolicy,
@@ -32,6 +33,7 @@ from tests.test_an_ended_sale_stops_holding_the_cluster import (
     OVER,
     OWNER,
     RETENTION,
+    RIVAL,
     RUNNING,
     SOLD,
     _buy,
@@ -92,6 +94,14 @@ async def test_the_preview_says_who_loses_access_and_who_is_no_longer_limited(to
     assert answer["organizations_freed"] == [f"org-{HOME}"]
     assert len(await _left(db, TenantPolicyRule)) == 1 and await _held(db), "reading it changed nothing"
     assert told == {"rows": [], "bounds": []}
+
+
+async def test_the_preview_does_not_name_an_organization_that_is_not_on_the_cluster(told) -> None:
+    db = await _world(RUNNING)
+    db.add_all([Organization(id=RIVAL, name="elsewhere", slug="elsewhere", created_by="system", source="orcahub"),
+                OrganizationMember(organization_id=RIVAL, user_email=OWNER, role="partner")])
+    await db.commit()
+    assert (await _call(db, "GET")).json()["organizations_freed"] == [f"org-{HOME}"]
 
 
 async def test_ending_it_removes_the_access_and_keeps_the_record_of_the_sale(told) -> None:
