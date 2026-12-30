@@ -21,6 +21,7 @@ from app.core.error_sanitizer import (
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
 from app.core.outage import cause_of, outage_from
 from app.core.vault_client import VaultClientError
+from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
 from app.middleware.security import apply_security_headers
@@ -1093,6 +1094,9 @@ Ensure your client certificates are properly configured.
             "CORS_ORIGINS='*' is forbidden in production. "
             "Set DEBUG=true for development or specify explicit CORS_ORIGINS."
         )
+
+    # Added first, so it is the innermost: see middleware/body_limit.py.
+    app.add_middleware(RequestBodyLimitMiddleware)
 
     if cors_origins == ["*"]:
         # Wildcard CORS with credentials needs a middleware that echoes the request origin back.

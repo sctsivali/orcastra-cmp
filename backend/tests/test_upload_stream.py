@@ -25,12 +25,13 @@ from app.core.upload_stream import append_request_body
 
 
 class FakeRequest:
-    """Minimal stand-in: the helper only calls `.stream()`.
+    """Minimal stand-in: the helper marks the scope and calls `.stream()`.
 
     Counts the chunks pulled, which proves the body is not drained before the size check.
     """
 
     def __init__(self, chunks: List[bytes]) -> None:
+        self.scope: dict = {}
         self._chunks = chunks
         self.consumed = 0
 

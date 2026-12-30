@@ -12,6 +12,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.core import file_ticket
 from app.core.auth import AuthenticatedUser, get_current_user
+from app.core.body_limit import bounds_its_own_body
 from app.core.config import get_settings
 from app.core.dependencies import check_read_only_mode, require_tenant
 from app.core.instance_access import verify_file_access
@@ -134,6 +135,7 @@ async def write_upload_chunk(
     # The body is read only from here on. FastAPI parses nothing for a raw stream, so a caller
     # refused above has made this server hold none of it.
     async with guest_session(user, host, bound, instance_name, transfer=True, op_timeout=30.0, route="uploads") as guest:
+        bounds_its_own_body(request)
         offset = await uploads.write_chunk(
             guest, session, offset=upload_offset, length=upload_length, body=request.stream()
         )
@@ -243,6 +245,7 @@ async def upload_bundle(
     bound = verify_file_access(host, project, instance_name)
     async with audited("file.upload", host=host, project=bound, instance=instance_name, details={"bundle": True}) as record:
         async with guest_session(user, host, bound, instance_name, transfer=True, record=record, op_timeout=30.0) as guest:
+            bounds_its_own_body(request)
             result = await bundle.receive_bundle(
                 guest,
                 request.stream(),
