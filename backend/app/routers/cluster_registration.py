@@ -60,6 +60,7 @@ from app.core.type_utils import (
 )
 from app.services import cluster_generations, registration_organization, same_server
 from app.services.cluster_records import forget_cluster_records
+from app.services.cluster_vault_erase import DOCUMENTS as CLUSTER_DOCUMENTS, erase_cluster
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.activity_logger import get_activity_logger
 from app.services.registration_budget import spend_registration_budget
@@ -1546,77 +1547,21 @@ async def delete_cluster(
         except Exception:
             pass
     try:
-        # Delete all cluster data from Vault
-        vault = cert_manager.vault
-        base_path = cert_manager.clusters_path
-        loop = asyncio.get_event_loop()
-
-        # important: bound the cleanup so a slow Vault or a locked DB cannot make the delete
-        # hang.
-        VAULT_DELETE_TIMEOUT = 20.0
+        # important: bound the cleanup so a locked DB cannot make the delete hang. Vault has its
+        # own bound in services/cluster_vault_erase.
         DB_DELETE_TIMEOUT = 10.0
         KEY_GRANT_CLEANUP_TIMEOUT = 20.0
 
         logger.info(f"Starting deletion of cluster {cluster_id}")
-        
-        # Helper to run blocking vault ops in thread pool
-        def _vault_delete_safe(path: str, op_name: str) -> None:
-            try:
-                vault.vault_delete(path)
-                logger.info(f"Deleted data for {op_name} of {cluster_id}")
-            except Exception as e:
-                logger.warning(f"Failed to delete data {op_name} for {cluster_id}: {e}")
-        
-        def _vault_delete_metadata_safe(path: str, op_name: str) -> None:
-            try:
-                vault.vault_delete_metadata(path)
-                logger.info(f"Deleted metadata for {op_name} of {cluster_id}")
-            except Exception as e:
-                logger.warning(f"Failed to delete metadata {op_name} for {cluster_id}: {e}")
-        
-        # Run a parallel batch of Vault deletes, bounded by VAULT_DELETE_TIMEOUT. A manual
-        # executor with shutdown(wait=False), so the timeout caps wall-clock time (a
-        # `with ThreadPoolExecutor` block would block again on its wait=True shutdown).
-        async def _run_vault_batch(delete_fn, ops, max_workers: int, label: str) -> None:
-            executor = ThreadPoolExecutor(max_workers=max_workers)
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*[
-                        loop.run_in_executor(executor, delete_fn, path, name)
-                        for path, name in ops
-                    ]),
-                    timeout=VAULT_DELETE_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    f"Vault {label} deletion timed out for {cluster_id} after "
-                    f"{VAULT_DELETE_TIMEOUT}s; continuing with cache/connection cleanup"
-                )
-            finally:
-                executor.shutdown(wait=False)
 
-        # Step 1: Delete data paths in parallel (soft delete in KV v2)
-        subpaths = ["metadata", "secrets", "certs", "pending_certs"]
-        await _run_vault_batch(
-            _vault_delete_safe,
-            [(f"{base_path}/{cluster_id}/{sp}", sp) for sp in subpaths],
-            max_workers=4,
-            label="data",
-        )
+        # Steps 1 to 3: every Vault document, certificate and private key included.
+        left_in_vault = await erase_cluster(cert_manager, cluster_id)
 
-        # Step 2+3: Delete metadata for each subpath + parent folder in parallel
-        # KV v2 requires deleting BOTH data and metadata paths
-        metadata_ops = [
-            (f"secret/metadata/clusters/{cluster_id}/{sp}", sp) for sp in subpaths
-        ]
-        # The parent metadata folder too: deleting it removes the cluster from the Vault LIST.
-        metadata_ops.append((f"secret/metadata/clusters/{cluster_id}", "parent_folder"))
-        await _run_vault_batch(
-            _vault_delete_metadata_safe, metadata_ops, max_workers=5, label="metadata",
-        )
-        
         # Step 4: Delete OrganizationCluster DB binding so cluster disappears from org scope.
         # Bounded by DB_DELETE_TIMEOUT so a lock/slow DB can't hang the whole request.
+        # important: kept while Vault still holds the cluster. The binding is what lets the same
+        # person reach the cluster and repeat the delete.
+        binding_left = bool(left_in_vault)
         try:
             from app.models.db_models import OrganizationCluster
             from sqlalchemy import delete as sql_delete
@@ -1640,13 +1585,16 @@ async def delete_cluster(
                     logger.info("Forgot the records of deregistered %s: %s", cluster_id, forgotten)
                 return result.rowcount
 
-            deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
+            deleted_rows = 0
+            if not left_in_vault:
+                deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
             if deleted_rows > 0:
                 forget_cluster_bounds(cluster_id)
                 logger.info(f"Deleted {deleted_rows} OrganizationCluster binding(s) for {cluster_id}")
             else:
-                logger.info(f"No OrganizationCluster binding found for {cluster_id}")
+                logger.info(f"No OrganizationCluster binding deleted for {cluster_id}")
         except asyncio.TimeoutError:
+            binding_left = True
             logger.warning(
                 f"DB binding deletion timed out for {cluster_id} after {DB_DELETE_TIMEOUT}s"
             )
@@ -1655,6 +1603,7 @@ async def delete_cluster(
             except Exception:
                 pass
         except Exception as e:
+            binding_left = True
             logger.warning(f"Failed to delete OrganizationCluster binding for {cluster_id}: {e}")
         
         # Step 5: clear every cache entry for this cluster so the UI updates at once.
@@ -1740,6 +1689,30 @@ async def delete_cluster(
         except Exception as e:
             logger.warning(f"Failed to drop {cluster_id} from API key grants: {e}")
 
+        if left_in_vault or binding_left:
+            activity_logger.log_activity(
+                action="cluster.delete",
+                target_type="cluster",
+                target_id=cluster_id,
+                result="failure",
+                error_code="DELETE_INCOMPLETE",
+                error_message="Part of the cluster's registration could not be deleted",
+                details={
+                    "left_in_vault": left_in_vault,
+                    "organization_binding_left": binding_left,
+                    "api_key_grants_changed": keys_changed,
+                },
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    f"The registration of {cluster_id} ended, but the secret store did not confirm that its "
+                    "certificate and settings were deleted. Delete it again to finish."
+                    if left_in_vault
+                    else f"{cluster_id} was deleted, but its organization still lists it. Remove it there under Manage Clusters."
+                ),
+            )
+
         logger.info(f"Successfully completed deletion of cluster {cluster_id}")
 
         activity_logger.log_activity(
@@ -1749,7 +1722,7 @@ async def delete_cluster(
             result="success",
             details={
                 "deletion_type": "full",
-                "subpaths_deleted": ["metadata", "secrets", "certs", "pending_certs"],
+                "subpaths_deleted": list(CLUSTER_DOCUMENTS),
                 "api_key_grants_changed": keys_changed,
             },
         )
@@ -1762,6 +1735,8 @@ async def delete_cluster(
             trust_cleanup_complete=trust_cleanup_complete,
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to delete cluster {cluster_id}: {e}")
 

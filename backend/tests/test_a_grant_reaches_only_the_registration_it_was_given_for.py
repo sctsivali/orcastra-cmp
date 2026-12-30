@@ -278,7 +278,7 @@ def test_registration_and_deregistration_settle_the_generation_before_touching_v
     )
     delete = inspect.getsource(cluster_registration.delete_cluster)
     ended = delete.index("end_registration(")
-    assert ended < delete.index("remove_trust_for_deregistration") < delete.index("_run_vault_batch(\n")
+    assert ended < delete.index("remove_trust_for_deregistration") < delete.index("erase_cluster(")
     assert "HTTP_503_SERVICE_UNAVAILABLE" in delete[ended: delete.index("remove_trust_for_deregistration")]
     assert "strip_cluster_from_key_grants(cluster_id, ended)" in delete
 
