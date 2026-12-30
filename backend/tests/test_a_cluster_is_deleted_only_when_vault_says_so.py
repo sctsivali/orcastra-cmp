@@ -79,8 +79,13 @@ def world(monkeypatch):
     async def lock(*_a, **_k):
         yield
 
+    left_on_the_cluster, kept = [], {"rows": True}
+
     async def trust(*_a, **_k):
-        return SimpleNamespace(commands=[], complete=True)
+        return SimpleNamespace(commands=list(left_on_the_cluster), complete=not left_on_the_cluster)
+
+    async def forget_trust(*_a, **_k):
+        kept["rows"] = False
 
     def read_registry(use_cache=True, **_k):
         assert use_cache is False, "a cached list cannot say the cluster is gone"
@@ -95,10 +100,15 @@ def world(monkeypatch):
     monkeypatch.setattr(routes, "serialize_cluster_share", lock)
     monkeypatch.setattr(routes, "forget_cluster_records", forgotten)
     monkeypatch.setattr(routes.cluster_generations, "end_registration", nothing)
-    monkeypatch.setattr(routes.cluster_generations, "active_registration", nothing)
+    again = {"registered": None}
+
+    async def active(*_a, **_k):
+        return again["registered"]
+
+    monkeypatch.setattr(routes.cluster_generations, "active_registration", active)
     monkeypatch.setattr(routes.cluster_generations, "changed", lambda: None)
     monkeypatch.setattr(routes.trust_store, "cluster_cert_lock", lock)
-    monkeypatch.setattr(routes.trust_store, "delete_for_cluster", nothing)
+    monkeypatch.setattr(routes.trust_store, "delete_for_cluster", forget_trust)
     monkeypatch.setattr(routes.trust_cleanup, "remove_trust_for_deregistration", trust)
     monkeypatch.setattr(routes.activity_logger, "log_activity", lambda **k: rows.append(k))
     monkeypatch.setattr("app.services.key_grant_hygiene.strip_cluster_from_key_grants", nothing)
@@ -109,7 +119,8 @@ def world(monkeypatch):
     async def delete():
         return await routes.delete_cluster(CLUSTER, manager, db, None, object())
 
-    return SimpleNamespace(vault=vault, db=db, rows=rows, delete=delete)
+    return SimpleNamespace(
+        vault=vault, db=db, rows=rows, delete=delete, commands=left_on_the_cluster, trust=kept, again=again)
 
 
 def _outcome(world):
@@ -192,3 +203,30 @@ async def test_a_binding_that_could_not_be_removed_is_not_a_success(world):
     assert caught.value.status_code == 503
     assert _outcome(world)[0]["error_code"] == "DELETE_INCOMPLETE"
     assert _outcome(world)[0]["details"]["organization_binding_left"] is True
+
+
+async def test_the_commands_for_the_cluster_itself_survive_an_unfinished_deletion(world):
+    """The certificates still trusted there are named now, and again when the deletion is repeated."""
+    world.commands.append("lxc config trust remove 0123456789ab")
+    world.vault.refuse = {"certs": 9}
+    with pytest.raises(HTTPException) as caught:
+        await world.delete()
+
+    assert "lxc config trust remove 0123456789ab" in caught.value.detail
+    assert _outcome(world)[-1]["details"]["manual_trust_commands"] == world.commands
+    assert _outcome(world)[-1]["details"]["trust_cleanup_complete"] is False
+    assert world.trust["rows"], "the superseded certificates are still tracked for the next try"
+
+    world.vault.refuse = {}
+    answer = await world.delete()
+    assert answer.success and answer.manual_trust_commands == world.commands and not answer.trust_cleanup_complete
+    assert not world.trust["rows"]
+
+
+async def test_documents_of_a_registration_made_meanwhile_are_not_erased_again(world):
+    world.vault.refuse = {"certs": 1}
+    world.again["registered"] = object()
+    await world.delete()
+
+    assert world.vault.deletes.count("certs") == 1 and "certs" in world.vault.documents
+    assert not world.db.unbound

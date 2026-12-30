@@ -23,7 +23,7 @@ from app.core.error_sanitizer import (
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
 from app.core.outage import cause_of, outage_from
 from app.core.refusals import KINDS as REFUSAL_KINDS, refusal_behind
-from app.core.vault_client import VaultClientError
+from app.core.vault_client import VaultClientError, flush_failed_reads
 from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
@@ -833,6 +833,8 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("Shutting down Orcastra CMP API...")
+    # Before the journal writers below stop: these become rows of the activity log.
+    flush_failed_reads()
 
     # First, while the database is open: a rebuild cut off here records its interruption, so its
     # instance is not held until the stranded sweep (instance_rebuild.interrupt_running_rebuilds).

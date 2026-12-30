@@ -13,6 +13,7 @@ import requests.exceptions as requests_exc
 import urllib3.exceptions as urllib3_exc
 from fastapi import HTTPException
 from pylxd.exceptions import LXDAPIException
+from sqlalchemy.exc import SQLAlchemyError
 from urllib3.exceptions import MaxRetryError
 
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
@@ -231,6 +232,9 @@ def cluster_call_error(
     return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
 
 
+_DEFECTS = (TypeError, AttributeError, NameError, LookupError, AssertionError, SQLAlchemyError)
+
+
 def first_behind(exc: BaseException, kinds: Tuple[type, ...]) -> Optional[BaseException]:
     """The first exception of one of `kinds` that `exc` is or was raised from, if any.
 
@@ -245,6 +249,9 @@ def first_behind(exc: BaseException, kinds: Tuple[type, ...]) -> Optional[BaseEx
         seen.add(id(current))
         if isinstance(current, kinds):
             return current
+        if isinstance(current, _DEFECTS):
+            # A mistake made while an outage was being handled is not that outage.
+            return None
         if current.__cause__ is not None:
             current = current.__cause__
         elif current.__suppress_context__:

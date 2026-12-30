@@ -1535,7 +1535,10 @@ async def delete_cluster(
         async with trust_store.cluster_cert_lock(db, cluster_id):
             revoked = await trust_cleanup.remove_trust_for_deregistration(db, cluster_id)
             manual_trust_commands, trust_cleanup_complete = revoked.commands, revoked.complete
-            await trust_store.delete_for_cluster(db, cluster_id)
+            # important: an entry still on the cluster stays tracked until Vault is empty (step 4), or
+            # a repeated delete could no longer name it.
+            if revoked.complete:
+                await trust_store.delete_for_cluster(db, cluster_id)
             await db.commit()
     except trust_store.CertificateOperationBusy:
         raise HTTPException(
@@ -1557,7 +1560,14 @@ async def delete_cluster(
         logger.info(f"Starting deletion of cluster {cluster_id}")
 
         # Steps 1 to 3: every Vault document, certificate and private key included.
-        left_in_vault = await erase_cluster(cert_manager, cluster_id)
+        async def _registered_again() -> bool:
+            try:
+                return await cluster_generations.active_registration(db, cluster_id) is not None
+            except Exception as exc:  # noqa: BLE001 - the deletion carries on as it began
+                logger.warning("Could not tell whether %s was registered again meanwhile: %s", cluster_id, exc)
+                return False
+
+        left_in_vault = await erase_cluster(cert_manager, cluster_id, registered_again=_registered_again)
 
         # Step 4: Delete OrganizationCluster DB binding so cluster disappears from org scope.
         # Bounded by DB_DELETE_TIMEOUT so a lock/slow DB can't hang the whole request.
@@ -1703,17 +1713,22 @@ async def delete_cluster(
                     "left_in_vault": left_in_vault,
                     "organization_binding_left": binding_left,
                     "api_key_grants_changed": keys_changed,
+                    "trust_cleanup_complete": trust_cleanup_complete,
+                    "manual_trust_commands": manual_trust_commands,
                 },
             )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    f"The registration of {cluster_id} ended, but the secret store did not confirm that its "
-                    "certificate and settings were deleted. Delete it again to finish."
-                    if left_in_vault
-                    else f"{cluster_id} was deleted, but its organization still lists it. Remove it there under Manage Clusters."
-                ),
+            unfinished = (
+                f"The registration of {cluster_id} ended, but the secret store did not confirm that its "
+                "certificate and settings were deleted. Delete it again to finish."
+                if left_in_vault
+                else f"{cluster_id} was deleted, but its organization still lists it. Remove it there under Manage Clusters."
             )
+            if manual_trust_commands:
+                unfinished += (
+                    " The cluster may still trust a certificate of this dashboard. Run this on it: "
+                    + "; ".join(manual_trust_commands)
+                )
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=unfinished)
 
         logger.info(f"Successfully completed deletion of cluster {cluster_id}")
 

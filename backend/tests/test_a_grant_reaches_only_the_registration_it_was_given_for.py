@@ -157,6 +157,15 @@ async def test_an_active_row_left_by_an_unfinished_deregistration_ends_on_the_ne
 
 
 @pytest.mark.asyncio
+async def test_ending_twice_names_the_registration_that_ended_first(registrations) -> None:
+    """A deletion that is repeated strips the grants made for the real registration, not for a new row."""
+    made = await gens.begin_registration(registrations, "nuc2", live=False)
+    first = await gens.end_registration(registrations, "nuc2")
+    second = await gens.end_registration(registrations, "nuc2")
+    assert second.registration_id == first.registration_id == made.registration_id
+
+
+@pytest.mark.asyncio
 async def test_adoption_is_for_clusters_from_before_generations_and_closes_for_good(registrations) -> None:
     # Registered again before the backfill reached it: adopted, so its old grants keep working.
     adopted = await gens.begin_registration(registrations, "panda", live=True)

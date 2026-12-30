@@ -182,3 +182,33 @@ def test_the_memo_is_bounded_and_reports_what_it_forgets(client, vault, rows, cl
 
     assert len(vault_failures._runs) == 2
     assert "failed 1 more times" in caplog.text
+
+
+def test_a_cause_that_comes_back_is_on_record_again(client, vault, rows, clock):
+    """Refused, unreachable, refused again: the last row must say what is wrong now."""
+    _read(client, PATHS[0])
+    vault.status = 403
+    clock[0] += 120
+    _read(client, PATHS[0])
+    vault.status = 503
+    clock[0] += 120
+    _read(client, PATHS[0])
+    assert len(rows) == 3
+
+
+def test_causes_that_alternate_quickly_do_not_flood_the_log(client, vault, rows, clock):
+    for n in range(40):
+        vault.status = 503 if n % 2 else 403
+        clock[0] += 5
+        _read(client, PATHS[0])
+    assert len(rows) <= 9
+
+
+def test_a_restart_during_an_outage_records_what_was_left_out(client, vault, rows, clock):
+    for _ in range(5):
+        _read(client, PATHS[0])
+    vault_client.flush_failed_reads()
+    assert len(rows) == 2
+    assert rows[-1]["details"]["left_out"] == 4 and rows[-1]["details"]["dashboard_stopped"] is True
+    vault_client.flush_failed_reads()
+    assert len(rows) == 2, "nothing is left to report twice"

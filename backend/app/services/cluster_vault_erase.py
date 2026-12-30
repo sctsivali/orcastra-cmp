@@ -12,7 +12,7 @@ import contextvars
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any, Callable, List, Sequence
+from typing import Any, Awaitable, Callable, List, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +52,15 @@ async def _delete_each(delete: Callable[[str], Any], folder: str, names: Sequenc
     return unconfirmed
 
 
-async def erase_cluster(cert_manager: Any, cluster_id: str) -> List[str]:
+async def erase_cluster(
+    cert_manager: Any, cluster_id: str, *, registered_again: Callable[[], Awaitable[bool]],
+) -> List[str]:
     """Delete everything Vault holds for the cluster. Returns the documents still there, or [].
 
     A delete that Vault did not confirm is tried once more, then the registry is asked: a delete can
     land although its answer was lost. Only a list Vault itself answered proves the cluster is gone,
-    never the last known one.
+    never the last known one. Nothing is tried again for an id registered again meanwhile: what is
+    there then belongs to that registration.
     """
     vault = cert_manager.vault
     data = f"{cert_manager.clusters_path}/{cluster_id}"
@@ -66,6 +69,8 @@ async def erase_cluster(cert_manager: Any, cluster_id: str) -> List[str]:
     left = await _delete_each(vault.vault_delete_metadata, metadata, DOCUMENTS, cluster_id)
     if left:
         await asyncio.sleep(RETRY_PAUSE_SECONDS)
+        if await registered_again():
+            return []
         left = await _delete_each(vault.vault_delete_metadata, metadata, left, cluster_id)
     if left:
         registry = await asyncio.to_thread(cert_manager.read_registry, False)

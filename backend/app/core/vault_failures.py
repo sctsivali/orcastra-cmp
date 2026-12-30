@@ -15,13 +15,15 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.request_context import get_request_context
 
 logger = logging.getLogger(__name__)
 
 REPEAT_ROW_SECONDS = 3600.0
+# A cause that comes back after another one is worth a row, unless they alternate this quickly.
+CAUSE_ROW_SECONDS = 60.0
 # Paths come from callers too (an API key id), so the memo is bounded.
 MAX_TRACKED = 4096
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -33,6 +35,7 @@ class _Run:
 
     since: datetime
     row_at: float
+    seen_at: float
     failures: int = 1
     left_out: int = 0
 
@@ -64,11 +67,14 @@ def failed(action: str, path: str, cause: str) -> Optional[Dict[str, Any]]:
         _runs.move_to_end((action, path))
         run = runs.get((reader, cause))
         if run is None:
-            runs[(reader, cause)] = _Run(since=datetime.now(timezone.utc), row_at=now)
+            runs[(reader, cause)] = _Run(since=datetime.now(timezone.utc), row_at=now, seen_at=now)
             _trim()
             return {}
         run.failures += 1
-        if now - run.row_at < REPEAT_ROW_SECONDS:
+        others = (other.seen_at for (who, _cause), other in runs.items() if who == reader and other is not run)
+        came_back = any(at > run.seen_at for at in others)
+        run.seen_at = now
+        if now - run.row_at < (CAUSE_ROW_SECONDS if came_back else REPEAT_ROW_SECONDS):
             run.left_out += 1
             return None
         details = {"failures": run.failures, "left_out": run.left_out, "failing_since": run.since.isoformat()}
@@ -90,6 +96,21 @@ def recovered(action: str, path: str) -> Dict[str, Any]:
         "failures": sum(run.failures for run in runs.values()),
         "failing_since": min(run.since for run in runs.values()).isoformat(),
     }
+
+
+def stopping() -> List[Tuple[str, str, str, Dict[str, Any]]]:
+    """(action, path, cause, details) for every failure left out so far. The next process starts
+    without this memory, so these are written before the dashboard stops."""
+    with _lock:
+        runs = [(action, path, cause, run) for (action, path), found in _runs.items() for (_who, cause), run in found.items()]
+        _runs.clear()
+    return [
+        (action, path, cause, {
+            "failures": run.failures, "left_out": run.left_out, "failing_since": run.since.isoformat(),
+            "dashboard_stopped": True,
+        })
+        for action, path, cause, run in runs if run.left_out
+    ]
 
 
 def _trim() -> None:

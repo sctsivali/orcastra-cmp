@@ -109,6 +109,15 @@ def _audit_failed_read(
     return True
 
 
+def flush_failed_reads() -> None:
+    """Record the failed reads the hourly rows have not told yet. Called when the dashboard stops."""
+    for action, path, cause, details in vault_failures.stopping():
+        _audit_vault_operation(
+            action, path, result="failure", error_code="VaultReadError",
+            error_message=f"The read kept failing until the dashboard stopped ({cause})", details=details,
+        )
+
+
 class VaultClientError(Exception):
     """Base exception for Vault client errors.
 

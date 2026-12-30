@@ -174,3 +174,17 @@ def test_a_refusal_caught_by_the_routes_own_broad_handler_is_still_that_refusal(
 
 def test_a_500_raised_while_handling_a_500_stays_one(client):
     assert client.get("/__qa_refusal/500").status_code == 500
+
+
+@pytest.mark.parametrize("defect", [TypeError("x"), KeyError("x"), AttributeError("x")])
+def test_a_mistake_made_while_handling_an_outage_is_not_the_outage(defect):
+    from app.core.outage import cause_of
+
+    try:
+        try:
+            raise LXDConnectionError("Could not connect to nuc1")
+        except LXDConnectionError:
+            raise defect
+    except Exception as e:
+        assert cause_of(e) is None
+        assert cause_of(HTTPException(status_code=500)) is None
