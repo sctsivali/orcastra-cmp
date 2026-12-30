@@ -946,6 +946,28 @@ async def create_instance(
         )
 
 
+def _power_refusal(
+    exc: LXDOperationError, action: str, name: str, host: str, project: str
+) -> HTTPException:
+    """Record a start, stop or restart the cluster refused, and map its answer to a status.
+
+    ex; an instance deleted behind the page is 404, and `Instance is busy running a "create"
+    operation` is a conflict the caller can retry.
+    """
+    activity_logger.log_activity(
+        action=f"instance.{action}",
+        target_type="instance",
+        target_id=name,
+        target_host=host,
+        target_project=project,
+        result="failure",
+        error_message=str(exc),
+    )
+    if isinstance(exc, InstanceRefusedError):
+        return instance_refusal(exc, name, host)
+    return lxd_http_error(exc, "Instance", name)
+
+
 @router.post(
     "/{instance_name}/start",
     response_model=VMActionResponse,
@@ -1004,20 +1026,7 @@ async def start_instance(
         # offline cluster.
         raise HTTPException(status_code=503, detail=str(e))
     except LXDOperationError as e:
-        # Map the daemon's answer to a status, as delete does. ex; in a create/start race LXD
-        # answers `Instance is busy running a "create" operation`, a conflict the caller can retry.
-        activity_logger.log_activity(
-            action="instance.start",
-            target_type="instance",
-            target_id=instance_name,
-            target_host=request.host,
-            target_project=project,
-            result="failure",
-            error_message=str(e),
-        )
-        if isinstance(e, InstanceRefusedError):
-            raise instance_refusal(e, instance_name, request.host)
-        raise lxd_http_error(e, "Instance", instance_name)
+        raise _power_refusal(e, "start", instance_name, request.host, project)
     except Exception as e:
         logger.error(f"Error starting instance {instance_name}: {e}")
         
@@ -1111,6 +1120,8 @@ async def stop_instance(
             error_message=str(e),
         )
         raise HTTPException(status_code=504, detail=str(e))
+    except LXDOperationError as e:
+        raise _power_refusal(e, "stop", instance_name, request.host, project)
     except Exception as e:
         logger.error(f"Error stopping instance {instance_name}: {e}")
         
@@ -1204,6 +1215,8 @@ async def restart_instance(
             error_message=str(e),
         )
         raise HTTPException(status_code=504, detail=str(e))
+    except LXDOperationError as e:
+        raise _power_refusal(e, "restart", instance_name, request.host, project)
     except Exception as e:
         logger.error(f"Error restarting instance {instance_name}: {e}")
         
