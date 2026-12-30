@@ -20,7 +20,7 @@ from app.routers import cluster_registration
 from app.core.blocking import BlockingPoolFull, BlockingTimeout
 from app.core.vault_client import VaultClientError
 from app.services import same_server
-from app.services.lxd_cert_manager import LXDCertificateManager
+from app.services.lxd_cert_manager import LXDCertificateManager, LXDCertManagerError
 from app.services.lxd_certs import pinning
 from app.services.task_journal.vocabulary import LOG_SUPPRESSED_ACTIONS
 from tests._cluster_access_world import (
@@ -267,6 +267,29 @@ async def test_an_administrator_reads_that_it_was_never_trusted(register) -> Non
     await register(db, user(STRANGER), "squat", SQUATTED)
     detail = await _refused(register(db, admin(), "mine", SQUATTED))
     assert detail["same_as"] == [{"cluster_id": "squat", "by": "address", "trusted": False}]
+
+
+async def test_who_registered_a_cluster_is_shown_to_the_people_who_reach_it(register, audits) -> None:
+    """The row named the address as its host, which is nobody's cluster, so a teammate never saw it."""
+    assert (await register(await world(), user(STRANGER), "mine", "https://203.0.113.77:8443")).success
+    [row] = [a for a in audits if a["action"] == "cluster.register"]
+    assert row["target_host"] == "mine" and row["details"]["endpoint"] == "https://203.0.113.77:8443"
+
+
+async def test_a_certificate_that_could_not_be_issued_stays_with_administrators(register, audits, monkeypatch) -> None:
+    """Its error names Vault mounts and roles, so the row must not reach the cluster's people."""
+    in_a_thread = asyncio.to_thread
+
+    async def no_role(call, *args, **kwargs):
+        if "lifetime_plan" in kwargs:
+            raise LXDCertManagerError("pki_lxd/issue/orcastra: unknown role")
+        return await in_a_thread(call, *args, **kwargs)
+
+    monkeypatch.setattr(cluster_registration.asyncio, "to_thread", no_role)
+    answer = await register(await world(), user(STRANGER), "mine", "https://203.0.113.78:8443")
+    [row] = [a for a in audits if a["action"] == "cluster.register"]
+    assert not answer.success and "pki_lxd" not in answer.message
+    assert row["result"] == "failure" and row["target_host"] != "mine"
 
 
 # ── registering it anyway ──────────────────────────────────────────────────────────────────────

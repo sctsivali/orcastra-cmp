@@ -628,7 +628,8 @@ async def register_cluster(
                 action="cluster.register",
                 target_type="cluster",
                 target_id=cluster_id,
-                target_host=request.endpoint,
+                # The cluster, not its address: a row is shown to whoever reaches the cluster it names.
+                target_host=cluster_id,
                 result="success",
                 details={
                     "display_name": request.display_name,
@@ -663,6 +664,7 @@ async def register_cluster(
                 action="cluster.register",
                 target_type="cluster",
                 target_id=cluster_id,
+                # The address, so only an Administrator reads it: the error names Vault mounts and roles.
                 target_host=request.endpoint,
                 result="failure",
                 error_code="CERT_GENERATION_FAILED",
@@ -2089,9 +2091,10 @@ async def repin_cluster_certificate(
             action="cluster.server_certificate.repin",
             target_type="cluster",
             target_id=cluster_id,
-            target_host=endpoint_url,
+            target_host=cluster_id,
             result="success",
             details={
+                "endpoint": endpoint_url,
                 "previous_fingerprint": (previous or "")[:16] or None,
                 "fingerprint": fingerprint[:16],
                 "trust": fields[TRUST_FIELD],
