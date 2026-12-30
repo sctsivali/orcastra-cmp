@@ -340,4 +340,41 @@ assert.deepEqual(await decide("GET", { [ACTOR_HEADER]: "anyone" }, undefined), {
   }
 }
 
+// A browser that leaves mid-request is not a failing backend: nothing is logged for it, and a
+// backend that is down or too slow still is.
+{
+  const { NextRequest, NextResponse } = frontendRequire("next/server");
+  const route = load("frontend/src/app/api/v1/[[...path]]/route.ts", {
+    "next/server": { NextRequest, NextResponse },
+    "@/lib/api-proxy-auth": { ...proxyAuth, resolveProxyAuth: async () => ({ kind: "anonymous" }), applyProxyAuth() {}, finishProxyResponse() {} },
+    "@/lib/request-security": { inspectRequestTarget: () => null },
+    "@/lib/edition-auth": { editionAuth: null },
+    "@/lib/session-cookie-echo": { sessionSecret: () => "s" },
+    "@/lib/client-ip": { FORWARD_CLIENT_IP_HEADERS: false, trustedForwardedClientIp: () => null },
+    "@/lib/server/backend-url": { INTERNAL_BACKEND_URL: "http://backend.test" },
+  });
+  const realFetch = globalThis.fetch;
+  const realError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    const browser = new AbortController();
+    globalThis.fetch = (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      browser.abort();
+    });
+    const left = await route.GET(new NextRequest("http://app.test/api/v1/nodes", { signal: browser.signal }));
+    assert.equal(left.status, 499);
+    assert.deepEqual(logged, [], "a closed tab was logged as a backend failure");
+
+    globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+    const down = await route.GET(new NextRequest("http://app.test/api/v1/nodes"));
+    assert.equal(down.status, 502);
+    assert.equal(logged.length, 1, "a backend that is down must still be logged");
+  } finally {
+    globalThis.fetch = realFetch;
+    console.error = realError;
+  }
+}
+
 console.log("check-api-proxy-auth: ok");

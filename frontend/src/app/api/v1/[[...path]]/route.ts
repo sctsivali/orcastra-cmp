@@ -46,6 +46,8 @@ const UPSTREAM_HEADERS_TIMEOUT_MS = 100_000;
 // (this route is reachable before authentication). 300 s is also undici's default.
 const UPSTREAM_DELETE_HEADERS_TIMEOUT_MS = 300_000;
 
+const CLIENT_CLOSED_REQUEST = 499;
+
 const HOP_BY_HOP_HEADERS = [
   "connection",
   "content-length",
@@ -242,6 +244,11 @@ async function proxyRequest(req: NextRequest): Promise<Response> {
       headers: responseHeaders,
     });
   } catch (err) {
+    // The browser left first: a closed tab, a page change, a refresh that replaced this read. The
+    // backend did not fail, and nobody is there to read an answer.
+    if (req.signal.aborted && !headersDeadline.signal.aborted) {
+      return new Response(null, { status: CLIENT_CLOSED_REQUEST });
+    }
     console.error("[api-proxy] upstream fetch failed", {
       method: req.method,
       path: pathname,
