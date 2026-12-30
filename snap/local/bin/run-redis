@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+ORCASTRA_UNIT=redis
+. "$SNAP/bin/common.sh"
+if [ ! -d "$D/redis" ]; then mkdir -m 700 "$D/redis"; chown snap_daemon:snap_daemon "$D/redis"; fi
+exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
+  "$SNAP/usr/bin/redis-server" --bind 127.0.0.1 --port "$REDIS_PORT" --protected-mode yes \
+  --dir "$D/redis" --daemonize no --supervised no \
+  --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly no --save 900 1

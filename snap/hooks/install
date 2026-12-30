@@ -1,0 +1,39 @@
+#!/bin/bash
+# First install: secrets and defaults. Nothing here reaches the network.
+set -euo pipefail
+ORCASTRA_UNIT=install
+. "$SNAP/bin/common.sh"
+
+umask 077
+mkdir -p "$D"/{postgres,redis,openbao/data,certs,uploads,config,nginx,tmp}
+
+if [ ! -f "$ENV_FILE" ]; then
+  rnd() { "$SNAP/usr/bin/openssl" rand -hex 32; }
+  pg_pw="$(rnd)"
+  cat >"$ENV_FILE" <<EOF
+# Orcastra Mini (snap). Generated on install; keep this file private (mode 600).
+APP_VERSION=$(cut -d+ -f1 <<<"$SNAP_VERSION")
+POSTGRES_USER=orcastra
+POSTGRES_DB=orcastra
+POSTGRES_PASSWORD=$pg_pw
+DATABASE_URL=postgresql+asyncpg://orcastra:$pg_pw@127.0.0.1:$PG_PORT/orcastra
+SECRET_KEY=$(rnd)
+LOCAL_JWT_SECRET=$(rnd)
+NEXTAUTH_SECRET=$(rnd)
+AUTH_PROXY_SECRET=$(rnd)
+BOOTSTRAP_ADMIN_TOKEN=$(rnd)
+LOCAL_JWT_TTL_SECONDS=900
+CLIENT_CERT_TTL_DAYS=365
+CERT_SELF_RENEW_ENABLED=true
+VAULT_TOKEN=
+VAULT_PKI_ROLE=lxd
+AUDIT_DB_ENABLED=true
+AUDIT_DB_RETENTION_DAYS=0
+EOF
+  chmod 600 "$ENV_FILE"
+fi
+
+chmod 700 "$D/postgres" "$D/redis"
+chown snap_daemon:snap_daemon "$D/postgres" "$D/redis"
+
+snapctl get https-port >/dev/null 2>&1 && [ -n "$(snapctl get https-port)" ] || snapctl set https-port=6969

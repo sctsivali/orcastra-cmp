@@ -1,0 +1,24 @@
+#!/bin/bash
+# `snap set orcastra host=... https-port=...`: validate, then restart what reads them.
+set -euo pipefail
+ORCASTRA_UNIT=configure
+. "$SNAP/bin/common.sh"
+
+port="$(snapctl get https-port)"
+if [ -n "$port" ]; then
+  if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    echo "https-port must be a number between 1 and 65535" >&2
+    exit 1
+  fi
+fi
+
+host="$(snapctl get host)"
+if [ -n "$host" ] && ! [[ "$host" =~ ^[A-Za-z0-9.:-]+$ ]]; then
+  echo "host must be a DNS name or an IP address" >&2
+  exit 1
+fi
+
+# On install the services are not running yet; only restart them on a later `snap set`.
+if [ -f "$RUN_DIR/started" ]; then
+  snapctl restart orcastra.backend orcastra.frontend orcastra.nginx || true
+fi

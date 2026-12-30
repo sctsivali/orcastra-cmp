@@ -1,0 +1,39 @@
+name: snap-publish
+
+# Upload the snaps a green snap.yml run built to the Snap Store's edge channel.
+# Trigger: push a tag snap-edge-<snap.yml run id>, e.g. git tag snap-edge-52065042228.
+on:
+  push:
+    tags: ['snap-edge-*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: src
+        run: |
+          id="${GITHUB_REF_NAME#snap-edge-}"
+          case "$id" in ''|*[!0-9]*) echo "tag must be snap-edge-<run id>"; exit 1 ;; esac
+          echo "run_id=$id" >>"$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.src.outputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: orcastra-snap-*
+          merge-multiple: true
+          path: snaps
+      - run: sudo snap install snapcraft --classic
+      - name: Upload and release
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          CHANNEL: edge
+        run: |
+          set -euo pipefail
+          ls -la snaps
+          snapcraft whoami
+          for f in snaps/*.snap; do snapcraft upload --release="$CHANNEL" "$f"; done
+          snapcraft status orcastra

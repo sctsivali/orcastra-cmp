@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+ORCASTRA_UNIT=postgres
+. "$SNAP/bin/common.sh"
+load_env
+
+PGDATA="$D/postgres/17"
+SOCK="$RUN_DIR/pg"
+for dir in "$SOCK" "$D/postgres"; do
+  if [ ! -d "$dir" ]; then mkdir -m 700 "$dir"; chown snap_daemon:snap_daemon "$dir"; fi
+done
+
+# Root in the snap cannot look inside snap_daemon's 0700 directories, so every check on
+# PGDATA runs as its owner. Never delete PGDATA automatically: an unreadable or partial
+# cluster stops here for a human to inspect.
+if ! as_daemon /usr/bin/test -s "$PGDATA/PG_VERSION"; then
+  if as_daemon /usr/bin/test -e "$PGDATA"; then
+    log "ERROR: $PGDATA exists but has no PG_VERSION; refusing to initialise over it"
+    exit 1
+  fi
+  log "initialising the database cluster in $PGDATA"
+  # AppArmor blocks /dev/stdin here, so hand the password over in a private file owned by
+  # snap_daemon (inside the 0700 postgres directory) and remove it right after.
+  pwfile="$D/postgres/.initdb-pw"
+  printf '%s' "$POSTGRES_PASSWORD" | as_daemon /bin/sh -c 'umask 077; cat >"$1"' _ "$pwfile"
+  trap 'as_daemon /bin/rm -f "$pwfile"' EXIT
+  as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" \
+    --pwfile="$pwfile" --auth-local=scram-sha-256 --auth-host=scram-sha-256 \
+    --encoding=UTF8 --locale=C.UTF-8
+  as_daemon /bin/rm -f "$pwfile"
+  trap - EXIT
+  # PGDATA belongs to snap_daemon; root in a snap may not write there, so append as its owner.
+  as_daemon /usr/bin/tee -a "$PGDATA/postgresql.conf" >/dev/null <<EOF
+
+# Orcastra snap
+listen_addresses = '127.0.0.1'
+port = $PG_PORT
+unix_socket_directories = '$SOCK'
+# Snap confinement only allows its own /dev/shm names; keep dynamic shared memory in files.
+dynamic_shared_memory_type = mmap
+shared_buffers = 128MB
+max_connections = 200
+EOF
+  # Create the application database on a private, temporary start.
+  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w -o "-c listen_addresses=''" start
+  PGPASSWORD="$POSTGRES_PASSWORD" as_daemon "$PG_BIN/psql" -h "$SOCK" -p "$PG_PORT" \
+    -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""
+  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w stop
+fi
+
+exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
+  "$PG_BIN/postgres" -D "$PGDATA"
