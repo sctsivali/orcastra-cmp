@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { OverflowText } from "@/components/ui/overflow-text";
 import { TableEmptyRow, TableEmptyValue, TableSubText } from "@/components/ui/table-text";
 import { TableLink } from "@/components/ui/table-link";
 import { useTableFilters } from "@/hooks/use-table-filters";
@@ -174,7 +175,11 @@ function MigrationJobTableContent({
                   </TableCell>
                   <TableCell>
                     <Badge variant={status.tone}>{status.label}</Badge>
-                    {job.error_message && <TableSubText>{job.error_message}</TableSubText>}
+                    {job.error_message && (
+                      <TableSubText wrap className="max-w-[16rem]">
+                        <OverflowText value={job.error_message} label={`error migrating ${endpointPrimary(job.source)}`} lines={1} />
+                      </TableSubText>
+                    )}
                   </TableCell>
                   <TableCell>
                     {progress !== null && progress !== undefined ? (

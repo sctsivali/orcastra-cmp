@@ -55,7 +55,11 @@ export function DescriptionCell({ task }: TaskCellProps) {
   return (
     <TableCell className="max-w-[20rem]">
       <OverflowText value={task.description} label={`description of task ${task.id}`} lines={1} />
-      {task.status === "failure" && task.error ? <TableSubText>{task.error}</TableSubText> : null}
+      {task.status === "failure" && task.error ? (
+        <TableSubText wrap>
+          <OverflowText value={task.error} label={`error of task ${task.id}`} lines={1} />
+        </TableSubText>
+      ) : null}
     </TableCell>
   );
 }

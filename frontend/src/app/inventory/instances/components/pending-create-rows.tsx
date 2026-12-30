@@ -4,6 +4,7 @@ import { Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TableCell, TableRow } from "@/components/ui/table";
+import { OverflowText } from "@/components/ui/overflow-text";
 import { TableEmptyValue, TableSubText } from "@/components/ui/table-text";
 import { formatInstanceType } from "@/lib/utils";
 import {
@@ -102,7 +103,9 @@ export function PendingCreateRows({ pending, onViewInstance, onRefresh }: Pendin
               {pendingLabel(p)}
             </Badge>
             {p.error ? (
-              <TableSubText className="text-destructive">{p.error}</TableSubText>
+              <TableSubText wrap className="max-w-[16rem] text-destructive">
+                <OverflowText value={p.error} label={`error creating ${p.name}`} lines={1} />
+              </TableSubText>
             ) : p.pollingHalted ? (
               <TableSubText>Polling stopped. Review configuration or dismiss this row.</TableSubText>
             ) : isStalePending(p) ? (

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { OverflowText } from "@/components/ui/overflow-text";
 import { TableEmptyRow, TableSubText } from "@/components/ui/table-text";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ReadErrorState } from "@/components/ui/read-error-state";
@@ -385,8 +386,8 @@ function PolicyManagementSectionContent() {
                                 )}
                               </div>
                               {policy.description && (
-                                <TableSubText className="mt-0.5 max-w-[250px]">
-                                  {policy.description}
+                                <TableSubText wrap className="mt-0.5 max-w-[250px]">
+                                  <OverflowText value={policy.description} label={`description of ${policy.name}`} lines={1} />
                                 </TableSubText>
                               )}
                               <PolicyTermStatus policy={policy} />

@@ -12,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { OverflowText } from "@/components/ui/overflow-text";
 import { TableEmptyRow, TableEmptyValue, TableSubText } from "@/components/ui/table-text";
 import { useTableFilters } from "@/hooks/use-table-filters";
 import { defineTable, fromSort } from "@/lib/table-filter";
@@ -122,7 +123,11 @@ function MigrationResourceTableContent({ resources }: { resources: MigrationPlan
                   </TableCell>
                   <TableCell>
                     {jobResource ? formatLabel(jobResource.state) : "Planned"}
-                    {jobResource?.error_message && <TableSubText>{jobResource.error_message}</TableSubText>}
+                    {jobResource?.error_message && (
+                      <TableSubText wrap className="max-w-[16rem]">
+                        <OverflowText value={jobResource.error_message} label={`error on ${name}`} lines={1} />
+                      </TableSubText>
+                    )}
                   </TableCell>
                   <TableCell>
                     {progress?.percent !== null && progress?.percent !== undefined ? (
