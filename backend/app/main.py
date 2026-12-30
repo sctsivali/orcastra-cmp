@@ -1587,6 +1587,12 @@ Ensure your client certificates are properly configured.
                 )
             return await http_exception_handler(request, exc)
 
+        # A route's broad handler also catches the refusal raised inside its own try, and answers it
+        # as a 500. The refusal was the answer.
+        refusal = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+        if exc.status_code == 500 and isinstance(refusal, StarletteHTTPException) and refusal.status_code != 500:
+            return await sanitized_http_exception_handler(request, refusal)
+
         reference, full = reference_for(exc)
         # important: many routes turn every exception into a 500. When an outage is on the chain
         # (a silent cluster, a full pool, an unreadable Vault) that is what is answered. The log

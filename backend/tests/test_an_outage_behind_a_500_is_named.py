@@ -80,6 +80,14 @@ def client():
     async def bare(name: str):
         raise makers[name]()
 
+    @app.get("/__qa_refusal/{status}")
+    async def refusal(status: int):
+        """A route whose broad handler also catches the refusal raised inside it."""
+        try:
+            raise HTTPException(status_code=status, detail="Instance name '..' is not valid", headers={"X-Why": "name"})
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
     @app.get("/__qa_hidden/{name}")
     async def hidden(name: str):
         try:
@@ -153,3 +161,16 @@ def test_the_full_text_reaches_the_log(client, caplog):
     client.get("/__qa_bare/vault-404")
 
     assert "http://10.0.0.9:8200" in caplog.text
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 409, 503])
+def test_a_refusal_caught_by_the_routes_own_broad_handler_is_still_that_refusal(client, status):
+    response = client.get(f"/__qa_refusal/{status}")
+
+    assert response.status_code == status
+    assert response.json()["detail"] == "Instance name '..' is not valid"
+    assert response.headers["X-Why"] == "name"
+
+
+def test_a_500_raised_while_handling_a_500_stays_one(client):
+    assert client.get("/__qa_refusal/500").status_code == 500
