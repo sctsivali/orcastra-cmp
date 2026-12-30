@@ -93,3 +93,31 @@ async def test_a_second_sweep_finds_nothing_left_to_fail(monkeypatch):
     assert await instance_rebuild.recover_stranded_rebuilds() == 1
     assert await instance_rebuild.recover_stranded_rebuilds() == 0
     assert len(audited) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_whose_result_was_never_read_keeps_its_own_reason(monkeypatch):
+    """LXD accepted it and stopped answering. "Most likely a backend restart" would be wrong, and the
+    operation id is what the operator looks up on the cluster."""
+    from app.core import database
+
+    db = with_json_tables(sqlite_session(), RebuildJob)
+    _job(db, "unknown", "rebuilding", rebuild_admission.REBUILD_OP_WINDOW + timedelta(minutes=1))
+    await db.commit()
+    row = db.sync.query(RebuildJob).one()
+    row.error, row.operation_id = "The result of LXD operation op-7 could not be read; it may still be running", "op-7"
+    row.updated_at = datetime.now(timezone.utc) - rebuild_admission.REBUILD_OP_WINDOW - timedelta(minutes=1)
+    await db.commit()
+    audited = []
+    monkeypatch.setattr(database, "async_session_maker", _Maker(db))
+    monkeypatch.setattr(instance_rebuild.activity_logger, "log_activity", lambda **kw: audited.append(kw))
+
+    assert await instance_rebuild.recover_stranded_rebuilds() == 1
+
+    db.sync.expire_all()
+    error = db.sync.query(RebuildJob).one().error
+    assert error.startswith("The result of LXD operation op-7 could not be read")
+    assert "backend restart" not in error
+    assert "Check the instance on the cluster before retrying" in error
+    assert audited[0]["error_message"] == error
+    assert audited[0]["details"]["operation_id"] == "op-7"
