@@ -1,56 +1,141 @@
-# Orcastra Mini snap (proof of concept)
+# Orcastra Mini snap
 
-`snap install orcastra` runs Orcastra Mini on one host with no Docker. Each part of
+`snap install orcastra` runs Orcastra Mini on one host without Docker. Each part of
 `docker-compose.mini.yml` is a snap service:
 
 | Compose service | Snap service | Listens on |
 | --- | --- | --- |
 | postgres (17) | `orcastra.postgres` (PGDG 17, runs as `snap_daemon`) | 127.0.0.1:54329 |
-| redis | `orcastra.redis` (Ubuntu 24.04 redis, `snap_daemon`) | 127.0.0.1:63799 |
-| vault | `orcastra.openbao` (OpenBao, the open-source fork with the same API) | 127.0.0.1:18200 |
+| redis | `orcastra.redis` (Ubuntu 24.04 redis, `snap_daemon`, asks for a password) | 127.0.0.1:63799 |
+| vault | `orcastra.openbao` (OpenBao, the open-source fork with the same API) | 127.0.0.1:18200, 18201 |
 | backend | `orcastra.backend` | 127.0.0.1:14050 |
 | frontend | `orcastra.frontend` | 127.0.0.1:12025 |
-| nginx | `orcastra.nginx` (TLS + client-certificate sign-in, `snap/local/conf/nginx.conf.in`) | 0.0.0.0:6969 |
-| autoheal | `orcastra.watchdog` (restarts backend/frontend after 5 failed health checks) | none |
+| nginx | `orcastra.nginx` (TLS and client-certificate sign-in) | 0.0.0.0:6969, and [::] for an IPv6 `host` |
+| autoheal | `orcastra.watchdog` | none |
 
 ## Install
 
 ```bash
-sudo snap install orcastra            # store; for a local build: sudo snap install --dangerous ./orcastra_*.snap
-sudo snap set orcastra host=dashboard.example.com   # optional; default is the address of the default route
+sudo snap install orcastra            # a local build: sudo snap install --dangerous ./orcastra_*.snap
 sudo orcastra status
-sudo orcastra bootstrap-admin         # prints the admin.p12 password once
-orcastra.url
+sudo orcastra bootstrap-admin         # writes admin.p12 and prints its password once
+orcastra.url                          # the address to open
 ```
 
-Import `/var/snap/orcastra/common/admin.p12` into the browser, open the URL. Clusters are added
-from the dashboard as in the Docker install. The backend reaches LXD over HTTPS with client
-certificates (also for an LXD on the same host, for example `https://127.0.0.1:8443`), so the snap
-needs no `lxd` interface. Builds exist for amd64 and arm64.
+Import `/var/snap/orcastra/common/admin.p12` into the browser, open the address, then delete the file.
+`bootstrap-admin` waits until the dashboard is up, which takes a minute or two right after the install.
+
+Clusters are added from the dashboard as in the Docker install. The backend reaches LXD over HTTPS
+with client certificates (also an LXD on the same host, for example `https://127.0.0.1:8443`), so the
+snap needs no `lxd` interface. Builds exist for amd64 and arm64.
+
+## Settings
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `host` | DNS name or IP address operators open | the address of the default route |
+| `https-port` | port of the dashboard | 6969 |
+| `console-host` | a second DNS name that serves console links and nothing else | none |
+
+```bash
+sudo snap set orcastra host=dashboard.example.com https-port=443
+sudo snap unset orcastra host
+```
+
+A value that cannot work is refused with the reason, and the dashboard goes on with the old one. That
+covers names and addresses that are not valid, the ports Orcastra uses itself, a port another program
+holds, and a certificate nginx does not accept.
+
+Without `host` the dashboard follows the network. When the address changes, or the network comes up
+after the snap at boot, browsers are sent to the new address within about two minutes and the
+self-signed certificate is made again for it. An address the host still has is kept, so a VPN that
+comes and goes moves nothing. Set `host` when operators use a DNS name.
+
+`console-host` needs a DNS record to this host and a certificate that names it. The self-signed one
+does; your own has to. Without it, console links open on the dashboard's address.
 
 ## Files
 
 Everything lives in `/var/snap/orcastra/common` (root only):
 
-- `orcastra.env`: generated secrets and settings (mode 600)
-- `secrets/openbao-init.json`: OpenBao unseal key and root token. This is the installer's
-  convenience mode, so the snap unseals itself after a reboot. To harden, move the file off the
-  host; OpenBao then stays sealed after a reboot until an Administrator unseals it from Host Health.
+- `orcastra.env`: generated secrets and settings (mode 600). An update adds the settings a new version
+  needs and never changes a value that is there.
+- `secrets/openbao-init.json`: OpenBao unseal key and root token. With it the snap unseals itself after
+  a reboot or a crash. To harden, move the file off the host; OpenBao then stays sealed until an
+  Administrator unseals it from Host Health.
 - `postgres/17`, `redis`, `openbao/data`: data
-- `certs/server.{crt,key}`: self-signed for `host`; put your own there and `touch certs/custom`
+- `certs/server.{crt,key}`: self-signed; to use your own, put it there, `sudo touch certs/custom` in the
+  same folder, and `sudo snap restart orcastra.nginx`
 - `uploads`, `config`: what the image keeps in `/app/uploads` and `/app/config`
+- `backups`: copies made before an update (below)
+- `nginx/logs`: the access log, cut at 50 MB with five older files kept
 
-Backup: `sudo snap stop orcastra && sudo tar -C /var/snap/orcastra -czf orcastra-backup.tgz common && sudo snap start orcastra`
-(or `sudo snap save orcastra`).
+## Back up and restore
+
+Stop the services first. A copy of a running database cannot be trusted.
+
+```bash
+sudo snap stop orcastra
+sudo snap save orcastra               # prints the number of the snapshot
+sudo snap start orcastra
+```
+
+To restore, on the same host or a new one where the snap is installed:
+
+```bash
+sudo snap stop orcastra
+sudo snap restore <number>
+sudo snap start orcastra
+```
+
+The order matters. If a restore runs without the stop, the watchdog notices the replaced folder and
+starts every service on it within a minute, but changes made in between are lost.
+`snap export-snapshot <number> <file>` and `snap import-snapshot <file>` move a snapshot to another host.
+
+## Updates, and the way back
+
+snapd updates the snap by itself. Before a new version starts, the snap copies the database, the
+secrets, OpenBao's data, the settings, `config` and the certificates to `backups`. If that copy cannot
+be made, for example because the disk is full, the update does not happen and the old version goes on.
+The copy needs free space of about a third of the data plus 300 MB. Copies of the last two versions stay.
+Uploads are not in it, since an update does not touch them.
+
+An older version cannot read a database that a newer one has changed, so `snap revert` alone leaves the
+dashboard down. To go back:
+
+```bash
+sudo orcastra backups                 # what can be restored
+sudo orcastra restore-backup          # the newest copy of the previous version; asks first
+sudo snap revert orcastra
+```
+
+What was changed after the update is not in that copy. It is not deleted either: `restore-backup` keeps
+the current data in `backups/replaced-...`.
+
+If you reverted first and the backend does not start, run `sudo snap refresh orcastra` to return to the
+new version, then the three commands above. The old version has no `restore-backup`.
+
+To hold updates until it suits you: `sudo snap refresh --hold=72h orcastra`.
+
+## Recovery
+
+| Problem | What to do |
+| --- | --- |
+| No Administrator can sign in: every certificate is lost, revoked or expired | `sudo orcastra recover-admin you@example.com`. It prints where the new certificate is and its password. When another Administrator can still sign in, it refuses unless you add `--force` |
+| A service is down | `sudo orcastra status`, then `sudo orcastra logs <service>` |
+| OpenBao is sealed | It unseals itself within half a minute when `secrets/openbao-init.json` is there. Otherwise unseal it in Host Health |
+| The browser says the certificate has expired or is not valid yet | The page shows the server's clock. Correct the clock, or issue a new certificate |
+| `status` says the disk is LOW | Free space. PostgreSQL stops when the disk is full |
 
 ## Differences from the Docker install
 
 - OpenBao 2.x instead of HashiCorp Vault 1.17 (Vault's BSL licence does not allow redistributing
   it in a product like this one). The backend talks to it through the same `/v1` API.
-- nginx 1.24 from Ubuntu 24.04: `listen ... ssl http2` instead of `http2 on`, and loopback
-  upstreams instead of the Docker resolver.
+- nginx 1.24 from Ubuntu 24.04. The snap serves the same `mini/nginx/mini.conf` and
+  `zz-console.conf` as Docker; `snap/local/bin/edge.py` changes only the lines that name Docker's
+  hosts, paths and ports, and stops when it meets one it does not know.
 - Host Health shows the disk of `/var/snap/orcastra/common` (strict confinement hides the host mount table).
-- No ACME/console vhost from the Mini override; put your own certificate in `certs/`.
+- No ACME; put your own certificate in `certs/`.
 
 ## Move a Docker Mini to the snap
 
@@ -67,12 +152,13 @@ working. Not carried over: the Vault PKI CA key (new certificates come from the 
 browsers must trust), other Vault mounts, Redis (cache only) and the TLS certificate. The import
 refuses to run twice unless `--force` is given. CI tests this on every push.
 
-## Build
+## Build and release
 
-`snapcraft pack` from the repository root (needs LXD or Multipass), or push to
-`feature/snap-poc`: `.github/workflows/snap.yml` builds it and tests install, sign-in, PKI and a
-restart on a fresh runner, for amd64 and arm64, plus a Docker-to-snap migration.
+`snapcraft pack` from the repository root (needs LXD or Multipass). A push to `orcastra-mini` or
+`feature/snap-**` builds amd64 and arm64 in `.github/workflows/snap.yml` and tests, on fresh runners,
+the install, sign-in, PKI, restart, a move from Docker, the update from the version the store serves
+and the way back, every setting, a changing address, snapshots, and the repairs.
 
-## Not done yet
-
-- Snap Store name registration and publishing
+`.github/workflows/snap-publish.yml` sends the snaps of a green run to `latest/edge`: push the tag
+`snap-edge-<run id>` on the commit that run built. `snapcraft release orcastra <revision> stable
+--progressive <percent>` moves a revision on to `latest/stable`, for amd64 and arm64 each.
