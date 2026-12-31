@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import urlparse
 
-from app.core.cluster_endpoints import typed_endpoint_risk
+from app.core.cluster_endpoints import NOT_TLS, typed_endpoint_risk
 from app.core.url_safety import normalize_endpoint
 from app.core.lxd_names import LXD_NAME_PATTERN, POLICY_CONFIG_KEYS
 # ClusterStatus lives in cluster_status.py beside derive_status, the only function that may
@@ -1321,8 +1321,8 @@ def cluster_endpoint(v: str) -> str:
     if re.search(r'[,\s<>{}|\\^`]', v):
         raise ValueError("Endpoint contains invalid characters (commas, spaces, etc.)")
     parsed = urlparse(v)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("Endpoint must use http:// or https:// scheme")
+    if parsed.scheme != "https":
+        raise ValueError(NOT_TLS)
     if not parsed.hostname:
         raise ValueError("Endpoint must include a valid hostname or IP address")
     if not re.match(r'^[a-zA-Z0-9.\-]+$', parsed.hostname):

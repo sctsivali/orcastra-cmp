@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional
 
 import websockets
 
+from app.core.cluster_endpoints import require_cluster_endpoint
 from app.core.error_sanitizer import cluster_error_text
 from app.services.lxd import health
 from app.services.lxd_ws import connection_pin, pinned_connection
@@ -222,9 +223,8 @@ class LXDEventsHub:
         endpoint = info.get("metadata", {}).get("endpoint", "")
         if not endpoint:
             return None
-        ws_endpoint = (
-            endpoint.replace("https://", "wss://").replace("http://", "ws://").rstrip("/")
-        )
+        require_cluster_endpoint(endpoint)
+        ws_endpoint = endpoint.replace("https://", "wss://").rstrip("/")
         # operation: instance create/start/stop progress (+ image-pull progress).
         # lifecycle: instance created/started/stopped/deleted/... so the dashboard
         # can keep its list current from the stream instead of polling.

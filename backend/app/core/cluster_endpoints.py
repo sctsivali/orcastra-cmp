@@ -21,6 +21,7 @@ from app.core.config import get_settings
 from app.core.url_safety import BLOCKED_HOSTNAMES, IPAddress, unwrap_address
 
 METADATA_SERVICE = "Endpoint may not name a cloud metadata service"
+NOT_TLS = "Endpoint must use the https:// scheme"
 NO_CLUSTER_THERE = "Endpoint may not be a link-local, unspecified, multicast or reserved address"
 OWN_SERVICE = "Endpoint may not be one of Orcastra's own services"
 
@@ -103,6 +104,10 @@ def typed_endpoint_risk(endpoint: str) -> Optional[str]:
     target = _host_port(endpoint)
     if target is None:
         return None
+    # important: the certificate pin is what holds a connection to the server that was registered. A
+    # plain one has none, so whoever answers next is believed. LXD and Incus serve TLS only.
+    if urlsplit(endpoint).scheme != "https":
+        return NOT_TLS
     host, port = target
     if host in BLOCKED_HOSTNAMES and host != "localhost":
         return METADATA_SERVICE
