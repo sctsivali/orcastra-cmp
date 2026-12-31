@@ -181,8 +181,7 @@ async def test_the_command_lists_and_ends(db: Any, recorded: list, capsys: Any) 
 
 async def test_a_name_cannot_write_to_the_terminal_of_root(db: Any, store: Store, capsys: Any) -> None:  # noqa: F811
     """Whoever made the key chose its name, and an escape sequence in it could hide a line of the list."""
-    path = next(path for path in store.records if "backup-bot" in path)
-    store.records[path]["name"] = "ci\x1b[2K\x1b[1A\r\nnobody@example.test (revoked)\u202e"
+    store.records[f"{KEYS}/backup-bot/metadata"]["name"] = "ci\x1b[2K\x1b[1A\r\nnobody@example.test (revoked)\u202e"
     assert await _run() == 0
     listed = capsys.readouterr().out
     assert "ci?[2K?[1A??nobody@example.test (revoked)?" in listed
