@@ -1,0 +1,21 @@
+"""What the snap build fetches from outside: held to numbers kept in this repository."""
+
+import re
+
+import pytest
+
+from tests._snap_scripts import REPO
+
+
+def test_what_the_build_downloads_is_checked_against_a_number_kept_here() -> None:
+    recipe = (REPO / "snap" / "snapcraft.yaml").read_text()
+    part = recipe[recipe.index("\n  openbao:\n    plugin"):recipe.index("\n  runtime:")]
+    assert len(set(re.findall(r"\b[0-9a-f]{64}\b", part))) == 2 and "sha256sum -c" in part
+    assert "|| true" not in part
+
+
+@pytest.mark.parametrize("workflow", ["snap.yml", "snap-publish.yml"])
+def test_every_action_is_a_commit(workflow: str) -> None:
+    text = (REPO / ".github" / "workflows" / workflow).read_text()
+    for used in re.findall(r"uses: *(\S+)", text):
+        assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", used), used
