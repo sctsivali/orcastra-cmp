@@ -156,7 +156,7 @@ def main(argv):
         if certificate(certs, host, console, f"{snap}/usr/bin/openssl"):
             print(f"[orcastra:nginx] made a self-signed certificate for {host} {console}".rstrip(), file=sys.stderr)
         write(out, source=f"{snap}/conf/mini", template=f"{snap}/conf/nginx.conf.in", snap=snap, data=data, port=port,
-              secret=os.environ["AUTH_PROXY_SECRET"], ipv6=address.ipv6_needed(host), console=console, certs=certs)
+              secret=os.environ["AUTH_PROXY_SECRET"], ipv6=address.has_ipv6(), console=console, certs=certs)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1

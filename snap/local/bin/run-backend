@@ -4,6 +4,11 @@ ORCASTRA_UNIT=backend
 . "$SNAP/bin/common.sh"
 started_with -
 
+if [ -e "$HALF_IMPORT" ]; then
+  log "an import from Docker stopped half way; run it again: sudo orcastra import-docker --force FILE"
+  exit 1
+fi
+
 wait_open "$PG_SOCKET" 180 || { log "PostgreSQL did not come up"; exit 1; }
 wait_open "$REDIS_SOCKET" 60 || { log "Redis did not come up"; exit 1; }
 wait_open "$BAO_PORT" 60 || { log "OpenBao did not come up on $BAO_PORT"; exit 1; }

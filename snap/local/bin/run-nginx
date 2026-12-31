@@ -3,11 +3,12 @@ set -euo pipefail
 ORCASTRA_UNIT=nginx
 . "$SNAP/bin/common.sh"
 started_with -
-load_env
+# Its workers run as snap_daemon and keep what is in the environment here.
+pick_env AUTH_PROXY_SECRET
 export_urls
 nginx_folders
 
 conf="$D/nginx/conf"
-"$PYTHON" "$SNAP/bin/edge.py" "$conf" "$D/certs" "$ADDRESS" "$(https_port)" "$(setting console-host)"
+AUTH_PROXY_SECRET="$AUTH_PROXY_SECRET" "$PYTHON" "$SNAP/bin/edge.py" "$conf" "$D/certs" "$ADDRESS" "$(https_port)" "$(setting console-host)"
 nginx_test "$conf/nginx.conf"
 exec "$SNAP/usr/sbin/nginx" -p "$D/nginx" -c "$conf/nginx.conf" -e stderr -g 'daemon off;'

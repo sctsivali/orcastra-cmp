@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from tests._snap_scripts import REPO, load
+from tests._snap_scripts import BIN, REPO, load
 
 edge = load("edge")
 MINI = (REPO / "mini" / "nginx" / "mini.conf").read_text()
@@ -50,6 +50,19 @@ def test_an_ipv6_host_is_listened_on() -> None:
         assert "listen 6969 ssl http2;" in text and "listen [::]:6969 ssl http2;" in text
     for text in rendered():
         assert "[::]" not in text
+
+
+def test_both_sides_of_the_port_are_taken_wherever_the_host_has_them(monkeypatch) -> None:
+    """The side nginx leaves free is one another user of the host can listen on."""
+    address = load("address")
+    assert address.has_ipv6() is True
+
+    def without(*_args):
+        raise OSError(97, "Address family not supported by protocol")
+
+    monkeypatch.setattr(address.socket, "socket", without)
+    assert address.has_ipv6() is False
+    assert "ipv6=address.has_ipv6()" in (BIN / "edge.py").read_text()
 
 
 def test_a_change_in_the_docker_file_that_this_cannot_follow_is_loud() -> None:

@@ -10,13 +10,15 @@
 | vault | `orcastra.openbao` (OpenBao, the open-source fork with the same API) | 127.0.0.1:334, 335 |
 | backend | `orcastra.backend` | 127.0.0.1:336 |
 | frontend | `orcastra.frontend` | 127.0.0.1:337 |
-| nginx | `orcastra.nginx` (TLS and client-certificate sign-in) | 0.0.0.0:6969, and [::] for an IPv6 `host` |
+| nginx | `orcastra.nginx` (TLS and client-certificate sign-in) | 0.0.0.0:6969, and [::]:6969 where the host has IPv6 |
 | autoheal | `orcastra.watchdog` | none |
 
-Only root can listen on ports below 1024, and only root and the two services can enter `run/sock`, so the
-other users of the host reach the dashboard and nothing behind it. `status` warns when the host has
-lowered that limit (`net.ipv4.ip_unprivileged_port_start`). An install or update stops, and says why, when
-another program holds one of these ports. To look into the database:
+Only root can listen on ports below 1024, so another user of the host cannot take the place of a service.
+Only root and the two services can enter `run/sock`. The loopback ports answer every user of the host, and
+ask for the same credentials as the dashboard does. On a host with other users, set `https-port` to a port
+below 1024 as well, such as 443: 6969 is free for anybody while nginx is down. `status` warns when the host
+has lowered that limit (`net.ipv4.ip_unprivileged_port_start`). An install or update stops, and says why,
+when another program holds one of these ports. To look into the database:
 `sudo psql -h /var/snap/orcastra/common/run/sock -p 54329 -U orcastra`, with `POSTGRES_PASSWORD` from
 `orcastra.env`. Version 1.0.0 used the loopback ports 54329, 63799, 18200, 18201, 14050 and 12025.
 
@@ -160,7 +162,8 @@ Carried over: the database, all Vault `secret/` entries (including the encryptio
 keys and Authentik settings from `.env`, `config/` and uploads. Existing client certificates keep
 working. Not carried over: the Vault PKI CA key (new certificates come from the snap's CA, which
 browsers must trust), other Vault mounts, Redis (cache only) and the TLS certificate. The import
-refuses to run twice unless `--force` is given. A bundle that cannot be read changes nothing, and a
+refuses to run twice unless `--force` is given. The database in a bundle decides who the Administrators
+are, so take in only one you exported yourself. Links in `config/` and uploads are left out. A bundle that cannot be read changes nothing, and a
 connection that drops does not stop it: its lines are also in `run/import.log`. CI tests this on every push.
 
 ## Build and release

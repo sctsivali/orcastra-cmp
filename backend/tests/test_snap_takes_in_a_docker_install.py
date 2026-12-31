@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pty
+import runpy
 import subprocess
 import tarfile
 import time
@@ -75,7 +76,8 @@ def _link(name: str, target: str, kind: bytes = tarfile.SYMTYPE) -> tarfile.TarI
 
 @pytest.mark.parametrize("files, extra", [
     ({"../outside": b"x"}, ()), ({}, (_link("config/a", "/etc/passwd"),)), ({}, (_link("config/a", "../../outside"),)),
-    ({}, (_link("config/dev", "", tarfile.CHRTYPE),)),
+    ({}, (_link("config/dev", "", tarfile.CHRTYPE),)), ({}, (_link("config/a", "../orcastra.env"),)),
+    ({}, (_link("config/a", "../secrets"),)), ({}, (_link("uploads/a", "env.json", tarfile.LNKTYPE),)),
 ])
 def test_nothing_in_a_bundle_reaches_outside_it(importer, tmp_path, files, extra) -> None:
     with pytest.raises(SystemExit, match="refusing"):
@@ -83,11 +85,89 @@ def test_nothing_in_a_bundle_reaches_outside_it(importer, tmp_path, files, extra
     assert not (tmp_path / "outside").exists()
 
 
-@pytest.mark.parametrize("path", ["/absolute", "../../sys/policy", "a/../b"])
+@pytest.mark.parametrize("path", ["/absolute", "../../sys/policy", "a/../b", "", "a//b", "a/", "a/./b", "a\nb"])
 def test_an_odd_secret_path_is_refused_before_anything_changes(importer, tmp_path, path: str) -> None:
     files = {**NEEDED, "vault-kv.json": json.dumps({path: {"a": "b"}}).encode()}
     with pytest.raises(SystemExit, match="secret path"):
         importer.unpack(bundle(tmp_path, files), work(tmp_path))
+
+
+@pytest.mark.parametrize("kv", [[], "text", {"a": "no fields"}, {"a": None}])
+def test_secrets_of_another_shape_are_refused_before_anything_changes(importer, tmp_path, kv) -> None:
+    with pytest.raises(SystemExit, match="vault-kv.json"):
+        importer.unpack(bundle(tmp_path, {**NEEDED, "vault-kv.json": json.dumps(kv).encode()}), work(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["vault-kv.json", "env.json"])
+def test_a_file_that_is_not_json_is_refused_before_anything_changes(importer, tmp_path, name: str) -> None:
+    with pytest.raises(SystemExit, match=name):
+        importer.unpack(bundle(tmp_path, {**NEEDED, name: b"{"}), work(tmp_path))
+
+
+@pytest.mark.parametrize("value", [5, None, True, ["a"], *(f"a{c}b" for c in "\n\r\v\f\x00\x1c\x85\u2028\u2029")])
+def test_a_setting_that_is_not_one_line_of_text_is_refused_before_anything_changes(importer, tmp_path, value) -> None:
+    files = {**NEEDED, "env.json": json.dumps({"ORCASTRA_DOMAIN": value}).encode()}
+    with pytest.raises(SystemExit, match="ORCASTRA_DOMAIN"):
+        importer.unpack(bundle(tmp_path, files), work(tmp_path))
+
+
+def test_settings_that_are_no_list_of_names_are_refused(importer, tmp_path) -> None:
+    with pytest.raises(SystemExit, match="env.json"):
+        importer.unpack(bundle(tmp_path, {**NEEDED, "env.json": b"[]"}), work(tmp_path))
+
+
+def test_a_setting_is_text_to_the_shell_however_often_it_is_taken_in(importer, tmp_path) -> None:
+    odd = "it's $(touch ran) `touch ran` ; touch ran # \"x\" é"
+    env = importer.data / "orcastra.env"
+    env.write_text("# a comment\u2028touch ran\nSECRET_KEY=old\nBOOTSTRAP_ADMIN_TOKEN=open\n")
+    folder = work(tmp_path)
+    importer.unpack(bundle(tmp_path, {**NEEDED, "env.json": json.dumps({"SECRET_KEY": odd}).encode()}), folder)
+    for _ in range(3):
+        importer.merge_env(folder)
+    bootstrap = load("bao_bootstrap")
+    bootstrap.env_set("VAULT_TOKEN", "t")
+    done = subprocess.run(["bash", "-c", '. ./orcastra.env; printf "%s|%s|%s" "$SECRET_KEY" "$VAULT_TOKEN" "$BOOTSTRAP_ADMIN_TOKEN"'],
+                          cwd=importer.data, capture_output=True, text=True, timeout=20)
+    assert done.stdout == f"{odd}|t|" and done.stderr == ""
+    assert not (importer.data / "ran").exists()
+
+
+def test_a_secret_goes_to_the_path_it_had(importer, tmp_path, monkeypatch) -> None:
+    kv = {"team a/node?1#2%41": {"key": "x"}, "clusters/a": {"token": "y"}}
+    folder = work(tmp_path)
+    importer.unpack(bundle(tmp_path, {**NEEDED, "vault-kv.json": json.dumps(kv).encode()}), folder)
+    (importer.data / "orcastra.env").write_text("VAULT_TOKEN=t\n")
+    asked = []
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+    monkeypatch.setattr(importer.urllib.request, "urlopen", lambda req, timeout: asked.append(req.selector) or Answer(b"{}"))
+    importer.import_kv(folder)
+    assert asked == ["/v1/secret/data/team%20a/node%3F1%232%2541", "/v1/secret/data/clusters/a"]
+
+
+def test_the_export_leaves_links_out_and_says_so(tmp_path, capsys) -> None:
+    export = runpy.run_path(str(REPO / "snap" / "migrate" / "orcastra-export-docker.py"))
+    source = tmp_path / "source"
+    (source / "deep").mkdir(parents=True)
+    (source / "deep" / "file").write_text("x")
+    (source / "deep" / "link").symlink_to("file")
+    (source / "folder").symlink_to("deep")
+    export["copy_files"](str(source), str(tmp_path / "copy"))
+    assert sorted(str(p.relative_to(tmp_path / "copy")) for p in (tmp_path / "copy").rglob("*")) == ["deep", "deep/file"]
+    said = capsys.readouterr().out
+    assert "deep/link" in said and "folder" in said
+
+
+def test_an_import_that_stopped_half_way_is_known_to_the_next_start() -> None:
+    command = (BIN / "orcastra").read_text()
+    begun, applied, swapped = (command.index(text) for text in (': >"$HALF_IMPORT"', "import-docker.py\" apply", "RENAME TO"))
+    assert begun < applied < swapped < command.index('rm -f "$HALF_IMPORT"')
+    launcher = (BIN / "run-backend").read_text()
+    assert launcher.index("$HALF_IMPORT") < launcher.index("bao_bootstrap.py")
+    assert ".import-half" in (BIN / "backups.py").read_text(), "a restored backup is whole again"
 
 
 def test_files_are_put_among_those_that_are_there(importer, tmp_path) -> None:
@@ -127,6 +207,22 @@ sleep 1.5; echo second; echo third >&2; python3 -c 'print("fourth")'; touch "{da
     assert (data / "finished").exists()
     assert (data / "said.log").read_text().split() == ["first", "second", "third", "fourth"]
     assert (data / "said.log").stat().st_mode & 0o077 == 0
+
+
+def test_a_request_to_snapd_that_was_cut_off_is_made_again(tmp_path) -> None:
+    snap, data = tmp_path / "snap", tmp_path / "common"
+    (snap / "bin").mkdir(parents=True)
+    data.mkdir()
+    (snap / "bin" / "common.sh").write_text((BIN / "common.sh").read_text())
+    script = f'''. "$SNAP/bin/common.sh"; sleep() {{ :; }}
+snapctl() {{ echo "$*" >>"{data}/asked"; [ "$(wc -l <"{data}/asked")" -ge "$NEEDED" ]; }}
+ask_snapd stop orcastra.backend && echo heard || echo gave-up'''
+    env = {"PATH": os.environ["PATH"], "SNAP": str(snap), "SNAP_COMMON": str(data), "SNAP_INSTANCE_NAME": "orcastra"}
+    for needed, said, times in ((3, "heard", 3), (99, "gave-up", 5)):
+        (data / "asked").unlink(missing_ok=True)
+        done = subprocess.run(["bash", "-c", script], env={**env, "NEEDED": str(needed)}, capture_output=True, text=True, timeout=20)
+        assert done.stdout.strip() == said, done.stderr
+        assert (data / "asked").read_text().splitlines() == ["stop orcastra.backend"] * times
 
 
 def test_the_last_line_is_on_the_screen_before_the_prompt(tmp_path) -> None:

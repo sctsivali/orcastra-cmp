@@ -3,6 +3,7 @@
 import errno
 import os
 import re
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -24,7 +25,9 @@ ENV = {
 def shell(tmp_path):
     """Run a line of shell after common.sh, with a snap folder of its own."""
     snap, data = tmp_path / "snap", tmp_path / "common"
-    (snap / "bin").mkdir(parents=True)
+    for folder in ("bin", "usr/bin"):
+        (snap / folder).mkdir(parents=True)
+    (snap / "usr" / "bin" / "flock").symlink_to(shutil.which("flock"))
     data.mkdir()
     (snap / "bin" / "common.sh").write_text((BIN / "common.sh").read_text())
     (data / "orcastra.env").write_text("".join(f"{k}={v}\n" for k, v in ENV.items()))
@@ -84,7 +87,7 @@ def test_a_missing_value_stops_the_service(shell) -> None:
     assert "stopped" in shell('(pick_env NOT_THERE && echo went-on) || echo stopped')
 
 
-@pytest.mark.parametrize("name", ["run-postgres", "run-redis"])
+@pytest.mark.parametrize("name", ["run-postgres", "run-redis", "run-nginx"])
 def test_the_launchers_of_those_do_not_load_every_secret(name: str) -> None:
     code = [line for line in (BIN / name).read_text().splitlines() if not line.lstrip().startswith("#")]
     assert not any(re.search(r"\bload_env\b", line) for line in code)
@@ -115,6 +118,47 @@ def test_a_host_that_lets_everybody_listen_there_is_noticed(monkeypatch, answer,
     monkeypatch.setattr(internal.socket, "socket", Probe)
     assert internal.exposed() is exposed
     assert internal.main("exposed") == (0 if exposed else 1)
+
+
+def test_the_ipv6_side_of_the_https_port_is_looked_at_before_an_update(monkeypatch, capsys) -> None:
+    """Version 1.0.0 listens on IPv4 only, so another program can have the other side."""
+    internal = load("internal")
+    monkeypatch.setattr(internal, "PORTS", ())
+    with socket.socket(socket.AF_INET6) as other:
+        other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        other.bind(("::1", 0))
+        other.listen()
+        held = str(other.getsockname()[1])
+        assert internal.main(held) == 1
+        assert f"port {held}" in capsys.readouterr().err
+    assert internal.main(held) == 0
+    with socket.socket() as own:  # held on IPv4, the version from before does not run either
+        own.bind(("127.0.0.1", 0))
+        own.listen()
+        assert internal.main(str(own.getsockname()[1])) == 0
+    assert 'internal.py" "$(https_port)"' in (REPO / "snap" / "hooks" / "post-refresh").read_text()
+
+
+def test_what_the_open_services_of_1_0_0_held_does_not_carry_over(shell) -> None:
+    """A Redis without a password was open to every user of the host, and so was the backend's port."""
+    env, dump = shell.data / "orcastra.env", shell.data / "redis" / "dump.rdb"
+    dump.parent.mkdir()
+    dump.write_text("cache")
+    env.write_text(env.read_text().replace("REDIS_PASSWORD=redis-secret\n", "AUTH_PROXY_SECRET=known\n"))
+    line = 'as_daemon() { "$@"; }; random_secret() { echo fresh; }; close_old_doors; ensure_settings; cat "$ENV_FILE"'
+    if os.geteuid() != 0:
+        line = "id() { echo 0; }; " + line
+    first = shell(line)
+    assert "AUTH_PROXY_SECRET=fresh\n" in first and "SECRET_KEY=app-secret\n" in first
+    assert not dump.exists()
+    dump.write_text("cache")
+    env.write_text(env.read_text().replace("AUTH_PROXY_SECRET=fresh", "AUTH_PROXY_SECRET=kept"))
+    assert "AUTH_PROXY_SECRET=kept\n" in shell(line) and dump.exists(), "a later update has nothing to replace"
+
+
+def test_redis_starts_after_a_start_that_was_cut_off() -> None:
+    launcher = (BIN / "run-redis").read_text()
+    assert launcher.index('rm -f "$conf.new"') < launcher.index('cat >"$conf.new"')
 
 
 def test_the_hooks_look_before_they_change_anything() -> None:

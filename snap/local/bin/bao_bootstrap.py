@@ -1,25 +1,28 @@
 """OpenBao first-run and every-start setup for the Orcastra snap.
 
-First run: initialise with one unseal key, store the key and root token in
-$SNAP_COMMON/secrets/openbao-init.json (mode 600, root only), enable kv-v2 at secret/ and pki at
-pki_int/, generate the "Orcastra Mini CA" and the "lxd" role, and write VAULT_TOKEN into the env
-file. Every start: unseal with the stored key when OpenBao is sealed.
+    bao_bootstrap.py first SOCKET   initialise a new store, before OpenBao opens its port (run-openbao)
+    bao_bootstrap.py                unseal and set up, on every start of the backend
+
+Whoever initialises a store gets its key and its root token, so the first happens on a socket only root
+can reach. The key and the token go to $SNAP_COMMON/secrets/openbao-init.json (mode 600, root only). The
+second unseals with that key when OpenBao is sealed, enables kv-v2 at secret/ and pki at pki_int/,
+generates the "Orcastra Mini CA" and the "lxd" role, and writes VAULT_TOKEN into the env file.
 
 This is the installer's convenience mode. To harden, move openbao-init.json off the host: after a
 reboot OpenBao then stays sealed until an Administrator unseals it from Host Health.
 """
 import fcntl
+import http.client
 import json
 import os
+import socket
 import sys
 import time
-import urllib.error
-import urllib.request
 
 import internal
 
 D = os.environ.get("SNAP_COMMON", "")
-ADDR = internal.BAO_URL
+NOT_OURS = 3  # exit code of `first`: the store was initialised, and not by this snap
 INIT_FILE = os.path.join(D, "secrets", "openbao-init.json")
 ENV_FILE = os.path.join(D, "orcastra.env")
 CA_TTL = "87600h"
@@ -30,37 +33,46 @@ def log(msg):
     print(f"[orcastra:bao-bootstrap] {msg}", file=sys.stderr, flush=True)
 
 
-def call(method, path, token=None, body=None, ok=(200, 204), timeout=30):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(ADDR + "/v1/" + path, data=data, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("X-Vault-Token", token)
+class _OnSocket(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
+def call(method, path, token=None, body=None, timeout=30, on=None):
+    """The status and the answer. `on` is a socket to use in place of the port."""
+    connection = _OnSocket(on, timeout) if on else http.client.HTTPConnection("127.0.0.1", internal.BAO, timeout=timeout)
+    headers = {"Content-Type": "application/json", **({"X-Vault-Token": token} if token else {})}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
-            return r.status, (json.loads(raw) if raw else {})
-    except urllib.error.HTTPError as e:
-        raw = e.read()
-        try:
-            payload = json.loads(raw) if raw else {}
-        except ValueError:
-            payload = {"raw": raw.decode(errors="replace")}
-        if e.code in ok:
-            return e.code, payload
-        return e.code, payload
+        connection.request(method, "/v1/" + path, json.dumps(body) if body is not None else None, headers)
+        answer = connection.getresponse()
+        raw = answer.read()
+    except http.client.HTTPException as exc:
+        raise OSError(f"OpenBao broke off its answer: {exc!r}") from exc
+    finally:
+        connection.close()
+    try:
+        return answer.status, (json.loads(raw) if raw else {})
+    except ValueError:
+        return answer.status, {"raw": raw.decode(errors="replace")}
 
 
-def wait_ready():
-    for _ in range(60):
+def wait_ready(on=None):
+    ends = time.monotonic() + 60
+    while time.monotonic() < ends:
         try:
-            code, st = call("GET", "sys/seal-status")
+            code, st = call("GET", "sys/seal-status", on=on)
             if code == 200:
                 return st
         except OSError:
             pass
-        time.sleep(1)
-    raise SystemExit("OpenBao did not answer on " + ADDR)
+        time.sleep(0.2)
+    raise SystemExit("OpenBao did not answer")
 
 
 def env_get(key):
@@ -81,7 +93,9 @@ def env_set(key, value):
 
 
 def _env_set(key, value):
-    lines = open(ENV_FILE, encoding="utf-8").read().splitlines()
+    # Not splitlines(), which ends a line at more characters than the shell that reads this file does.
+    with open(ENV_FILE, encoding="utf-8") as fh:
+        lines = fh.read().removesuffix("\n").split("\n")
     out, seen = [], False
     for line in lines:
         if line.startswith(key + "="):
@@ -120,7 +134,7 @@ def unseal_if_sealed():
     try:
         code, st = call("GET", "sys/seal-status", timeout=5)
         if code != 200 or not st.get("initialized"):
-            return "down"  # not initialised yet: the backend's start does that
+            return "down"  # run-openbao opens the port after the store is initialised
         if not st.get("sealed"):
             return "open"
         init = load_init()
@@ -129,21 +143,41 @@ def unseal_if_sealed():
         return "down"
 
 
-def main():
+def first(on):
+    ours = os.path.exists(INIT_FILE) or bool(env_get("VAULT_TOKEN"))
+    if wait_ready(on).get("initialized"):
+        if ours:
+            return 0
+        log("this OpenBao was initialised, but its key is not here: put secrets/openbao-init.json back, or, "
+            "if nobody has it, remove the snap with --purge and install it again")
+        return NOT_OURS
+    if ours:
+        raise SystemExit("OpenBao is empty, but this install has the key or the token of another store. "
+                         "Restore a backup (sudo orcastra backups), or a snapshot (sudo snap saved orcastra)")
+    log("initialising OpenBao (1 unseal key, stored in secrets/openbao-init.json)")
+    code, res = call("POST", "sys/init", body={"secret_shares": 1, "secret_threshold": 1}, on=on)
+    if code != 200:
+        raise SystemExit(f"sys/init failed: HTTP {code}")
+    init = {"unseal_keys_b64": res["keys_base64"], "root_token": res["root_token"], "key_threshold": 1}
+    os.makedirs(os.path.dirname(INIT_FILE), mode=0o700, exist_ok=True)
+    fd = os.open(INIT_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(init, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())  # the only copy of the key
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["first"]:
+        return first(argv[1])
     st = wait_ready()
     init = load_init()
 
     if not st.get("initialized"):
-        log("initialising OpenBao (1 unseal key, stored in secrets/openbao-init.json)")
-        code, res = call("POST", "sys/init", body={"secret_shares": 1, "secret_threshold": 1})
-        if code != 200:
-            raise SystemExit(f"sys/init failed: HTTP {code}")
-        init = {"unseal_keys_b64": res["keys_base64"], "root_token": res["root_token"], "key_threshold": 1}
-        os.makedirs(os.path.dirname(INIT_FILE), mode=0o700, exist_ok=True)
-        fd = os.open(INIT_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(init, fh, indent=2)
-        st = wait_ready()
+        raise SystemExit("OpenBao is not initialised, which its own start does: sudo snap restart orcastra.openbao")
+    if not init and not env_get("VAULT_TOKEN"):
+        raise SystemExit("this OpenBao was not set up by the snap, or its key was lost (secrets/openbao-init.json)")
 
     if st.get("sealed"):
         if not init:
@@ -185,4 +219,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

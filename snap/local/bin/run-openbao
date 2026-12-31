@@ -1,25 +1,54 @@
 #!/bin/bash
 # OpenBao (the open-source fork of Vault, same HTTP API) holds the PKI that signs LXD client
-# certificates and the KV secrets. Init, unseal and PKI setup run in bao_bootstrap.py.
+# certificates and the KV secrets. bao_bootstrap.py initialises, unseals and sets it up.
 set -euo pipefail
 ORCASTRA_UNIT=openbao
 . "$SNAP/bin/common.sh"
 started_with -
 mkdir -p "$D/openbao/data"
 chmod 700 "$D/openbao"
-cat >"$D/openbao/bao.hcl" <<HCL
+
+config() {
+  cat <<HCL
 ui = false
 storage "raft" {
   path    = "$D/openbao/data"
   node_id = "orcastra-mini"
 }
-listener "tcp" {
-  address         = "127.0.0.1:$BAO_PORT"
-  cluster_address = "127.0.0.1:$BAO_CLUSTER_PORT"
-  tls_disable     = 1
-}
+$1
 api_addr      = "http://127.0.0.1:$BAO_PORT"
 cluster_addr  = "http://127.0.0.1:$BAO_CLUSTER_PORT"
 disable_mlock = true
 HCL
+}
+
+# Whoever initialises a store owns it, and the port is open to every user of the host. So a store that is
+# not known to be this snap's own is looked at, and a new one initialised, on a socket only root can reach.
+OURS="$D/openbao/.initialised"
+rm -rf "$RUN_DIR"/bao.*
+if [ ! -e "$OURS" ]; then
+  private="$(mktemp -d "$RUN_DIR/bao.XXXXXX")"
+  config "listener \"unix\" {
+  address = \"$private/s\"
+}" >"$private/bao.hcl"
+  "$SNAP/bin/bao" server -config "$private/bao.hcl" &
+  server=$!
+  known=0
+  "$PYTHON" "$SNAP/bin/bao_bootstrap.py" first "$private/s" || known=$?
+  kill "$server" || true
+  wait "$server" || true
+  rm -rf "$private"
+  # 3: somebody else's, or the key is lost. The dashboard has no token for it and keeps nothing there.
+  case "$known" in
+    0) touch "$OURS" ;;
+    3) ;;
+    *) exit 1 ;;
+  esac
+fi
+
+config "listener \"tcp\" {
+  address         = \"127.0.0.1:$BAO_PORT\"
+  cluster_address = \"127.0.0.1:$BAO_CLUSTER_PORT\"
+  tls_disable     = 1
+}" >"$D/openbao/bao.hcl"
 exec "$SNAP/bin/bao" server -config "$D/openbao/bao.hcl"
