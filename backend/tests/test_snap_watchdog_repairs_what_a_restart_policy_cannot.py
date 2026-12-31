@@ -176,3 +176,38 @@ def test_the_huge_log_1_0_0_left_is_cut_to_its_end(tmp_path) -> None:
     log.write_bytes(b"old\n" * 5000 + b"new\n")
     watchdog.rotate(log, limit=1000, keep=5)
     assert (tmp_path / "access.log.1").stat().st_size == 1000 and (tmp_path / "access.log.1").read_bytes().endswith(b"new\n")
+
+
+def test_a_renewed_certificate_is_served_without_a_restart(host: Host) -> None:
+    asked: List[float] = []
+    host.renewed = False
+
+    def renew() -> bool:
+        asked.append(host.now)
+        return host.renewed
+
+    dog = watchdog.Watchdog(data=host.data, restart=host.restart, health=host.health, seal=host.seal, url=lambda: host.url,
+                            clock=lambda: host.now, renew=renew, reload=lambda: host.reloads.append(host.now))
+    host.reloads = []
+    passes(host, dog, 3)
+    assert len(asked) == 1, "looked at on the first pass, then once an hour"
+    host.renewed = True
+    host.now += 3600
+    passes(host, dog, 2)
+    assert len(asked) == 2 and len(host.reloads) == 1
+    assert host.restarts == []
+
+
+def test_a_reload_that_fails_is_tried_again(host: Host) -> None:
+    answers = [OSError("no such process"), None]
+
+    def reload() -> None:
+        answer = answers.pop(0)
+        if answer:
+            raise answer
+
+    made = [True, False, False]
+    dog = watchdog.Watchdog(data=host.data, restart=host.restart, health=host.health, seal=host.seal, url=lambda: host.url,
+                            clock=lambda: host.now, renew=lambda: made.pop(0), reload=reload)
+    passes(host, dog, 2)
+    assert answers == []
