@@ -141,3 +141,26 @@ test("the task dock names a panel only while it shows one", async ({ page }) => 
     expect(await dangling()).toEqual([]);
   }
 });
+
+test("the instance name is held to its rule by the browser", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin", {
+    snapshotInstancePage: true, instanceCreatePage: true, instanceWritePolicyMode: "full",
+  });
+  await page.goto("/inventory/instances/create?node=cluster-a&type=container&project=tenant-a");
+  // A pattern the browser cannot compile is skipped, and every name passes.
+  const patterns = await page.locator("input[pattern]").evaluateAll((inputs) => inputs.map((el) => {
+    try {
+      return new RegExp(el.pattern, "v") && null;
+    } catch (error) {
+      return `${el.id}: ${error.message}`;
+    }
+  }));
+  expect(patterns.length).toBeGreaterThan(0);
+  expect(patterns.filter(Boolean)).toEqual([]);
+  const name = page.getByLabel("Instance Name *");
+  for (const [value, refused] of [["web-1", false], ["web-", false], ["1web", true], ["my_vm", true], ["my vm", true], ["-web", true]]) {
+    await name.fill(value);
+    expect(await name.evaluate((el) => el.validity.patternMismatch), value).toBe(refused);
+  }
+});
