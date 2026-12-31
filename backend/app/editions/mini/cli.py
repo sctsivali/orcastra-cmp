@@ -1,10 +1,11 @@
 """Host-side recovery for Mini, run inside the backend container by someone with root on the host.
 
     docker exec -it <prefix>-backend python -m app.editions.mini.cli recover-admin --email you@example.org
+    sudo orcastra recover-admin you@example.org        (the snap)
 
 Issues a new Administrator certificate when no Administrator can sign in (every Administrator
 certificate lost, revoked or expired). The .p12 is written to /app/config (the deployment's config/backend
-directory on the host) and its password printed once on this terminal. Shell access to the host is
+directory on the host) or to --out-dir, and its password printed once on this terminal. Shell access to the host is
 the authority here, the same authority that can read the database and Vault keys.
 """
 
@@ -18,6 +19,9 @@ from datetime import datetime, timezone
 from typing import Any, BinaryIO
 
 from sqlalchemy import func, select, update
+
+# The folder a Docker deployment mounts from config/backend.
+DOCKER_CONFIG = "/app/config"
 
 
 async def recover_admin(email: str, out_dir: str, force: bool) -> int:
@@ -51,7 +55,8 @@ async def recover_admin(email: str, out_dir: str, force: bool) -> int:
     finally:
         if not done:
             os.unlink(path)
-    print(f"Administrator certificate for {email} written to {path} (on the host: the deployment's config/backend directory).")
+    on_the_host = " (on the host: the deployment's config/backend directory)" if out_dir == DOCKER_CONFIG else ""
+    print(f"Administrator certificate for {email} written to {path}{on_the_host}.")
     print(f"Import password (shown once): {bundle.password}")
     print("Import it into your browser, sign in, then delete the file.")
     return 0
@@ -140,7 +145,7 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     rec = sub.add_parser("recover-admin", help="issue an Administrator certificate when no Administrator can sign in")
     rec.add_argument("--email", required=True)
-    rec.add_argument("--out-dir", default="/app/config")
+    rec.add_argument("--out-dir", default=DOCKER_CONFIG)
     rec.add_argument("--force", action="store_true")
     ver = sub.add_parser("verify", help="operators, Administrators and the audit chain, for upgrades and support")
     ver.add_argument("--json", action="store_true")

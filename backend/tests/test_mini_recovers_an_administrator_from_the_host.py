@@ -147,3 +147,13 @@ def test_it_refuses_while_an_administrator_can_sign_in(shell, monkeypatch, capsy
     assert cli.main(["recover-admin", "--email", ADMIN, "--out-dir", str(shell.out)]) == 2
     assert not list(shell.out.iterdir()) and shell.written == []
     assert "can still sign in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("docker", [False, True])
+def test_it_names_the_folder_the_operator_can_open(shell, monkeypatch, capsys, docker: bool) -> None:
+    """In Docker the file sits in a folder the host knows by another name; elsewhere the path is the path."""
+    if docker:
+        monkeypatch.setattr(cli, "DOCKER_CONFIG", str(shell.out))
+    assert cli.main(["recover-admin", "--email", ADMIN, "--out-dir", str(shell.out), "--force"]) == 0
+    said = capsys.readouterr().out
+    assert str(next(shell.out.iterdir())) in said and ("config/backend" in said) is docker
