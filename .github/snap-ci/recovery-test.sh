@@ -25,11 +25,11 @@ mv /root/kept-init.json "$C/secrets/openbao-init.json"
 within 60 unsealed && pass "and opens when the key is back" || fail "and opens when the key is back"
 
 echo "== a store that is not this snap's own"
-mv "$C/openbao/.initialised" /root/kept-mark; mv "$C/secrets/openbao-init.json" /root/kept-init.json
+rm "$C/openbao/data/.ours"; mv "$C/secrets/openbao-init.json" /root/kept-init.json
 token="$(env_value VAULT_TOKEN)"; sed -i 's/^VAULT_TOKEN=.*/VAULT_TOKEN=/' "$C/orcastra.env"
 snap restart orcastra.openbao; within 60 test -n "$(sealed)"
 has "status says so" 'openbao +NOT SET UP' "$(orcastra status 2>&1)"
-[ ! -e "$C/openbao/.initialised" ] && pass "and it is looked at again at the next start" || fail "and it is looked at again at the next start"
+[ ! -e "$C/openbao/data/.ours" ] && pass "and it is looked at again at the next start" || fail "and it is looked at again at the next start"
 sed -i "s/^VAULT_TOKEN=.*/VAULT_TOKEN=$token/" "$C/orcastra.env"; mv /root/kept-init.json "$C/secrets/openbao-init.json"
 snap restart orcastra.openbao; within 90 unsealed; up
 hasnot "with the key back it is its own" 'NOT SET UP' "$(orcastra status 2>&1)"
@@ -66,6 +66,13 @@ for side in 0.0.0.0 ::; do
     "$(as_user python3 -c "import socket; socket.socket(socket.AF_INET6 if ':' in '$side' else socket.AF_INET).bind(('$side', 6969))")"
 done
 is "which answers on IPv6 too" 200 "$(curl -gsk -o /dev/null -w '%{http_code}' 'https://[::1]:6969/healthz')"
+if [ -e /proc/net/if_inet6 ]; then
+  snap stop orcastra.nginx >/dev/null; as_user timeout 90 python3 -m http.server 6969 --bind ::1 >/dev/null & sleep 2
+  snap start orcastra.nginx; up
+  has "somebody who took the IPv6 side meanwhile is named" 'ipv6 +ANOTHER PROGRAM' "$(orcastra status 2>&1)"
+  pkill -u nobody -f 'http.server 6969'; sleep 1; snap restart orcastra.nginx; up
+  hasnot "and gone after a restart of nginx" 'ipv6 +ANOTHER' "$(orcastra status 2>&1)"
+fi
 limit="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
 hasnot "status has nothing to say about it" 'ports +OPEN' "$(orcastra status 2>&1)"
 sysctl -qw net.ipv4.ip_unprivileged_port_start=80
