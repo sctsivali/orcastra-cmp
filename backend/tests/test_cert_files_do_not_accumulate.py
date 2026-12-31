@@ -116,6 +116,27 @@ class MaterializeIsBounded(CertFileIsolation):
                     f"{hostile!r} escaped to {path}",
                 )
 
+    def test_discard_takes_a_link_away_and_leaves_what_it_points_to(self):
+        with tempfile.TemporaryDirectory() as elsewhere:
+            kept = os.path.join(elsewhere, "kept")
+            with open(kept, "w") as handle:
+                handle.write("not ours")
+            link = os.path.join(elsewhere, "link")
+            os.symlink(kept, link)
+            dangling = os.path.join(elsewhere, "dangling")
+            os.symlink(os.path.join(elsewhere, "nowhere"), dangling)
+            cert_files.discard(link, dangling)
+            self.assertFalse(os.path.lexists(link))
+            self.assertFalse(os.path.lexists(dangling))
+            with open(kept) as handle:
+                self.assertEqual(handle.read(), "not ours")
+
+    def test_discard_overwrites_before_it_removes(self):
+        cert_path, _ = cert_files.materialize("cluster-1", CERT_PEM, KEY_PEM)
+        with open(cert_path, "rb") as still_open:
+            cert_files.discard(cert_path)
+            self.assertEqual(set(still_open.read()), {0})
+
     def test_discard_removes_the_pair(self):
         cert_path, key_path = cert_files.materialize("zbook-east", CERT_PEM, KEY_PEM)
         cert_files.discard(cert_path, key_path)
