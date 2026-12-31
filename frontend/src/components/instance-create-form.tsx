@@ -1464,7 +1464,7 @@ function InstanceCreateFormContent() {
                   }}
                   placeholder="my-instance"
                   required
-                  pattern="^[a-zA-Z][a-zA-Z0-9-]*$"
+                  pattern="^[a-zA-Z][a-zA-Z0-9\-]*$"
                   title="Must start with a letter and contain only letters, numbers, and hyphens"
                   aria-invalid={fieldError?.field === "name" ? true : undefined}
                   aria-describedby={fieldError?.field === "name" ? "create-name-error" : undefined}

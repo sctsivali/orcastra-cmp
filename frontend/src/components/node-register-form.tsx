@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+import * as z from "@/lib/zod";
 import { 
   AlertTriangle, ArrowLeft, Info, CheckCircle, 
   Terminal, RefreshCw, Loader2, MapPin, Building2

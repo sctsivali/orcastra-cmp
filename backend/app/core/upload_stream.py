@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import HTTPException, Request
 
+from app.core.body_limit import bounds_its_own_body
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,7 @@ async def append_request_body(
     ``min(total_bytes, max_bytes)``). Exceeding it raises 413 before the offending bytes are
     ever accumulated. A saturated or wedged write pool raises 503.
     """
+    bounds_its_own_body(request)
     offset = start_offset
     buf = bytearray()
 

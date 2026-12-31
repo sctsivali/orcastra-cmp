@@ -30,6 +30,7 @@ from app.services import key_party_bound as kpb
 from app.services.organization_owners import mark_entry
 from app.services.shared_cluster_audit import SharedClusterAuditReport, SharedClusterGuardError
 from tests._raw_proxy_fakes import CLUSTER_ID, call_raw_proxy, key
+from tests._running_purchases import keep_purchases_running, party_session
 from tests._sqlite_session import sqlite_session
 
 # Taken at import, before the conftest seams replace them for every test.
@@ -76,7 +77,7 @@ async def _world(*, home: str = "granted", extra: Optional[list] = None) -> Any:
     seller's key (orgs 2 and 3) on CLUSTER_ID. The home cannot be proven, so the old party read the
     buyers as another party's: `granted` (an administrator bound the home), `rebound` (the home was
     bound again after the buyers)."""
-    db = sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey)
+    db = party_session()
     db.add_all([
         _org(1), OrganizationMember(organization_id=1, user_email=SELLER, role="partner"),
         _org(2), _org(3),
@@ -95,6 +96,7 @@ async def _world(*, home: str = "granted", extra: Optional[list] = None) -> Any:
     if extra:
         db.add_all(extra)
         await db.commit()
+    await keep_purchases_running(db)
     return db
 
 
@@ -211,7 +213,7 @@ async def test_an_add_on_credential_counts_no_sale(real_bound, monkeypatch) -> N
 async def test_a_creator_reaching_the_cluster_only_by_a_purchase_stays_bounded(real_bound, monkeypatch) -> None:
     # The founder runs buyer 2 (a partner row), which the founder's own key owns, and nothing else
     # holds the cluster: the party alone calls it the founder's.
-    db = sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey)
+    db = party_session()
     db.add_all([_org(2, key_id="oak_founder"), OrganizationMember(organization_id=2, user_email=FOUNDER, role="partner")])
     await db.commit()
     db.add(_sale(2))
@@ -376,7 +378,7 @@ def test_the_provision_route_passes_its_key_and_drops_the_bounds_after_the_commi
     passed = {kw.arg: ast.unparse(kw.value) for kw in mapping.keywords}
     assert passed["api_key_id"] == "cluster_parties.party_key_id(api_key)"
     source = ast.unparse(route)
-    assert source.index("await db.commit()") < source.index("_provision_binding_changed(body.cluster_id)")
+    assert source.index("await db.commit()") < source.index("forget_purchase_bounds([body.cluster_id])")
 
 
 # ── the cached verdicts ─────────────────────────────────────────────────────────────────────────
@@ -402,6 +404,7 @@ async def test_a_foreign_bind_drops_a_cached_unbounded_verdict(real_bound) -> No
     await db.commit()
     db.add(_sale(4))
     await db.commit()
+    await keep_purchases_running(db)
     assert await _unbounded(db), "served from the cache within the window"
     kpb.forget_cluster_bounds(CLUSTER_ID)  # what every binding path calls once it commits
     assert kpb.is_party_bounded(await kpb.narrow_to_party_bound(dict(STAR), db=db), CLUSTER_ID)
@@ -430,17 +433,22 @@ async def test_a_bind_on_another_worker_reaches_a_cached_unbounded_verdict(real_
     await db.commit()
     db.add(_sale(4))
     await db.commit()
+    await keep_purchases_running(db)
     stamp[CLUSTER_ID] = time.time() + 1  # another worker bound it and published, this one kept its cache
     assert kpb.is_party_bounded(await kpb.narrow_to_party_bound(dict(STAR), db=db), CLUSTER_ID)
     assert await kdv._held_by_another_party(db, SELLER, CLUSTER_ID, KEY) is True
 
 
 @pytest.mark.parametrize("module,function,call", [
-    ("routers/integrations.py", "_provision_binding_changed", "forget_cluster_bounds"),
+    ("services/key_party_bound.py", "forget_purchase_bounds", "forget_cluster_bounds"),
     ("routers/cluster_registration.py", "register_cluster", "forget_cluster_bounds"),
     ("routers/organizations.py", "_binding_changed", "forget_cluster_bounds"),
     ("services/organization_service.py", "delete_organization", "forget_cluster_bounds"),
     ("core/org_scope.py", "reconcile_personal_clusters", "forget_cluster_bounds"),
+    ("routers/integrations.py", "revoke_tenant_access", "forget_purchase_bounds"),
+    ("routers/integrations.py", "sync_policies_from_external", "forget_purchase_bounds"),
+    ("routers/tenant_access.py", "delete_policy", "forget_purchase_bounds"),
+    ("services/tenant_term_sweeper.py", "sweep", "forget_purchase_bounds"),
 ])
 def test_every_binding_create_or_removal_drops_the_bounds(module: str, function: str, call: str) -> None:
     assert call in _calls_in(_function(module, function)), f"{module}::{function}"
@@ -629,6 +637,7 @@ async def test_an_unreadable_stamp_re_reads_a_cached_unbounded_verdict(real_boun
     await db.commit()
     db.add(_sale(4))
     await db.commit()
+    await keep_purchases_running(db)
     monkeypatch.setattr("app.core.cache.get_cache_manager", lambda: _UnreadableStamp())
     assert kpb.is_party_bounded(await kpb.narrow_to_party_bound(dict(STAR), db=db), CLUSTER_ID)
     assert await kdv._held_by_another_party(db, SELLER, CLUSTER_ID, KEY) is True
@@ -667,7 +676,7 @@ async def test_a_creator_with_no_reach_where_only_the_keys_buyers_hold_the_clust
     Partner can mint a grant only on a cluster it reaches (api_key_grant_bound), so this is a key
     minted while the creator still did, or by an Administrator."""
     stranger = "stranger@example.test"
-    db = sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey)
+    db = party_session()
     db.add_all([_org(2), _org(3)])
     await db.commit()
     db.add_all([_sale(2), _sale(3)])

@@ -988,6 +988,12 @@ class Settings(BaseSettings):
         alias="REDIS_URL",
         description="Redis connection URL (use redis:6379 for Docker, localhost:6380 for local)"
     )
+    internal_service_ports: str = Field(
+        default="",
+        alias="ORCASTRA_INTERNAL_PORTS",
+        description="Ports on this host's loopback that belong to the deployment itself, for example the "
+                    "frontend's. A cluster endpoint may not point at one (core/cluster_endpoints.py)."
+    )
     redis_encryption_enabled: bool = Field(
         default=True,
         alias="REDIS_ENCRYPTION_ENABLED",

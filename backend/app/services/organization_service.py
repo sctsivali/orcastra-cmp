@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.sale_term import binding_kind
 from app.models.cluster_access_models import ClusterAccessRequest
 from app.models.db_models import Organization, OrganizationMember, OrganizationCluster
 from app.services import ended_access, member_removals
@@ -175,8 +176,9 @@ class OrganizationService:
         )
         return int(jobs or 0), int(plans or 0)
 
-    async def delete_organization(self, org_id: int) -> bool:
-        """Delete organization (cascades members + cluster bindings)."""
+    async def delete_organization(self, org_id: int, deleted_by: Optional[str] = None) -> bool:
+        """Delete organization (cascades members + cluster bindings). The keys and certificates its people
+        had only through it end soon after (services/ended_access.py)."""
         from app.services.key_party_bound import forget_cluster_bounds
 
         org = await self.get_organization(org_id)
@@ -191,13 +193,35 @@ class OrganizationService:
             .order_by(ClusterAccessRequest.id).with_for_update()
         )
         await self.db.execute(select(Organization.id).where(Organization.id == org_id).with_for_update())
+        await member_removals.hold_rosters(self.db, [org_id])
+        await ended_access.record(self.db, await self._everybody_in(org), by=deleted_by)
         await self.db.delete(org)
         await self.db.commit()
+        ended_access.kick()
         # Its bindings went with it, which moves who holds those clusters for every key's cached
         # bound (services/key_party_bound.py).
         for cluster_id in bound_clusters:
             forget_cluster_bounds(cluster_id)
         return True
+
+    async def _everybody_in(self, org: Organization) -> list[ended_access.Left]:
+        """Its members as they are now, whoever created it, who runs it without a member row, and whoever
+        registered one of its clusters: that alone keeps a former member's key working on it."""
+        people: list[ended_access.Left] = [
+            (org.id, email, joined_at)
+            for email, joined_at in (await self.db.execute(
+                select(OrganizationMember.user_email, OrganizationMember.joined_at)
+                .where(OrganizationMember.organization_id == org.id)
+            )).tuples()
+        ]
+        # An organization OrcaHub manages was created by the sync, not by somebody who runs it.
+        if org.source != "orcahub" and org.created_by:
+            people.append((org.id, org.created_by, org.created_at))
+        people += [
+            (org.id, binding.registered_by, binding.registered_at)
+            for binding in org.clusters if binding.registered_by
+        ]
+        return people
 
     # ------------------------------------------------------------------
     # Member management
@@ -327,6 +351,15 @@ class OrganizationService:
             await self.db.commit()
         await self.db.refresh(binding)
         return binding
+
+    async def binding_kind(self, org_id: int, cluster_id: str) -> Optional[str]:
+        """How the organization came to hold the cluster (core/sale_term.binding_kind), None when it does not."""
+        row = (await self.db.execute(
+            select(OrganizationCluster.registered_by, OrganizationCluster.granted_by, Organization.source)
+            .join(Organization, Organization.id == OrganizationCluster.organization_id)
+            .where(OrganizationCluster.organization_id == org_id, OrganizationCluster.cluster_id == cluster_id)
+        )).first()
+        return binding_kind(*row) if row is not None else None
 
     async def unbind_cluster(self, org_id: int, cluster_id: str) -> bool:
         """Remove cluster binding from an organization."""

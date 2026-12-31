@@ -109,14 +109,9 @@ const KNOWN_CONTRAST_FAILURES = new Map([
   ['button#warning#dark', 3.29],
   // --- the --primary family -----------------------------------------------------------
   //
-  // --primary is the user-configurable accent and the picker has no contrast clamp. Darkening
-  // the token cannot retire these: white-on-accent wants a dark accent, accent-on-dark a light
-  // one. Retiring them means splitting the brand hex into a solid fill and a separately clamped
-  // text colour (Radix Colors step 9 versus step 11), a token-system change across ~35 call sites.
-  ['badge#default#light', 4.17],
-  ['badge#default#dark', 4.17],
-  ['button#default#light', 4.17],
-  ['button#default#dark', 4.17],
+  // --primary is the user-configurable accent. A fill under text has its own token that keeps
+  // 4.5:1 for any accent (--primary-solid, lib/accent-fill.ts). The accent as text has none yet:
+  // it wants a darker accent on a light surface and a lighter one on a dark surface.
   ['button#link#light', 3.78],
   ['button#link#dark', 4.18],
 ]);
@@ -234,6 +229,10 @@ if (light && accent) {
 if (dark && accent) {
   dark.set('primary', accent);
   dark.set('ring', accent);
+}
+// One value for both themes, declared once beside --primary-foreground.
+for (const name of ['primary-solid', 'primary-solid-hover']) {
+  if (dark && light?.has(name)) dark.set(name, light.get(name));
 }
 
 const THEMES = { light, dark };
@@ -588,6 +587,16 @@ for (const key of KNOWN_CONTRAST_FAILURES.keys()) {
     offenders.push(`KNOWN_CONTRAST_FAILURES has "${key}" but nothing by that name is measured any more`);
   } else if (rows.every((r) => r.ratio >= r.floor)) {
     offenders.push(`KNOWN_CONTRAST_FAILURES still lists "${key}" but it now passes. Delete the entry.`);
+  }
+}
+
+// Text on the bare accent, anywhere: the pairs above only see the cva files.
+for (const file of walk(src)) {
+  const code = readFileSync(file, 'utf8');
+  for (const m of code.matchAll(/["'`][^"'`\n]*(?<![\w-])!?bg-primary(?![\w/-])[^"'`\n]*["'`]/g)) {
+    if (/(?<![\w:-])!?text-primary-foreground/.test(m[0])) {
+      offenders.push(`${relative(root, file)}:${lineOf(code, m.index)}: text on bg-primary reads below 4.5:1 on many accents; use bg-primary-solid`);
+    }
   }
 }
 

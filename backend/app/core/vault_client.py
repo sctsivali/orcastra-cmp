@@ -14,6 +14,7 @@ import time
 from typing import Dict, Any, List, Optional, Tuple
 import requests
 
+from app.core import vault_failures
 from app.core.vault_tls import vault_verify
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -94,6 +95,29 @@ def _audit_vault_operation(
         pass  # NEVER block vault operations on audit failure
 
 
+def _audit_failed_read(
+    action: str, path: str, exc: BaseException, status: Optional[int], *, error_code: str, duration_ms: float
+) -> bool:
+    """Record a failed read unless the same failure is already on record. True when it was."""
+    details = vault_failures.failed(action, path, str(status or type(exc).__name__))
+    if details is None:
+        return False
+    _audit_vault_operation(
+        action, path, result="failure", error_code=error_code, error_message=str(exc),
+        duration_ms=duration_ms, details=details,
+    )
+    return True
+
+
+def flush_failed_reads() -> None:
+    """Record the failed reads the hourly rows have not told yet. Called when the dashboard stops."""
+    for action, path, cause, details in vault_failures.stopping():
+        _audit_vault_operation(
+            action, path, result="failure", error_code="VaultReadError",
+            error_message=f"The read kept failing until the dashboard stopped ({cause})", details=details,
+        )
+
+
 class VaultClientError(Exception):
     """Base exception for Vault client errors.
 
@@ -145,6 +169,14 @@ def _safe_vault_url(vault_addr: str, path: str) -> str:
     encoded = "/".join(quote(segment, safe="") for segment in segments)
     return f"{vault_addr}/v1/{encoded}"
 
+
+
+def vault_document_missing(exc: BaseException) -> bool:
+    """True when `exc` is, or was raised from, Vault answering that a document does not exist."""
+    from app.core.lxd_errors import first_behind
+
+    failure = first_behind(exc, (VaultClientError,))
+    return failure is not None and failure.status_code == 404
 
 
 class VaultClient:
@@ -240,28 +272,30 @@ class VaultClient:
             _audit_vault_operation(
                 "vault.secret.read", path,
                 duration_ms=duration,
-                details={"cached": False, "cacheable": should_cache},
+                details={
+                    "cached": False, "cacheable": should_cache,
+                    **vault_failures.recovered("vault.secret.read", path),
+                },
             )
 
             return data
             
         except requests.exceptions.RequestException as e:
             duration = round((time.perf_counter() - start) * 1000, 2)
-            _audit_vault_operation(
-                "vault.secret.read", path,
-                result="failure",
-                error_code="VaultReadError",
-                error_message=str(e),
-                duration_ms=duration,
+            status = _status_of(e)
+            recorded = _audit_failed_read(
+                "vault.secret.read", path, e, status, error_code="VaultReadError", duration_ms=duration
             )
             # A 404 means no secret at this path, which for a cluster registered without one is
             # a configuration state. It logs at INFO so stale cluster entries do not drown the
             # Vault failures worth paging on.
-            status = getattr(getattr(e, "response", None), "status_code", None)
             if status == 404:
                 logger.info(f"No secret at Vault path {path}")
             else:
-                logger.error(f"Failed to read from Vault path {path}: {e}")
+                logger.log(
+                    logging.ERROR if recorded else logging.DEBUG,
+                    f"Failed to read from Vault path {path}: {e}",
+                )
             raise VaultClientError(f"Vault read failed: {str(e)}", status_code=status)
     
     def _get_cache_ttl(self, path: str) -> int:
@@ -533,23 +567,21 @@ class VaultClient:
             _audit_vault_operation(
                 "vault.kv.list", path,
                 duration_ms=duration,
-                details={"key_count": len(keys)},
+                details={"key_count": len(keys), **vault_failures.recovered("vault.kv.list", path)},
             )
 
             return keys
             
         except (requests.exceptions.RequestException, VaultClientError) as e:
             duration = round((time.perf_counter() - start) * 1000, 2)
-            _audit_vault_operation(
-                "vault.kv.list", path,
-                result="failure",
-                error_code="VaultListError",
-                error_message=str(e),
-                duration_ms=duration,
-            )
-            logger.error(f"Failed to list Vault path {path}: {e}")
             # The LIST's own status: the HTTPError raised for a non-200 above carries no response.
             status = response.status_code if response is not None and response.status_code != 200 else _status_of(e)
+            recorded = _audit_failed_read(
+                "vault.kv.list", path, e, status, error_code="VaultListError", duration_ms=duration
+            )
+            logger.log(
+                logging.ERROR if recorded else logging.DEBUG, f"Failed to list Vault path {path}: {e}"
+            )
             raise VaultClientError(f"Vault list failed: {str(e)}", status_code=status)
         finally:
             if response is not None:

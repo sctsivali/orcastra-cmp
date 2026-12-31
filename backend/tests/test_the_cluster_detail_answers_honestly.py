@@ -183,7 +183,7 @@ def test_the_record_read_and_the_probe_leave_the_loop_free(monkeypatch):
 def test_a_probe_past_its_wall_answers_the_record_with_an_unfinished_status(monkeypatch):
     from app.routers import cluster_registration as module
 
-    monkeypatch.setattr(module, "_CLUSTER_ROW_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(module, "_CLUSTER_DETAIL_PROBE_SECONDS", 0.1)
     app = _app(monkeypatch, _Record(probe_sleep=0.6))
 
     response = asyncio.run(_get(app, "/clusters/qa-silent"))

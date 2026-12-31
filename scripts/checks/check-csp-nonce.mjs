@@ -6,7 +6,7 @@
 // Next's scripts and the root layout's own.
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -245,6 +245,25 @@ const report = load("frontend/src/lib/csp-report.ts");
   assert.doesNotMatch(route, /export async function (GET|PUT|DELETE|PATCH)/, "reports are POSTed only");
   assert.match(route, /if \(!fromThisDeployment\(violation, request\.headers, configuredUrl\)\) continue;/, "another site's reports cost nothing");
   assert.match(route, /violation\.disposition === "enforce" \? budgets\.enforce : budgets\.report/, "report-only noise cannot spend the enforced budget");
+}
+
+// 6. zod never probes for `new Function`: the policy refuses it and reports each try.
+{
+  const sources = readdirSync(join(root, "frontend/src"), { recursive: true }).filter((path) => /\.tsx?$/.test(path));
+  const direct = sources.filter((path) => path !== join("lib", "zod.ts") && /from\s+["']zod(?:\/[^"']*)?["']/.test(read(join("frontend/src", path))));
+  assert.deepEqual(direct, [], "import zod from @/lib/zod, which turns its code generation off first");
+
+  const z = load("frontend/src/lib/zod.ts", { zod: frontendRequire("zod") });
+  const RealFunction = globalThis.Function;
+  let probes = 0;
+  globalThis.Function = new Proxy(RealFunction, { construct(target, args) { probes += 1; return Reflect.construct(target, args); } });
+  try {
+    assert.equal(z.object({ name: z.string().min(1) }).safeParse({ name: "" }).success, false);
+    assert.equal(z.object({ name: z.string().min(1) }).safeParse({ name: "qa" }).success, true);
+  } finally {
+    globalThis.Function = RealFunction;
+  }
+  assert.equal(probes, 0, "zod asked for new Function, which the browser reports as a violation");
 }
 
 console.log("csp nonce: per-response nonce, enforced script-src, report-only wider policy, hostile reports handled");

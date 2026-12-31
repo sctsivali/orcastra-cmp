@@ -969,6 +969,54 @@ assert.equal(
 );
 rateLimited.coordinator.stop();
 
+// A stale answer is asked for again a few seconds later. When a person pressed Refresh in the
+// meantime, that read is already on its way and the follow-up must join it, not restart it.
+const { QueryCache, QueryObserver } = requireFromFrontend("@tanstack/react-query");
+const convergeModule = { exports: {} };
+new Function("require", "module", "exports", ts.transpileModule(
+  read("frontend/src/lib/converge-on-fresh-data.ts"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
+).outputText)(
+  () => ({ STALE_FOLLOW_UP_DELAYS_MS: [200, 200], wasServedStale: (data) => data.stale }),
+  convergeModule,
+  convergeModule.exports,
+);
+// The gaps are wide so that a busy machine cannot turn their order around.
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+for (const [name, refreshAfterMs, answers, expectedReads] of [
+  ["a refresh still reading when the follow-up is due", 10, [true, false], 2],
+  ["no refresh at all", null, [true, false], 2],
+  ["a refresh that also got a stale answer", 10, [true, true, false], 3],
+]) {
+  let reads = 0;
+  let aborted = 0;
+  let client;
+  const onAnswer = convergeModule.exports.convergeOnFreshData(() => client);
+  client = new QueryClient({ queryCache: new QueryCache({ onSuccess: (data, query) => onAnswer(data, query) }) });
+  const observer = new QueryObserver(client, {
+    queryKey: ["fleet"],
+    queryFn: async ({ signal }) => {
+      signal.addEventListener("abort", () => { aborted += 1; });
+      const stale = answers[reads] ?? false;
+      reads += 1;
+      if (reads > 1) await later(300);
+      return { stale, read: reads };
+    },
+  });
+  const stop = observer.subscribe(() => {});
+  await later(5);
+  if (refreshAfterMs !== null) {
+    await later(refreshAfterMs - 5);
+    void observer.refetch();
+  }
+  await later(1_100);
+  assert.equal(reads, expectedReads, `${name}: reads`);
+  assert.equal(aborted, 0, `${name}: no read may be thrown away`);
+  assert.equal(client.getQueryData(["fleet"]).stale, false, `${name}: the fresh rows arrive`);
+  stop();
+  client.clear();
+}
+
 if (failures.length > 0) {
   console.error("Instance freshness contract failed:");
   failures.forEach((failure) => console.error(`  ${failure}`));

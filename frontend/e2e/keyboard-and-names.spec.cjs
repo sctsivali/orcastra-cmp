@@ -1,5 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const { authenticate, expectCleanHarness, installApiFixtures } = require("./support/fixtures.cjs");
+const { installBranding } = require("./support/illustrations.cjs");
+const { installTaskFixtures } = require("./support/task-fixtures.cjs");
 
 // Every control answers to the keyboard and has a name a screen reader can say.
 
@@ -115,3 +117,84 @@ test("Registered Clusters keeps its link names at phone width", async ({ page })
   await expect(page.locator("main").getByRole("link", { name: "Certificates" }).first()).toBeVisible();
   await expectNamed(page, page.locator("main"));
 });
+
+test("the task dock names a panel only while it shows one", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installTaskFixtures(page, "admin");
+  await page.goto("/inventory/instances");
+  const dock = page.getByTestId("task-dock");
+  // A closed combobox may name the list it will open.
+  const dangling = () => dock.evaluate((root) =>
+    [...root.querySelectorAll("[aria-controls]:not([role=combobox])")]
+      .filter((el) => !document.getElementById(el.getAttribute("aria-controls")))
+      .map((el) => el.textContent.trim() || el.getAttribute("aria-label")));
+  const caret = dock.getByRole("button", { name: /(Expand|Collapse) task panel/ });
+  await expect(caret).toBeVisible();
+  if ((await caret.getAttribute("aria-expanded")) === "true") await caret.click();
+  await expect(caret).toHaveAttribute("aria-expanded", "false");
+  expect(await dangling()).toEqual([]);
+
+  for (const name of [/^Tasks/, /^Queue/, "Cluster Log"]) {
+    const tab = dock.getByRole("tab", { name });
+    await tab.click();
+    await expect(caret).toHaveAttribute("aria-expanded", "true");
+    await expect(dock.getByRole("tabpanel")).toHaveAttribute("id", (await tab.getAttribute("aria-controls")) ?? "none");
+    expect(await dangling()).toEqual([]);
+  }
+});
+
+test("the instance name is held to its rule by the browser", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin", {
+    snapshotInstancePage: true, instanceCreatePage: true, instanceWritePolicyMode: "full",
+  });
+  await page.goto("/inventory/instances/create?node=cluster-a&type=container&project=tenant-a");
+  // A pattern the browser cannot compile is skipped, and every name passes.
+  const patterns = await page.locator("input[pattern]").evaluateAll((inputs) => inputs.map((el) => {
+    try {
+      return new RegExp(el.pattern, "v") && null;
+    } catch (error) {
+      return `${el.id}: ${error.message}`;
+    }
+  }));
+  expect(patterns.length).toBeGreaterThan(0);
+  expect(patterns.filter(Boolean)).toEqual([]);
+  const name = page.getByLabel("Instance Name *");
+  for (const [value, refused] of [["web-1", false], ["web-", false], ["1web", true], ["my_vm", true], ["my vm", true], ["-web", true]]) {
+    await name.fill(value);
+    expect(await name.evaluate((el) => el.validity.patternMismatch), value).toBe(refused);
+  }
+});
+
+// The shipped accent, two an operator is likely to pick, and one that carries dark text.
+for (const accent of [null, "#ed1c24", "#22c55e", "#ffcb05"]) {
+  test(`text on a button reads with the accent ${accent ?? "it ships with"}`, async ({ page }) => {
+    await authenticate(page.context(), "admin");
+    await installApiFixtures(page, "admin");
+    if (accent) await installBranding(page, "admin", { organization: { colors: { accentColor: accent } } });
+    // Text against its own fill, as the browser paints both.
+    const measured = (scope) => scope.evaluateAll((buttons) => {
+      const lum = (color) => color.match(/[\d.]+/g).slice(0, 3).map((v) => v / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      return buttons.map((el) => {
+        const { color, backgroundColor } = getComputedStyle(el);
+        const [text, fill] = [lum(color), lum(backgroundColor)];
+        return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
+      });
+    });
+    await page.route(/\/api\/v1\/clusters(\?.*)?$/, (route) => route.fulfill({ json: { clusters: [], total: 0 } }));
+    await page.goto("/inventory/clusters");
+    const register = page.getByRole("button", { name: /^Register/ });
+    await expect(register).toBeEnabled();
+    // The organization's accent has arrived and the button has finished changing colour.
+    await expect(page.locator("html")).toHaveAttribute("style", new RegExp(accent ?? "#8467e4", "i"));
+    await page.waitForTimeout(300);
+    expect((await measured(register))[0]).toBeGreaterThanOrEqual(4.5);
+    const atRest = await register.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await register.hover();
+    await expect(register).not.toHaveCSS("background-color", atRest);
+    await page.waitForTimeout(300);
+    expect((await measured(register))[0]).toBeGreaterThanOrEqual(4.5);
+  });
+}

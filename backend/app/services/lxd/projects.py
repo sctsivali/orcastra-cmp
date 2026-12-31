@@ -9,6 +9,7 @@ from pylxd.exceptions import LXDAPIException, NotFound
 from requests import exceptions as requests_exceptions
 
 from app.core.blocking import (
+    PEER_READ_MAX_IN_FLIGHT,
     BlockingPoolFull,
     BlockingTimeout,
     drain_key,
@@ -33,7 +34,10 @@ logger = logging.getLogger(__name__)
 
 # A project listing is one whole-cluster read. Keep it off the event loop, start every admitted
 # call immediately, and outlive the raw request's 3s connect + 20s read socket budget by a margin.
-_PROJECT_LIST_WORKERS = 10
+# important: reads have a pool and a per-cluster count of their own. Sharing the single write slot
+# of a cluster would refuse a create, an update or a delete while anybody's list is being read.
+_PROJECT_READ_WORKERS = 30
+_PROJECT_WRITE_WORKERS = 10
 _PROJECT_LIST_TIMEOUT_SECONDS = 30.0
 _PROJECT_LIST_READ_TIMEOUT = (3, 20)
 _PROJECT_WRITE_WAIT_SECONDS = 60
@@ -45,7 +49,10 @@ _PROJECT_READ_TIMEOUT = (5, 25)
 _PROJECT_DELETE_WALL_SECONDS = 30.0
 _PROJECT_PROBE_WALL_SECONDS = 10.0
 _projects_executor = ThreadPoolExecutor(
-    max_workers=_PROJECT_LIST_WORKERS, thread_name_prefix="lxd_projects_"
+    max_workers=_PROJECT_WRITE_WORKERS, thread_name_prefix="lxd_projects_"
+)
+_project_reads_executor = ThreadPoolExecutor(
+    max_workers=_PROJECT_READ_WORKERS, thread_name_prefix="lxd_project_reads_"
 )
 _UNCHANGED = object()
 _CREATE_CORRELATION_KEY = "user.orcastra.creation_id"
@@ -171,7 +178,7 @@ async def _run_project_blocking(
             timeout=timeout,
             label=f"project.{label}[{host}]",
             executor=_projects_executor,
-            max_in_flight=_PROJECT_LIST_WORKERS,
+            max_in_flight=_PROJECT_WRITE_WORKERS,
             concurrency_key=host,
             max_in_flight_per_key=_PROJECT_WRITE_MAX_IN_FLIGHT_PER_CLUSTER,
         )
@@ -212,10 +219,10 @@ class ProjectManager:
                 host,
                 timeout=_PROJECT_LIST_TIMEOUT_SECONDS,
                 label=f"project.list[{host}]",
-                executor=_projects_executor,
-                max_in_flight=_PROJECT_LIST_WORKERS,
+                executor=_project_reads_executor,
+                max_in_flight=_PROJECT_READ_WORKERS,
                 concurrency_key=host,
-                max_in_flight_per_key=_PROJECT_WRITE_MAX_IN_FLIGHT_PER_CLUSTER,
+                max_in_flight_per_key=PEER_READ_MAX_IN_FLIGHT,
             )
         except (BlockingTimeout, BlockingPoolFull) as exc:
             raise LXDLocalUnavailableError(
@@ -756,7 +763,7 @@ class ProjectManager:
                 timeout=_PROJECT_PROBE_WALL_SECONDS,
                 label=f"project.probe[{host}]",
                 executor=_projects_executor,
-                max_in_flight=_PROJECT_LIST_WORKERS,
+                max_in_flight=_PROJECT_WRITE_WORKERS,
                 # important: one probe thread per cluster. A cluster that drips its answer holds
                 # the thread past the wall; uncapped, a few slow probes would take every project
                 # thread, and every organization's project reads with them.

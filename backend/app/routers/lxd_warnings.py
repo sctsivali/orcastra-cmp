@@ -266,7 +266,7 @@ async def get_warning(
         response = client.api.warnings[safe_segment(warning_uuid)].get(timeout=(5, 30))
         if response.status_code != 200:
             raise HTTPException(status_code=404, detail=f"Warning {warning_uuid} not found")
-        return response.json().get('metadata', {})
+        return response.json().get('metadata') or {}
 
     try:
         warning_data = await run_peer_read(_read, peer=host, label=f"warning.read[{host}]")
@@ -283,7 +283,7 @@ async def get_warning(
             source_node=host,
             project=project,
             type=warning_data.get('type', ''),
-            count=warning_data.get('count', 0),
+            count=warning_data.get('count') or 0,
             first_seen_at=warning_data.get('first_seen_at', ''),
             last_seen_at=warning_data.get('last_seen_at', ''),
             last_message=warning_data.get('last_message', ''),

@@ -97,7 +97,7 @@ class _Service:
     def get_node_names(self):
         return [HOST]
 
-    async def read_fleet_inventory(self):
+    async def read_fleet_inventory(self, only=None):
         # The instance list reads the fleet through this. It names a late cluster instead of
         # raising, which these doubles never produce.
         vms, connected, incomplete = await self.list_all_vms_with_failures()

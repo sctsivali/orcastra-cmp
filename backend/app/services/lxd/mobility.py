@@ -251,7 +251,9 @@ def read_instance_definition(client, instance_name: str, project: str) -> Dict[s
         "type": instance_type,
         "config": config,
         "devices": meta.get("devices") or {},
-        "profiles": meta.get("profiles") or ["default"],
+        # Sent as an empty list, which means none: a missing one means `default`, whose disk and
+        # network card the source does not have.
+        "profiles": meta.get("profiles") or [],
         "architecture": meta.get("architecture"),
     }
 
@@ -400,7 +402,7 @@ def accept_migration_on_target(
             raise MobilityError("The source instance definition has an unsupported type.")
         body["type"] = instance_type
         body["config"] = definition.get("config") or {}
-        body["profiles"] = definition.get("profiles") or ["default"]
+        body["profiles"] = definition.get("profiles") or []
         # A migration target builds the instance record before any bytes move, and it does not
         # infer the architecture from the source the way a same-cluster copy does. Omitting it
         # is refused outright with `Architecture is not supported: ""`.

@@ -104,7 +104,7 @@ def test_a_restore_refused_by_project_limits_sends_a_tenant_to_its_provider() ->
 # Refusals a route words itself or raises only for Partner and Admin: this list may only shrink.
 RAW_4XX = {
     "archive.py": 1, "branding.py": 1, "instance_mobility.py": 2, "instance_snapshots.py": 2, "instances.py": 2,
-    "migrations.py": 3, "networks.py": 2, "nodes.py": 3, "organization_branding.py": 2, "organizations.py": 2,
+    "migrations.py": 3, "networks.py": 2, "nodes.py": 2, "organization_branding.py": 2, "organizations.py": 2,
     "profiles.py": 1, "projects.py": 4, "tags.py": 5, "user_preferences.py": 1,
 }
 

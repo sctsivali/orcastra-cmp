@@ -9,6 +9,7 @@ party is read from real rows on SQLite; the share audit and the binding write ar
 """
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -43,7 +44,9 @@ def binding(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
     async def _bind(self: Any, org_id: int, cluster_id: str, registered_by: Any, granted_by: Any = None) -> Any:
         written.append({"org": org_id, "cluster": cluster_id, "registered_by": registered_by,
                         "granted_by": granted_by})
-        return {"id": 1, "organization_id": org_id, "cluster_id": cluster_id, "registered_by": registered_by}
+        return SimpleNamespace(
+            id=1, organization_id=org_id, cluster_id=cluster_id, registered_by=registered_by, granted_by=granted_by,
+        )
 
     async def _not_bought(*_a: Any, **_k: Any) -> bool:
         return False

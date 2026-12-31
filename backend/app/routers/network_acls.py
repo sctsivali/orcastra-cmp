@@ -304,10 +304,10 @@ def _fetch_acls_for_node(
             read.rows.append(NetworkACLInfo(
                 name=acl_data.get('name', ''),
                 description=acl_data.get('description', ''),
-                ingress=acl_data.get('ingress', []),
-                egress=acl_data.get('egress', []),
-                config=acl_data.get('config', {}),
-                used_by=acl_data.get('used_by', []),
+                ingress=acl_data.get('ingress') or [],
+                egress=acl_data.get('egress') or [],
+                config=acl_data.get('config') or {},
+                used_by=acl_data.get('used_by') or [],
                 node=node_name,
                 project=acl_data.get('project') or DEFAULT_PROJECT,
             ))
@@ -472,7 +472,7 @@ async def get_network_acl(
 
     try:
         owner, acl_data, etag = await run_peer_read(_read, peer=host, label=f"network_acl.read[{host}]")
-        used_by = filter_visible_lxd_references(host, acl_data.get('used_by', []))
+        used_by = filter_visible_lxd_references(host, acl_data.get('used_by') or [])
         if tenant_acl_active() and not used_by:
             raise HTTPException(status_code=403, detail="Access denied to this network ACL")
         if etag:
@@ -480,9 +480,9 @@ async def get_network_acl(
         detail = NetworkACLDetail(
             name=acl_data.get('name', ''),
             description=acl_data.get('description', ''),
-            ingress=acl_data.get('ingress', []),
-            egress=acl_data.get('egress', []),
-            config=acl_data.get('config', {}),
+            ingress=acl_data.get('ingress') or [],
+            egress=acl_data.get('egress') or [],
+            config=acl_data.get('config') or {},
             used_by=used_by,
             node=host,
             project=acl_data.get('project') or owner,

@@ -4,7 +4,7 @@ deletion.
 """
 
 from fastapi import APIRouter, HTTPException, Depends, Path, Query
-from typing import Any, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, TypeVar
 import logging
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -23,7 +23,7 @@ from app.services.lxd_service import (
     get_lxd_service,
 )
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
-from app.core.lxd_errors import lxd_http_error
+from app.core.lxd_errors import cluster_call_error, lxd_http_error
 from app.core import swr
 from app.core.swr import CONFIG_MAX_STALE_SECONDS, Built
 from app.core.cache import get_cache_manager, get_resource_list_generation
@@ -57,6 +57,8 @@ from app.services.migration_fence import (
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 activity_logger = get_activity_logger()
 
 router = APIRouter(
@@ -397,6 +399,10 @@ async def _resolved_store(lxd_service: LXDService, host: str, project: str) -> s
         ) from None
     except LXDConnectionError as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
+    except Exception as e:
+        raise cluster_call_error(
+            logger, e, host=host, action="reading the image store of project", noun="Project", name=project
+        ) from e
 
 
 class _Dependents(NamedTuple):
@@ -406,6 +412,25 @@ class _Dependents(NamedTuple):
 
     def __bool__(self) -> bool:
         return bool(self.names) or self.hidden > 0
+
+
+async def _usage_read(host: str, what: str, fn: Callable[..., T], *args: Any) -> T:
+    """One bounded read behind an image's usage; one that does not finish is an unreachable cluster."""
+    try:
+        return await run_blocking(
+            fn,
+            *args,
+            timeout=IMAGE_USAGE_TIMEOUT,
+            label=f"image_usage_{what.replace(' ', '_')}[{host}]",
+            executor=_executor,
+            max_in_flight=IMAGE_DELETE_MAX_IN_FLIGHT,
+        )
+    except BlockingTimeout:
+        raise LXDConnectionError(
+            f"Reading the {what} on {host} exceeded {IMAGE_USAGE_TIMEOUT:.0f}s"
+        ) from None
+    except BlockingPoolFull:
+        raise LXDConnectionError("Image operations saturated; please retry shortly") from None
 
 
 async def _instances_using_image(
@@ -421,21 +446,9 @@ async def _instances_using_image(
     ``verify_cluster_access(host)``. A cluster that does not answer raises, never returns an
     empty list, so a delete never proceeds on a missed read.
     """
-    try:
-        vms, connected = await run_blocking(
-            lxd_service.instance_manager.fetch_node_instances,
-            host,
-            timeout=IMAGE_USAGE_TIMEOUT,
-            label=f"image_usage[{host}/{fingerprint[:12]}]",
-            executor=_executor,
-            max_in_flight=IMAGE_DELETE_MAX_IN_FLIGHT,
-        )
-    except BlockingTimeout:
-        raise LXDConnectionError(
-            f"Reading the instances on {host} exceeded {IMAGE_USAGE_TIMEOUT:.0f}s"
-        ) from None
-    except BlockingPoolFull:
-        raise LXDConnectionError("Image operations saturated; please retry shortly") from None
+    vms, connected = await _usage_read(
+        host, "instances", lxd_service.instance_manager.fetch_node_instances, host
+    )
     if not connected:
         raise LXDConnectionError(f"Could not read the instances on {host}")
     built: List[Any] = []
@@ -449,14 +462,12 @@ async def _instances_using_image(
             built.append(vm)
     if not built:
         return _Dependents([], 0)
-    stores = await run_blocking(
+    stores = await _usage_read(
+        host,
+        "image stores",
         lxd_service.image_stores_of,
         host,
         {getattr(vm, "project", None) or "default" for vm in built},
-        timeout=IMAGE_USAGE_TIMEOUT,
-        label=f"image_stores_of[{host}]",
-        executor=_executor,
-        max_in_flight=IMAGE_DELETE_MAX_IN_FLIGHT,
     )
     names = []
     hidden = 0

@@ -8,6 +8,7 @@ key refusal is a 409 too.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -38,12 +39,12 @@ def _service(*, history: tuple[int, int], delete: Any = True) -> type:
             pass
 
         async def get_organization(self, org_id: int) -> object:
-            return object()
+            return SimpleNamespace(name="Team", slug="team", source="local", members=[], clusters=[])
 
         async def migration_history(self, org_id: int) -> tuple[int, int]:
             return history
 
-        async def delete_organization(self, org_id: int) -> bool:
+        async def delete_organization(self, org_id: int, deleted_by: str) -> bool:
             if isinstance(delete, Exception):
                 raise delete
             return delete
@@ -64,7 +65,7 @@ async def test_migration_history_is_a_409_with_the_counts(monkeypatch: pytest.Mo
     monkeypatch.setattr(organizations, "OrganizationService", _service(history=(74, 120)))
 
     with pytest.raises(HTTPException) as caught:
-        await organizations.delete_organization(464, user=object(), db=_Db())
+        await organizations.delete_organization(464, user=SimpleNamespace(email="admin@example.com"), db=_Db())
 
     assert caught.value.status_code == 409
     assert "74 jobs, 120 plans" in caught.value.detail
@@ -76,7 +77,7 @@ async def test_any_other_foreign_key_refusal_is_a_409(monkeypatch: pytest.Monkey
     db = _Db()
 
     with pytest.raises(HTTPException) as caught:
-        await organizations.delete_organization(7, user=object(), db=db)
+        await organizations.delete_organization(7, user=SimpleNamespace(email="admin@example.com"), db=db)
 
     assert caught.value.status_code == 409
     assert db.rolled_back
@@ -85,7 +86,7 @@ async def test_any_other_foreign_key_refusal_is_a_409(monkeypatch: pytest.Monkey
 async def test_an_organization_without_history_is_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(organizations, "OrganizationService", _service(history=(0, 0)))
 
-    assert await organizations.delete_organization(7, user=object(), db=_Db()) is None
+    assert await organizations.delete_organization(7, user=SimpleNamespace(email="admin@example.com"), db=_Db()) is None
 
 
 async def test_history_counts_both_sides_of_every_record() -> None:

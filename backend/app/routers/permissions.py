@@ -401,7 +401,7 @@ async def get_identity(
             name=identity_data.get('name', ''),
             type=identity_data.get('type', ''),
             auth_type=_get_auth_type_from_type(identity_data.get('type', '')),
-            groups=identity_data.get('groups', []),
+            groups=identity_data.get('groups') or [],
             node=host,
             engine=client_identities.LXD,
             restricted=None,

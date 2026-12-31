@@ -300,6 +300,13 @@ ACTION_CATEGORIES = {
     "project.access.revoke": EventCategory.ADMIN,
     "tenant.rule.orphan_detected": EventCategory.ADMIN,
     "tenant.rule.remove": EventCategory.ADMIN,
+    # Organizations and the clusters they hold (routers/organizations.py).
+    "organization.create": EventCategory.ADMIN,
+    "organization.update": EventCategory.ADMIN,
+    "organization.delete": EventCategory.ADMIN,
+    "organization.cluster.bind": EventCategory.ADMIN,
+    "organization.cluster.unbind": EventCategory.ADMIN,
+    "organization.purchase.end": EventCategory.ADMIN,
     # Who joined or left an organization, and what OrcaHub answered (services/member_removals.py).
     "organization.member.add": EventCategory.ADMIN,
     "organization.member.role": EventCategory.ADMIN,
@@ -341,6 +348,8 @@ CONNECTION_ACTIONS = frozenset({
 })
 # Who asked for a cluster and who answered (services/cluster_access).
 CLUSTER_ACCESS_PREFIX = "cluster.access."
+# Who brought a cluster in or pinned its certificate again, with the server's address.
+REGISTRATION_ACTIONS = frozenset({"cluster.register", "cluster.server_certificate.repin"})
 # What the dashboard does underneath a request. The request has a record of its own, so these are
 # left out of a person's own activity.
 PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({
@@ -349,6 +358,11 @@ PLUMBING_ACTIONS = CONNECTION_ACTIONS | frozenset({
 
 # High severity actions
 HIGH_SEVERITY_ACTIONS = {
+    # Each decides who reaches a cluster and whose keys are narrowed there.
+    "organization.delete",
+    "organization.cluster.bind",
+    "organization.cluster.unbind",
+    "organization.purchase.end",
     # Each changes who can reach a cluster, or how it runs, past the dashboard's own checks.
     "server.config.update",
     "lxd.group.create",

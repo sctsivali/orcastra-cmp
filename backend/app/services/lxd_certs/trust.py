@@ -7,6 +7,7 @@ from typing import Optional
 
 import requests
 
+from app.core.cluster_endpoints import require_cluster_endpoint
 from app.core.url_safety import normalize_endpoint
 from app.core.vault_client import VaultClientError
 from app.services.lxd import cert_files
@@ -172,6 +173,7 @@ class TrustMixin:
         key_path = None
         
         try:
+            require_cluster_endpoint(endpoint)
             # important: dir= is load-bearing, see cert_files.staging_dir.
             staging = cert_files.staging_dir()
             cert_fd, cert_path = tempfile.mkstemp(suffix='.crt', dir=staging, prefix='lxd_verify_')

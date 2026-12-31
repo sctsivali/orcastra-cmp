@@ -1,8 +1,8 @@
 """End the API keys and cluster certificates somebody made for a cluster they no longer reach.
 
 A key acts for whoever made it and a certificate opens the cluster itself, so both kept working after
-the person was removed. Whoever is removed from an organization, or stops being a partner of it, has the
-clusters it holds recorded (`record`), and an Administrator who takes a role records the whole person
+the person was removed. Whoever is removed from an organization, stops being a partner of it, or is in one
+that is deleted, has the clusters it holds recorded (`record`), and an Administrator who takes a role records the whole person
 (`record_everything`), in the transaction that does it. A loop on every worker then ends what they could not make again today
 (services/maker_rights.py). A cluster or key store that does not answer is asked again until it does.
 
@@ -16,9 +16,9 @@ What stays:
   while they run another organization that holds it. Otherwise whoever adds and removes an address could
   end keys that were never theirs to give.
 
-important: nothing else starts this. Deleting an organization, or taking a cluster out of one, ends no
-key: that is also how a cluster moves to another organization. It does not stop a removal that came
-before it. Keys of people who left before this existed are not touched, since an integration may depend
+important: nothing else starts this. Taking a cluster out of an organization ends no key: that is also
+how a cluster moves to another one. Before an organization is deleted, a cluster that has to outlive it
+is bound to another first, or its people lose the keys they made for it. Keys of people who left before this existed are not touched, since an integration may depend
 on one.
 """
 

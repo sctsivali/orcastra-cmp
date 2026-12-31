@@ -288,7 +288,7 @@ async def build_regions_overview(
                                     resources = read_resources(client, cluster_id).body
                                     cpu_info = resources.get("cpu", {})
                                     cpu_total = cpu_info.get("total", 0)
-                                    cpu_sockets = len(cpu_info.get("sockets", []))
+                                    cpu_sockets = len(cpu_info.get("sockets") or [])
                                     cpu_architecture = cpu_info.get("architecture", "x86_64")
                                     cpu_vendor = cpu_vendor_from_sockets(cpu_info)
                                     cpu_model = cpu_model_from_sockets(cpu_info)
@@ -324,7 +324,7 @@ async def build_regions_overview(
                                     storage_used = region_storage.used
                             
                                     network_info = resources.get("network", {})
-                                    network_cards = network_info.get("cards", [])
+                                    network_cards = network_info.get("cards") or []
                                     network_interfaces = [
                                         card.get("ports", [{}])[0].get("id", "")
                                         for card in network_cards if card.get("ports")

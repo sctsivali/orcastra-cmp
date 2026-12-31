@@ -5,17 +5,11 @@ and `mount` imports the server that imports the tools, so either holding them wo
 import circle.
 """
 
-import math
-
 from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
 
-from app.services.lxd import proxy as lxd_proxy
+from app.core.body_limit import file_write_body_bytes
 
 __all__ = ["request_body_limit"]
-
-# Room for everything in a tools/call body that is not the file itself: the JSON-RPC envelope,
-# `_meta`, and a 4096-byte path even if every byte of it is JSON-escaped to six.
-_ENVELOPE_HEADROOM = 64 * 1024
 
 
 def request_body_limit() -> int:
@@ -24,8 +18,6 @@ def request_body_limit() -> int:
     important: the SDK's default is 4 MiB for the whole body, and `lxd_write_file` accepts
     `FILE_WRITE_LIMIT` (4 MiB by default) decoded. Base64 of that is a third larger, so under the
     SDK default the largest documented write would be answered 413 before it reached a tool.
-    Derived from the limit rather than restated, so retuning ORCASTRA_FILE_WRITE_LIMIT moves both
-    together; never below the SDK's own default.
+    Never below the SDK's own default.
     """
-    encoded = 4 * math.ceil(lxd_proxy.FILE_WRITE_LIMIT / 3)
-    return max(DEFAULT_MAX_REQUEST_BODY_SIZE, encoded + _ENVELOPE_HEADROOM)
+    return max(DEFAULT_MAX_REQUEST_BODY_SIZE, file_write_body_bytes())

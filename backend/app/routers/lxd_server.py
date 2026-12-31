@@ -87,7 +87,7 @@ def _fetch_server_info_for_node(lxd_service: LXDService, node_name: str) -> Node
 
     # The cluster type is detected from the /1.0 payload's api_extensions and environment.
     metadata = {
-        "api_extensions": server_data.get('api_extensions', []),
+        "api_extensions": server_data.get('api_extensions') or [],
         "environment": server_data.get('environment') or {},
     }
     # important: host_info comes from a trusted connection, so the live payload outranks the
@@ -194,8 +194,8 @@ async def get_server_info(
 
         # Detect node type from api_extensions in the server response
         metadata = {
-            "api_extensions": server_data.get('api_extensions', []),
-            "environment": server_data.get('environment', {})
+            "api_extensions": server_data.get('api_extensions') or [],
+            "environment": server_data.get('environment') or {}
         }
         # Same rule as _fetch_server_info_for_node: the trusted live payload wins.
         stored_type = get_node_metadata_store().get_all_node_metadata().get(node_name, {}).get("type")
@@ -206,8 +206,9 @@ async def get_server_info(
             node_type=detected_type,
             api_version=server_data.get('api_version', ''),
             auth=server_data.get('auth', ''),
-            config=public_config(server_data.get('config', {})),
-            environment=public_environment(server_data.get('environment', {})),
+            # Null for a restricted certificate, as in the list above.
+            config=public_config(server_data.get('config') or {}),
+            environment=public_environment(server_data.get('environment') or {}),
             public=server_data.get('public', False)
         )
 
@@ -231,7 +232,7 @@ async def get_server_config(
         client = require_client(connect_or_get_client(lxd_service, node_name), node_name)
         # important: the same allowlist as the two ServerInfo builders above. The raw block
         # carries core.trust_password.
-        return public_config(client.host_info.get('config', {}))
+        return public_config(client.host_info.get('config') or {})
 
     return await _read_server(_read, node_name, "reading the server configuration")
 

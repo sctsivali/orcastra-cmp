@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import AuthenticatedUser
 from app.core.database import get_db
 from app.core.dependencies import check_read_only_mode, require_partner
-from app.core.lxd_errors import lxd_http_error
+from app.core.lxd_errors import cluster_call_error
 from app.core.lxd_names import LXD_NAME_DESCRIPTION, LXD_NAME_PATTERN
 from app.core.org_scope import (
     get_current_allowed_clusters,
@@ -193,8 +193,7 @@ async def create_schedule(
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001 - mapped as the instance snapshot routes map it
-            # Map the LXD error, so an instance name the cluster does not have answers 404.
-            raise lxd_http_error(exc, "Instance", body.instance_name) from exc
+            raise _instance_read_error(exc, body.host, body.instance_name) from exc
 
         no_room = svc.capacity_conflict(body.instance_name, rows, body.keep_last)
         if no_room is not None:
@@ -217,6 +216,11 @@ async def create_schedule(
         message=f"Snapshots of {body.instance_name} scheduled {svc.to_info(schedule).summary}.",
         schedule=svc.to_info(schedule),
     )
+
+
+def _instance_read_error(exc: Exception, host: str, name: str) -> HTTPException:
+    """404 for an instance the cluster does not have, 503 or 504 for a cluster that did not answer."""
+    return cluster_call_error(logger, exc, host=host, action="reading the instance", noun="Instance", name=name)
 
 
 async def _client(lxd_service: LXDService, host: str):
@@ -245,13 +249,16 @@ async def update_schedule(
         from app.services.lxd import snapshots as snapshots_service
         from app.services.snapshots.schedule_runner import _blocking
 
-        _config, policy = await _blocking(
-            snapshots_service.read_instance_config_and_policy,
-            client,
-            schedule.instance_name,
-            schedule.project,
-            label=f"read {schedule.instance_name}",
-        )
+        try:
+            _config, policy = await _blocking(
+                snapshots_service.read_instance_config_and_policy,
+                client,
+                schedule.instance_name,
+                schedule.project,
+                label=f"read {schedule.instance_name}",
+            )
+        except Exception as exc:  # noqa: BLE001 - mapped by cause
+            raise _instance_read_error(exc, schedule.cluster_id, schedule.instance_name) from exc
         conflict = svc.upstream_conflict(
             schedule.cluster_id, schedule.project, schedule.instance_name, policy
         )
@@ -349,13 +356,16 @@ async def resume_schedule(
         from app.services.snapshots import recurrence
         from app.services.snapshots.schedule_runner import _blocking
 
-        _config, policy = await _blocking(
-            snapshots_service.read_instance_config_and_policy,
-            client,
-            schedule.instance_name,
-            schedule.project,
-            label=f"read {schedule.instance_name}",
-        )
+        try:
+            _config, policy = await _blocking(
+                snapshots_service.read_instance_config_and_policy,
+                client,
+                schedule.instance_name,
+                schedule.project,
+                label=f"read {schedule.instance_name}",
+            )
+        except Exception as exc:  # noqa: BLE001 - mapped by cause
+            raise _instance_read_error(exc, schedule.cluster_id, schedule.instance_name) from exc
         conflict = svc.upstream_conflict(
             schedule.cluster_id, schedule.project, schedule.instance_name, policy
         )

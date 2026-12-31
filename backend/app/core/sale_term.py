@@ -14,13 +14,29 @@ organizations and the organization's creator are not sale-only and are untouched
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Optional, Set, Tuple
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 ACTIVE, READ_ONLY, ENDED = "active", "read_only", "ended"
 Term = Tuple[Optional[datetime], Optional[datetime]]
+
+
+def binding_kind(registered_by: Optional[str], granted_by: Optional[str], source: Optional[str]) -> str:
+    """How a binding came to be: registered, granted by an Administrator, purchase, or bound."""
+    if registered_by:
+        return "registered"
+    if granted_by:
+        return "granted"
+    return "purchase" if source == "orcahub" else "bound"
+
+
+def stamped() -> Any:
+    """SQL: whether somebody made the binding, by registering the cluster or by an Administrator's bind."""
+    from app.models.db_models import OrganizationCluster
+
+    return or_(OrganizationCluster.registered_by.is_not(None), OrganizationCluster.granted_by.is_not(None))
 
 
 def _aware(value: Optional[datetime]) -> Optional[datetime]:
@@ -42,6 +58,65 @@ def sale_phase(terms: Iterable[Term], now: datetime) -> str:
 def latest_access_end(terms: Iterable[Term]) -> Optional[datetime]:
     ends = [_aware(a) for _t, a in terms]
     return None if any(a is None for a in ends) or not ends else max(ends)
+
+
+def purchase_grants_access(organization_id: Any, cluster_id: Any, *, local_rules_too: bool = False) -> Any:
+    """SQL: whether one of the organization's own purchases still gives access on the cluster.
+
+    important: only the purchase's own policies count. A local policy a founder wrote in the buyer
+    organization would otherwise keep the purchase alive after it ended. `local_rules_too` counts
+    those as well.
+    """
+    from app.core.config import get_settings
+    from app.models.db_models import TenantAccessPolicy, TenantPolicyRule
+
+    return (
+        select(TenantPolicyRule.id)
+        .join(TenantAccessPolicy, TenantAccessPolicy.id == TenantPolicyRule.policy_id)
+        .where(
+            TenantAccessPolicy.organization_id == organization_id,
+            TenantPolicyRule.cluster_id == cluster_id,
+            or_(local_rules_too, TenantAccessPolicy.source == "orcahub"),
+            or_(
+                not get_settings().tenant_term_enforcement_enabled,
+                TenantAccessPolicy.access_ends_at.is_(None),
+                TenantAccessPolicy.access_ends_at > datetime.now(timezone.utc),
+            ),
+        )
+        .exists()
+    )
+
+
+async def ended_purchases(db: AsyncSession, cluster_ids: Iterable[str]) -> Set[Tuple[int, str]]:
+    """The (organization, cluster) purchase bindings on which nothing bought gives access any more.
+
+    The binding stays as the record of the sale, so buying again makes it live at once. A buyer past
+    its paid term keeps its access until retention ends, so such a purchase is not in here.
+    """
+    from app.core.config import get_settings
+    from app.models.db_models import Organization, OrganizationCluster
+
+    # With paid terms not enforced, a local rule in the buyer organization outlives the purchase and
+    # still lets its people in, so the organization is still there.
+    local_rules_too = not get_settings().tenant_term_enforcement_enabled
+
+    wanted = sorted(set(cluster_ids))
+    if not wanted:
+        return set()
+    rows = (await db.execute(
+        select(OrganizationCluster.organization_id, OrganizationCluster.cluster_id)
+        .join(Organization, Organization.id == OrganizationCluster.organization_id)
+        .where(
+            OrganizationCluster.cluster_id.in_(wanted),
+            OrganizationCluster.registered_by.is_(None),
+            OrganizationCluster.granted_by.is_(None),
+            Organization.source == "orcahub",
+            ~purchase_grants_access(
+                OrganizationCluster.organization_id, OrganizationCluster.cluster_id, local_rules_too=local_rules_too,
+            ),
+        )
+    )).all()
+    return {(org_id, cluster_id) for org_id, cluster_id in rows}
 
 
 async def orcahub_terms(
@@ -66,6 +141,25 @@ async def orcahub_terms(
     out: Dict[Tuple[int, str], list] = {}
     for org_id, cluster_id, term_ended_at, access_ends_at in rows:
         out.setdefault((org_id, cluster_id), []).append((term_ended_at, access_ends_at))
+    return out
+
+
+async def purchase_states(
+    db: AsyncSession, bindings: Iterable[Tuple[int, str]],
+) -> Dict[Tuple[int, str], Tuple[str, Optional[datetime]]]:
+    """(phase, when access ends) of these purchase bindings, as whoever holds the cluster is judged by."""
+    pairs = set(bindings)
+    if not pairs:
+        return {}
+    terms = await orcahub_terms(db, {org_id for org_id, _cluster in pairs})
+    over = await ended_purchases(db, {cluster_id for _org, cluster_id in pairs})
+    now = datetime.now(timezone.utc)
+    out: Dict[Tuple[int, str], Tuple[str, Optional[datetime]]] = {}
+    for pair in pairs:
+        phase = ENDED if pair in over else sale_phase(terms.get(pair, []), now)
+        if phase == ENDED and pair not in over:
+            phase = ACTIVE  # terms are not enforced here, so a past date ends nothing
+        out[pair] = (phase, latest_access_end(terms.get(pair, [])))
     return out
 
 

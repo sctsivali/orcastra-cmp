@@ -16,7 +16,7 @@ import asyncio
 import logging
 import random
 from datetime import datetime, timezone
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Set, Tuple
 
 from sqlalchemy import or_, select, update
 
@@ -45,6 +45,7 @@ async def sweep(session_maker: Callable[[], Any], *, now: Optional[datetime] = N
     """Advance every dated policy whose phase moved; returns (policy id, new phase) for each."""
     now = now or datetime.now(timezone.utc)
     moved: List[Tuple[int, str]] = []
+    sold_on: Set[str] = set()
     async with session_maker() as db:
         rows = (
             await db.execute(
@@ -84,16 +85,18 @@ async def sweep(session_maker: Callable[[], Any], *, now: Optional[datetime] = N
             if changed is None:
                 continue  # another worker recorded it first
             moved.append((policy_id, state.phase))
-            action = _AUDITED.get(state.phase)
-            if action is None:
-                continue
-            target = (
+            targets = (
                 await db.execute(
                     select(TenantPolicyRule.cluster_id, TenantPolicyRule.project_name)
                     .where(TenantPolicyRule.policy_id == policy_id)
-                    .limit(1)
+                    .order_by(TenantPolicyRule.id)
                 )
-            ).first()
+            ).all()
+            sold_on |= {cluster_id for cluster_id, _project in targets}
+            action = _AUDITED.get(state.phase)
+            if action is None:
+                continue
+            target = targets[0] if targets else None
             activity_logger.log_activity(
                 action=action,
                 target_type="project",
@@ -109,7 +112,9 @@ async def sweep(session_maker: Callable[[], Any], *, now: Optional[datetime] = N
             )
     if moved:
         from app.core.cache import get_cache_manager
+        from app.services.key_party_bound import forget_purchase_bounds
 
+        forget_purchase_bounds(sold_on)
         try:
             get_cache_manager().invalidate_after_access_change()
         except Exception:  # noqa: BLE001 - the scoped keys already follow the grant

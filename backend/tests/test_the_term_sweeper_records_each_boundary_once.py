@@ -75,8 +75,10 @@ def world(monkeypatch):
         def invalidate_after_access_change(self):
             cleared.append("access")
 
+    told: List[str] = []
     monkeypatch.setattr("app.core.cache.get_cache_manager", lambda: _Cache())
-    return {"maker": _Maker(engine), "audits": audits, "cleared": cleared, "engine": engine}
+    monkeypatch.setattr("app.services.key_party_bound.forget_cluster_bounds", told.append)
+    return {"maker": _Maker(engine), "audits": audits, "cleared": cleared, "engine": engine, "told": told}
 
 
 async def test_each_boundary_is_recorded_once(world) -> None:
@@ -90,6 +92,7 @@ async def test_each_boundary_is_recorded_once(world) -> None:
         ("tenant.access.read_only", "shop"),
     ]
     assert world["cleared"] == ["access"], "lists built under the old grant are cleared once"
+    assert world["told"] == ["nuc2"], "who holds the cluster moved with the purchase"
 
 
 async def test_a_policy_without_dates_is_never_touched(world) -> None:

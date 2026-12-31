@@ -12,6 +12,8 @@ as on Postgres.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from sqlalchemy import func, select, text
 
 from app.models.db_models import (
@@ -102,12 +104,12 @@ async def test_the_delete_route_clears_what_the_removed_grants_shaped(monkeypatc
             pass
 
         async def get_organization(self, _org_id: int) -> object:
-            return object()
+            return SimpleNamespace(name="Team", slug="team", source="local", members=[], clusters=[])
 
         async def migration_history(self, _org_id: int) -> tuple[int, int]:
             return (0, 0)
 
-        async def delete_organization(self, _org_id: int) -> bool:
+        async def delete_organization(self, _org_id: int, deleted_by: str) -> bool:
             return True
 
     @asynccontextmanager
@@ -118,6 +120,6 @@ async def test_the_delete_route_clears_what_the_removed_grants_shaped(monkeypatc
     monkeypatch.setattr(organizations, "OrganizationService", _Service)
     monkeypatch.setattr(organizations, "get_cache_manager", lambda: _Cache(), raising=False)
 
-    await organizations.delete_organization(7, user=object(), db=object())
+    await organizations.delete_organization(7, user=SimpleNamespace(email="admin@example.com"), db=object())
 
     assert cleared == ["access"]

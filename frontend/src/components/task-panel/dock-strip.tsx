@@ -62,6 +62,9 @@ export function DockStrip({
     if (!open) onExpandTo(next);
   };
 
+  // Only the selected tab of an open dock has a panel to point at; Radix names one for every tab.
+  const controls = (value: DockTab) => (open && tab === value ? {} : { "aria-controls": undefined });
+
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:bg-background/60 md:h-9">
       <Button
@@ -72,7 +75,7 @@ export function DockStrip({
         className="h-7 w-7 shrink-0"
         aria-label={open ? "Collapse task panel" : "Expand task panel"}
         aria-expanded={open}
-        aria-controls="task-panel-body"
+        aria-controls={open ? "task-panel-body" : undefined}
         onClick={onToggle}
       >
         {open ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronUp className="h-4 w-4" aria-hidden="true" />}
@@ -81,7 +84,7 @@ export function DockStrip({
       {/* min-w-0 lets the tabs give way on a phone. With the default min-width the tab counts
           push the refresh, expand and operator controls off a 390px screen. */}
       <TabsList className="h-11 min-w-0 justify-start overflow-x-auto p-0 md:h-8 md:p-0.5" aria-label="Task panel tabs">
-        <TabsTrigger value="tasks" className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("tasks")}>
+        <TabsTrigger value="tasks" {...controls("tasks")} className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("tasks")}>
           Tasks
           {running > 0 && (
             <Badge variant="caution" asChild className={COUNT_CLASS}>
@@ -94,7 +97,7 @@ export function DockStrip({
             </Badge>
           )}
         </TabsTrigger>
-        <TabsTrigger value="queue" className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("queue")}>
+        <TabsTrigger value="queue" {...controls("queue")} className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("queue")}>
           Queue
           {queued !== null && queued > 0 && (
             <Badge variant="neutral" asChild className={COUNT_CLASS}>
@@ -102,7 +105,7 @@ export function DockStrip({
             </Badge>
           )}
         </TabsTrigger>
-        <TabsTrigger value="log" className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("log")}>
+        <TabsTrigger value="log" {...controls("log")} className={TRIGGER_CLASS} onClick={() => expandIfCollapsed("log")}>
           Cluster Log
         </TabsTrigger>
       </TabsList>

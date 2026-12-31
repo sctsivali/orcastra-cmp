@@ -34,6 +34,8 @@ ROWS: List[Dict[str, Any]] = [
     {"id": "cleanup-theirs", "cluster_id": None, "project": None, "resource_type": "ssh_key_cleanup", "resource_name": None, "actor_email": OTHER},
     {"id": "instance-row", "cluster_id": "nuc1", "project": "default", "resource_type": "instance", "resource_name": "web-01", "actor_email": OTHER},
     {"id": "access-theirs", "cluster_id": "nuc1", "project": None, "resource_type": "cluster", "resource_name": "nuc1", "actor_email": OTHER, "action": "cluster.access.approve"},
+    {"id": "registered-theirs", "cluster_id": "nuc1", "project": None, "resource_type": "cluster", "resource_name": "nuc1", "actor_email": OTHER, "action": "cluster.register"},
+    {"id": "registered-mine", "cluster_id": "nuc1", "project": None, "resource_type": "cluster", "resource_name": "nuc1", "actor_email": ME, "action": "cluster.server_certificate.repin"},
     {"id": "access-mine", "cluster_id": "nuc1", "project": None, "resource_type": "cluster", "resource_name": "nuc1", "actor_email": ME, "action": "cluster.access.request"},
 ]
 COLUMNS = ("id", "cluster_id", "project", "resource_type", "resource_name", "actor_email", "action")
@@ -114,3 +116,13 @@ def test_an_access_request_row_reaches_the_side_that_runs_the_cluster(engine, na
     rows = _under(name, lambda: _sql_ids(engine, ME))
     assert {i for i in rows if i.startswith("access-")} == seen
     assert "instance-row" in rows
+
+
+@pytest.mark.parametrize("name, seen", [
+    ("admin", {"registered-mine", "registered-theirs"}), ("partner", {"registered-mine", "registered-theirs"}),
+    ("partner-beside-another-party", {"registered-mine"}), ("viewer", {"registered-mine"}),
+])
+def test_who_registered_a_cluster_is_told_to_the_side_that_runs_it(engine, name: str, seen: set) -> None:
+    """The row carries the registrant's address and the server's, so a buyer on the cluster reads neither."""
+    for read in (lambda: _sql_ids(engine, ME), lambda: _row_ids(ME)):
+        assert {i for i in _under(name, read) if i.startswith("registered-")} == seen

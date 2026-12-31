@@ -33,12 +33,13 @@ from app.models.schemas import (
 from app.core.config import get_settings
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking, run_peer_read
 from app.core.lxd_errors import log_lxd_failure, lxd_offload_error
-from app.core.vault_client import get_vault_client
+from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core import vault_probe
 from app.core.registry_guard import require_known_registry, vault_unavailable_error
 from app.services.lxd_cert_manager import ConnectionProbe, LXDCertificateManager, LXDCertManagerError
 from app.services.lxd.exceptions import LXDLocalStorageError
 from app.services.lxd.exceptions import LXDAuthorizationError
+from app.services.lxd.fanout import LATE_FRESH_SECONDS, LateRead, gather_clusters
 from app.core.dependencies import check_read_only_mode, require_admin, require_partner, require_tenant, AuthenticatedUser
 from app.core.cache import (
     NODES_STATUS_CACHE_KEY,
@@ -59,6 +60,7 @@ from app.core.type_utils import (
 )
 from app.services import cluster_generations, registration_organization, same_server
 from app.services.cluster_records import forget_cluster_records
+from app.services.cluster_vault_erase import DOCUMENTS as CLUSTER_DOCUMENTS, erase_cluster
 from app.services.key_party_bound import forget_cluster_bounds
 from app.services.activity_logger import get_activity_logger
 from app.services.registration_budget import spend_registration_budget
@@ -626,7 +628,8 @@ async def register_cluster(
                 action="cluster.register",
                 target_type="cluster",
                 target_id=cluster_id,
-                target_host=request.endpoint,
+                # The cluster, not its address: a row is shown to whoever reaches the cluster it names.
+                target_host=cluster_id,
                 result="success",
                 details={
                     "display_name": request.display_name,
@@ -661,6 +664,7 @@ async def register_cluster(
                 action="cluster.register",
                 target_type="cluster",
                 target_id=cluster_id,
+                # The address, so only an Administrator reads it: the error names Vault mounts and roles.
                 target_host=request.endpoint,
                 result="failure",
                 error_code="CERT_GENERATION_FAILED",
@@ -914,18 +918,55 @@ async def check_cluster_authentication(
         )
 
 
+def _row_without_status(
+    cluster_id: str, message: str, record: Optional[Dict[str, Any]] = None, *,
+    status: ClusterStatus = ClusterStatus.ERROR,
+) -> ClusterInfo:
+    """A list row whose live status is not known, with what its stored record says when it was read."""
+    metadata = (record or {}).get("metadata") or {}
+    certificate = (record or {}).get("certificate") or {}
+    # Only a stored `clustered` shows that the stored type came from the host (see below).
+    stored_clustered = metadata.get("clustered")
+    known_type = isinstance(stored_clustered, bool)
+    return ClusterInfo(
+        cluster_id=cluster_id,
+        display_name=metadata.get("display_name") or cluster_id,
+        endpoint=metadata.get("endpoint") or "unknown",
+        zone=metadata.get("zone"),
+        merchant_id=metadata.get("merchant_id"),
+        cluster_type=resolve_cluster_type(metadata.get("type"), None) if known_type else None,
+        clustered=resolve_clustered(stored_clustered, None),
+        status=status,
+        has_certificate=bool(certificate.get("has_certificate")),
+        certificate_common_name=certificate.get("common_name"),
+        location=stored_location(cluster_id, metadata) if metadata else None,
+        error_message=message,
+    )
+
+
 def _cluster_info_blocking(
-    cluster_id: str, cert_manager: LXDCertificateManager, *, force: bool = False
+    cluster_id: str,
+    cert_manager: LXDCertificateManager,
+    *,
+    force: bool = False,
+    records: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[ClusterInfo]:
-    """One cluster list row. Blocking: run it through ``_get_cluster_info_async``.
+    """One cluster list row. Blocking: the list runs it on its own workers.
 
     Also adds connected clusters to the connection manager for later calls. Order: reuse the
     pooled connection; if this worker last saw the cluster fail, report that verdict (unless
     ``force``); otherwise reconnect with the Vault certificate, then fall back to a probe.
+
+    The stored record is read before the cluster is contacted and left in ``records``, so a list
+    that stops waiting for this row still knows the cluster's name and address.
     """
     try:
         from app.services.lxd_service import get_lxd_service
         from app.services.lxd import health as lxd_health
+
+        info = cert_manager.get_cluster_info(cluster_id)
+        if records is not None:
+            records[cluster_id] = info
 
         lxd_service = get_lxd_service()
         manager = lxd_service.connection_manager
@@ -962,8 +1003,7 @@ def _cluster_info_blocking(
             # No pooled connection: reconnect with the Vault certificate.
             try:
                 cert_data = cert_manager.get_cluster_certificate(cluster_id)
-                info = cert_manager.get_cluster_info(cluster_id)
-                
+
                 # Keep the client this returns: reading its cached host_info below is how the
                 # type is resolved, and a second get_client would pay for another revalidation.
                 live_client = manager.connect_with_vault_cert(
@@ -986,9 +1026,6 @@ def _cluster_info_blocking(
                 # Fall back to a probe, which reports reachability and trust separately
                 probe = cert_manager.probe_connection(cluster_id)
                 connected, reachable, error_msg = probe.trusted, probe.reachable, probe.message
-        
-        # Get cluster info (may already be cached from above)
-        info = cert_manager.get_cluster_info(cluster_id)
         
         current_status, _reason_code, derived_message = derive_status(
             connected=connected, reachable=reachable, error=error_msg
@@ -1035,25 +1072,20 @@ def _cluster_info_blocking(
         # The text stays in the log. It is Vault's, pydantic's or a driver's and can carry paths
         # and stored values, and the row reaches every caller of the list.
         logger.warning(f"Failed to get info for cluster {cluster_id}: {e}")
-        return ClusterInfo(
-            cluster_id=cluster_id,
-            display_name=cluster_id,
-            endpoint="unknown",
-            cluster_type=None,
-            status=ClusterStatus.ERROR,
-            has_certificate=False,
-            error_message=_row_unreadable_message(e),
-        )
+        return _row_without_status(cluster_id, _row_unreadable_message(e))
 
 
 # Sized for a fleet's worth of rows at once. A row's own sockets carry (3, 8)s budgets, so the
-# wall cap below only bounds how long the list waits for a row, never a leaked thread.
+# walls below only bound how long a caller waits for a cluster, never a leaked thread.
 _cluster_list_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="cluster-list")
-_CLUSTER_ROW_TIMEOUT_SECONDS = 30.0
+# The list waits this long for its slowest cluster; that row then finishes in the background.
+_CLUSTER_ROW_TIMEOUT_SECONDS = 8.0
+_CLUSTER_DETAIL_PROBE_SECONDS = 15.0
 # The wall also counts time queued behind other lists' rows, so the queue is bounded too: past
 # this many rows in flight a row is refused at once rather than waiting out its wall.
 _CLUSTER_ROW_MAX_IN_FLIGHT = 64
 _ROW_UNFINISHED = "The status check did not finish in time. Refresh to try again."
+_ROW_LATE = "This cluster is slow to answer. Its status appears here when the check finishes."
 # How long a cluster list read stays fresh (see the build below).
 _LIST_FRESH_SECONDS = 30
 _ROW_UNREADABLE = "This cluster's record could not be read. The server log has the detail."
@@ -1191,38 +1223,6 @@ async def _read_cluster_record(cluster_id: str, cert_manager: LXDCertificateMana
             detail=GENERIC_SERVER_ERROR,
         ) from None
 
-async def _get_cluster_info_async(
-    cluster_id: str, cert_manager: LXDCertificateManager, *, force: bool = False
-) -> Optional[ClusterInfo]:
-    """Build one list row on a worker thread, so the rows are probed side by side.
-
-    The row build is blocking (pooled-client revalidation, Vault reads, a TLS connect). Awaited
-    inline, the rows would run one after another on the loop thread and stall the worker.
-    """
-    try:
-        return await run_blocking(
-            _cluster_info_blocking,
-            cluster_id,
-            cert_manager,
-            force=force,
-            timeout=_CLUSTER_ROW_TIMEOUT_SECONDS,
-            label=f"clusters.list[{cluster_id}]",
-            executor=_cluster_list_executor,
-            max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
-        )
-    except (BlockingTimeout, BlockingPoolFull) as exc:
-        logger.warning(f"Cluster {cluster_id} status read did not finish: {exc}")
-        return ClusterInfo(
-            cluster_id=cluster_id,
-            display_name=cluster_id,
-            endpoint="unknown",
-            cluster_type=None,
-            status=ClusterStatus.ERROR,
-            has_certificate=False,
-            error_message=_ROW_UNFINISHED,
-        )
-
-
 @router.get(
     "",
     response_model=ClusterListResponse,
@@ -1249,33 +1249,59 @@ async def list_clusters(
         # An unreadable registry with nothing known is not "no clusters registered".
         require_known_registry(cluster_ids)
 
-        # Rows are built in parallel. `force=fresh` is captured, so a background refresh (always
+        # Rows are built side by side. `force=fresh` is captured, so a background refresh (always
         # fresh=False) never forces a probe past the reachability breaker.
-        tasks = [
-            _get_cluster_info_async(cluster_id, cert_manager, force=fresh)
-            for cluster_id in cluster_ids
-        ]
-        clusters = await asyncio.gather(*tasks)
-
-        # Drop None rows defensively.
-        clusters = [c for c in clusters if c is not None]
+        records: Dict[str, Dict[str, Any]] = {}
+        rows = await gather_clusters(
+            cluster_ids,
+            lambda cluster_id: _cluster_info_blocking(
+                cluster_id, cert_manager, force=fresh, records=records
+            ),
+            executor=_cluster_list_executor,
+            label="clusters.list",
+            memo_key="clusters",
+            generation=lambda: get_resource_list_generation(cache, "clusters"),
+            wall=_CLUSTER_ROW_TIMEOUT_SECONDS,
+            keep=_LIST_FRESH_SECONDS,
+            max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
+        )
+        clusters: List[ClusterInfo] = []
+        late: List[str] = []
+        finished = True
+        for cluster_id, row in zip(cluster_ids, rows):
+            if isinstance(row, LateRead):
+                late.append(cluster_id)
+                row = _row_without_status(
+                    cluster_id, _ROW_LATE, records.get(cluster_id), status=ClusterStatus.PENDING,
+                )
+            elif isinstance(row, (BlockingTimeout, BlockingPoolFull)):
+                logger.warning("Cluster %s status read did not finish: %s", cluster_id, row)
+                finished = False
+                row = _row_without_status(cluster_id, _ROW_UNFINISHED, records.get(cluster_id))
+            elif isinstance(row, BaseException):
+                raise row
+            if row is not None:
+                clusters.append(row)
 
         response = ClusterListResponse(
             clusters=clusters,
             total=len(clusters),
+            late_nodes=late,
             collected_at=datetime.now(timezone.utc),
         )
 
-        # important: a row that did not finish says nothing about its cluster. Cached, it would
-        # show every reader of this scope an error row for the whole TTL.
-        finished = not any(c.error_message == _ROW_UNFINISHED for c in clusters)
-        if not finished:
-            logger.info("Not caching clusters list: a row did not finish in time")
         # Fresh for 30 s. A recovery clears this list at once but a failure does not, so a longer
         # TTL would show a downed cluster online until the entry aged out. Past 30 s a read is
         # served stale and refreshed in the background, so an open page shows the change on its
         # next look.
-        return Built(value=response, body=response.model_dump(), fresh_for=_LIST_FRESH_SECONDS if finished else None)
+        # important: a row that was refused a worker says nothing about its cluster, so that list
+        # is not kept at all. A late row is kept for seconds: its read is still running, and the
+        # list is rebuilt when it ends.
+        fresh_for: Optional[int] = LATE_FRESH_SECONDS if late else _LIST_FRESH_SECONDS
+        if not finished:
+            logger.info("Not caching clusters list: a row was refused a worker")
+            fresh_for = None
+        return Built(value=response, body=response.model_dump(), fresh_for=fresh_for)
 
     try:
         # e1: the stale-while-revalidate envelope, with collected_at in the body.
@@ -1393,7 +1419,7 @@ async def get_cluster(
                 _cluster_live_state_blocking,
                 cluster_id,
                 cert_manager,
-                timeout=_CLUSTER_ROW_TIMEOUT_SECONDS,
+                timeout=_CLUSTER_DETAIL_PROBE_SECONDS,
                 label=f"clusters.detail[{cluster_id}].probe",
                 executor=_cluster_list_executor,
                 max_in_flight=_CLUSTER_ROW_MAX_IN_FLIGHT,
@@ -1514,7 +1540,10 @@ async def delete_cluster(
         async with trust_store.cluster_cert_lock(db, cluster_id):
             revoked = await trust_cleanup.remove_trust_for_deregistration(db, cluster_id)
             manual_trust_commands, trust_cleanup_complete = revoked.commands, revoked.complete
-            await trust_store.delete_for_cluster(db, cluster_id)
+            # important: an entry still on the cluster stays tracked until Vault is empty (step 4), or
+            # a repeated delete could no longer name it.
+            if revoked.complete:
+                await trust_store.delete_for_cluster(db, cluster_id)
             await db.commit()
     except trust_store.CertificateOperationBusy:
         raise HTTPException(
@@ -1528,77 +1557,28 @@ async def delete_cluster(
         except Exception:
             pass
     try:
-        # Delete all cluster data from Vault
-        vault = cert_manager.vault
-        base_path = cert_manager.clusters_path
-        loop = asyncio.get_event_loop()
-
-        # important: bound the cleanup so a slow Vault or a locked DB cannot make the delete
-        # hang.
-        VAULT_DELETE_TIMEOUT = 20.0
+        # important: bound the cleanup so a locked DB cannot make the delete hang. Vault has its
+        # own bound in services/cluster_vault_erase.
         DB_DELETE_TIMEOUT = 10.0
         KEY_GRANT_CLEANUP_TIMEOUT = 20.0
 
         logger.info(f"Starting deletion of cluster {cluster_id}")
-        
-        # Helper to run blocking vault ops in thread pool
-        def _vault_delete_safe(path: str, op_name: str) -> None:
-            try:
-                vault.vault_delete(path)
-                logger.info(f"Deleted data for {op_name} of {cluster_id}")
-            except Exception as e:
-                logger.warning(f"Failed to delete data {op_name} for {cluster_id}: {e}")
-        
-        def _vault_delete_metadata_safe(path: str, op_name: str) -> None:
-            try:
-                vault.vault_delete_metadata(path)
-                logger.info(f"Deleted metadata for {op_name} of {cluster_id}")
-            except Exception as e:
-                logger.warning(f"Failed to delete metadata {op_name} for {cluster_id}: {e}")
-        
-        # Run a parallel batch of Vault deletes, bounded by VAULT_DELETE_TIMEOUT. A manual
-        # executor with shutdown(wait=False), so the timeout caps wall-clock time (a
-        # `with ThreadPoolExecutor` block would block again on its wait=True shutdown).
-        async def _run_vault_batch(delete_fn, ops, max_workers: int, label: str) -> None:
-            executor = ThreadPoolExecutor(max_workers=max_workers)
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*[
-                        loop.run_in_executor(executor, delete_fn, path, name)
-                        for path, name in ops
-                    ]),
-                    timeout=VAULT_DELETE_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    f"Vault {label} deletion timed out for {cluster_id} after "
-                    f"{VAULT_DELETE_TIMEOUT}s; continuing with cache/connection cleanup"
-                )
-            finally:
-                executor.shutdown(wait=False)
 
-        # Step 1: Delete data paths in parallel (soft delete in KV v2)
-        subpaths = ["metadata", "secrets", "certs", "pending_certs"]
-        await _run_vault_batch(
-            _vault_delete_safe,
-            [(f"{base_path}/{cluster_id}/{sp}", sp) for sp in subpaths],
-            max_workers=4,
-            label="data",
-        )
+        # Steps 1 to 3: every Vault document, certificate and private key included.
+        async def _registered_again() -> bool:
+            try:
+                return await cluster_generations.active_registration(db, cluster_id) is not None
+            except Exception as exc:  # noqa: BLE001 - the deletion carries on as it began
+                logger.warning("Could not tell whether %s was registered again meanwhile: %s", cluster_id, exc)
+                return False
 
-        # Step 2+3: Delete metadata for each subpath + parent folder in parallel
-        # KV v2 requires deleting BOTH data and metadata paths
-        metadata_ops = [
-            (f"secret/metadata/clusters/{cluster_id}/{sp}", sp) for sp in subpaths
-        ]
-        # The parent metadata folder too: deleting it removes the cluster from the Vault LIST.
-        metadata_ops.append((f"secret/metadata/clusters/{cluster_id}", "parent_folder"))
-        await _run_vault_batch(
-            _vault_delete_metadata_safe, metadata_ops, max_workers=5, label="metadata",
-        )
-        
+        left_in_vault = await erase_cluster(cert_manager, cluster_id, registered_again=_registered_again)
+
         # Step 4: Delete OrganizationCluster DB binding so cluster disappears from org scope.
         # Bounded by DB_DELETE_TIMEOUT so a lock/slow DB can't hang the whole request.
+        # important: kept while Vault still holds the cluster. The binding is what lets the same
+        # person reach the cluster and repeat the delete.
+        binding_left = bool(left_in_vault)
         try:
             from app.models.db_models import OrganizationCluster
             from sqlalchemy import delete as sql_delete
@@ -1622,13 +1602,16 @@ async def delete_cluster(
                     logger.info("Forgot the records of deregistered %s: %s", cluster_id, forgotten)
                 return result.rowcount
 
-            deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
+            deleted_rows = 0
+            if not left_in_vault:
+                deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
             if deleted_rows > 0:
                 forget_cluster_bounds(cluster_id)
                 logger.info(f"Deleted {deleted_rows} OrganizationCluster binding(s) for {cluster_id}")
             else:
-                logger.info(f"No OrganizationCluster binding found for {cluster_id}")
+                logger.info(f"No OrganizationCluster binding deleted for {cluster_id}")
         except asyncio.TimeoutError:
+            binding_left = True
             logger.warning(
                 f"DB binding deletion timed out for {cluster_id} after {DB_DELETE_TIMEOUT}s"
             )
@@ -1637,6 +1620,7 @@ async def delete_cluster(
             except Exception:
                 pass
         except Exception as e:
+            binding_left = True
             logger.warning(f"Failed to delete OrganizationCluster binding for {cluster_id}: {e}")
         
         # Step 5: clear every cache entry for this cluster so the UI updates at once.
@@ -1722,6 +1706,35 @@ async def delete_cluster(
         except Exception as e:
             logger.warning(f"Failed to drop {cluster_id} from API key grants: {e}")
 
+        if left_in_vault or binding_left:
+            activity_logger.log_activity(
+                action="cluster.delete",
+                target_type="cluster",
+                target_id=cluster_id,
+                result="failure",
+                error_code="DELETE_INCOMPLETE",
+                error_message="Part of the cluster's registration could not be deleted",
+                details={
+                    "left_in_vault": left_in_vault,
+                    "organization_binding_left": binding_left,
+                    "api_key_grants_changed": keys_changed,
+                    "trust_cleanup_complete": trust_cleanup_complete,
+                    "manual_trust_commands": manual_trust_commands,
+                },
+            )
+            unfinished = (
+                f"The registration of {cluster_id} ended, but the secret store did not confirm that its "
+                "certificate and settings were deleted. Delete it again to finish."
+                if left_in_vault
+                else f"{cluster_id} was deleted, but its organization still lists it. Remove it there under Manage Clusters."
+            )
+            if manual_trust_commands:
+                unfinished += (
+                    " The cluster may still trust a certificate of this dashboard. Run this on it: "
+                    + "; ".join(manual_trust_commands)
+                )
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=unfinished)
+
         logger.info(f"Successfully completed deletion of cluster {cluster_id}")
 
         activity_logger.log_activity(
@@ -1731,7 +1744,7 @@ async def delete_cluster(
             result="success",
             details={
                 "deletion_type": "full",
-                "subpaths_deleted": ["metadata", "secrets", "certs", "pending_certs"],
+                "subpaths_deleted": list(CLUSTER_DOCUMENTS),
                 "api_key_grants_changed": keys_changed,
             },
         )
@@ -1744,6 +1757,8 @@ async def delete_cluster(
             trust_cleanup_complete=trust_cleanup_complete,
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to delete cluster {cluster_id}: {e}")
 
@@ -1872,6 +1887,10 @@ async def regenerate_certificate(
         )
 
     except LXDCertManagerError as e:
+        if vault_document_missing(e):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=f"Cluster {cluster_id} not found"
+            ) from e
         logger.error(f"Failed to regenerate certificate for {cluster_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -2092,9 +2111,10 @@ async def repin_cluster_certificate(
             action="cluster.server_certificate.repin",
             target_type="cluster",
             target_id=cluster_id,
-            target_host=endpoint_url,
+            target_host=cluster_id,
             result="success",
             details={
+                "endpoint": endpoint_url,
                 "previous_fingerprint": (previous or "")[:16] or None,
                 "fingerprint": fingerprint[:16],
                 "trust": fields[TRUST_FIELD],

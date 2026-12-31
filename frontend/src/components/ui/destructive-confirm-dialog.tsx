@@ -69,6 +69,8 @@ interface DestructiveConfirmDialogProps {
   confirmPhrase?: { prompt: React.ReactNode; value: string };
   /** Surfaced above the footer when an attempt failed but the dialog stayed open. */
   error?: string | null;
+  /** Takes focus when the action removed the control that opened this. It needs a tabIndex. */
+  fallbackFocus?: React.RefObject<HTMLElement | null>;
 }
 
 /** How many dependents are listed before the rest are counted. */
@@ -101,6 +103,7 @@ export function DestructiveConfirmDialog({
   reasonPlaceholder,
   confirmPhrase,
   error,
+  fallbackFocus,
 }: DestructiveConfirmDialogProps) {
   const [acknowledged, setAcknowledged] = React.useState(false);
   const [reason, setReason] = React.useState("");
@@ -139,7 +142,7 @@ export function DestructiveConfirmDialog({
         onOpenChange(next);
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent fallbackFocus={fallbackFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

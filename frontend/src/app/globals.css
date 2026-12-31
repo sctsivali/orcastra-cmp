@@ -28,6 +28,10 @@
        shipped accent. scripts/checks/check-personalization-defaults.mjs keeps the two equal. */
     --primary: 254 70% 65%;
     --primary-foreground: 0 0% 100%;
+    /* The accent as a fill under text: buttons, badges. lib/accent-fill.ts moves the lightness until
+       the text reads at 4.5:1 and the provider sets it; these are its values for the shipped accent. */
+    --primary-solid: 254 70% 63%;
+    --primary-solid-hover: 254 70% 58%;
     --secondary: 220 13% 91%;
     --secondary-foreground: 222 47% 11%;
     --muted: 220 13% 91%;
@@ -244,7 +248,7 @@
 /* The open-session count on the collapsed rail stays a solid accent chip so it is noticed on an
    unlabelled icon. !important keeps its foreground from the sidebar text override. */
 .sidebar-count-solid {
-  background-color: var(--personalization-accent, #8467e4) !important;
+  background-color: hsl(var(--primary-solid)) !important;
   color: hsl(var(--primary-foreground)) !important;
 }
 

@@ -5,7 +5,7 @@
  * Hard bans: (1) a value cut in JavaScript for display, which never reaches the DOM; (1e) a
  * silent cut of an id-shaped value; (2) a cut value inside an accessible name; (3) a title
  * echoing its own text child; (5) a truncation helper exported from lib/; (6) a reveal around a
- * child that clips itself. Ratcheted: (4) CSS truncation with no title, aria-label or reveal, and
+ * child that clips itself; (7) an error or description cut in a table sub-line. Ratcheted: (4) CSS truncation with no title, aria-label or reveal, and
  * array previews. components/ui/overflow-text.tsx (a scalar) and overflow-cell.tsx (a
  * collection) clip in CSS only, keep the whole value in the DOM, and put the reveal on a real
  * button. Regex only, no parser, so the check runs without frontend/node_modules.
@@ -39,7 +39,7 @@ const OWNERS = ['OverflowText', 'CopyableText', 'OverflowCell', 'Tooltip', 'Tool
 // components/sidebar/session-menu-items.tsx clips a nav label inside a Radix menu, where roving
 // focus makes a nested button unreachable; components/ui/select.tsx keeps Radix's trigger
 // contract, without which every form row grows with its content.
-const CSS_TRUNCATION_BASELINE = 31;
+const CSS_TRUNCATION_BASELINE = 29;
 
 // Array previews that show the first N and are not id-shaped, so rule 1e skips them. The four
 // counted are legitimate: avatar initials from a name and from an email, the 63-character LXD
@@ -240,6 +240,10 @@ const RULE5 = /^export\s+(?:async\s+)?(?:function|const)\s+((?:truncate|shorten|
 const RULE6 = /<OverflowText\b([\s\S]{0,900}?)<\/OverflowText>/g;
 const SELF_CLIPPING = /<(?:TableLink|TableSubText|CopyableText)\b/;
 
+// TableSubText clips to one line. That is right for a short qualifier and wrong for a sentence: an
+// error or a description loses its end, which is usually the part that says what to do.
+const RULE7 = /<TableSubText(?![^>]*\bwrap\b)[^>]*>\s*\{[^{}<>]*\b(?:error|error_message|last_error|detail|reason|description|note|message)\}\s*<\/TableSubText>/g;
+
 const TRUNCATING = /(?:^|[\s"`{('])(?:(?:sm|md|lg|xl|2xl|dark|group-hover|hover|focus):)?(truncate|text-ellipsis|line-clamp-\d+)(?=[\s"`)}',]|$)/;
 
 const jsTruncation = [];
@@ -248,6 +252,7 @@ const namedByCut = [];
 const echoes = [];
 const helpers = [];
 const nestedClips = [];
+const cutSentences = [];
 const bare = [];
 let files = 0;
 let tsxFiles = 0;
@@ -347,6 +352,16 @@ for (const file of walk(src)) {
       if (/reveal=\{?"always"/.test(block) || /\bwrap\b/.test(block)) continue;
       if (waived(code, m.index)) continue;
       nestedClips.push({ file: rel, line: lineOf(code, m.index) });
+    }
+  }
+
+  // --- rule 7 -------------------------------------------------------------------------
+  if (isTsx) {
+    RULE7.lastIndex = 0;
+    let m;
+    while ((m = RULE7.exec(code)) !== null) {
+      if (waived(code, m.index)) continue;
+      cutSentences.push({ file: rel, line: lineOf(code, m.index), text: m[0].slice(0, 80) });
     }
   }
 
@@ -469,6 +484,13 @@ if (nestedClips.length) {
   console.log('expand into a box that is still cut. Pass reveal="always" or the child\'s wrap:');
   show(nestedClips, (r) => `${r.file}:${r.line}`);
   offenders.push('a reveal around a child that clips itself');
+}
+
+if (cutSentences.length) {
+  console.log('\nTableSubText clips to one line, so this error or description loses its end. Put an');
+  console.log('OverflowText inside it and pass wrap, or pass wrap alone:');
+  show(cutSentences, (r) => `${r.file}:${r.line}  ${r.text}`);
+  offenders.push('a sentence cut in a table sub-line');
 }
 
 if (bare.length > CSS_TRUNCATION_BASELINE) {

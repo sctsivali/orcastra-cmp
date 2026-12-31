@@ -531,7 +531,12 @@ async def clusters_held_by_another_party(
 
     important: a key of the caller's side carries its buyers' organizations for what was sold there.
     A cluster such a buyer registered itself is the buyer's, whoever else its key carries (_Side).
+
+    A purchase that ended (core/sale_term.ended_purchases) holds nothing: its organization reaches the
+    cluster no more, and counting it would keep the owner's keys narrowed for ever. An account that is
+    itself there only by a purchase still counts it, so another buyer's end widens no buyer's reach.
     """
+    from app.core.sale_term import ended_purchases, purchase_only_clusters
     from app.models.db_models import OrganizationCluster
 
     wanted = sorted(set(cluster_ids))
@@ -549,11 +554,22 @@ async def clusters_held_by_another_party(
     runs = await run_orgs(db, email)
     extra = set(also_runs)
     side = await _side_of(db, email, wanted)
+    unstamped = {
+        (org_id, cluster_id) for cluster_id, org_id, registered_by, granted_by in rows
+        if org_id is not None and registered_by is None and granted_by is None
+        and org_id not in extra and org_id not in side.buyers and org_id not in runs and org_id not in side.on_keys
+    }
+    ended = await ended_purchases(db, {cluster for _org, cluster in unstamped}) & unstamped
+    if ended:
+        bought = await purchase_only_clusters(db, email)
+        ended = {(org_id, cluster_id) for org_id, cluster_id in ended if cluster_id not in bought}
     held_elsewhere: Set[str] = set()
     for cluster_id, org_id, registered_by, granted_by in rows:
         if org_id is None:
             if (registered_by or "").lower() != (email or "").lower():
                 held_elsewhere.add(cluster_id)
+        elif (org_id, cluster_id) in ended:
+            continue
         elif org_id in extra:
             continue
         elif org_id in side.buyers:

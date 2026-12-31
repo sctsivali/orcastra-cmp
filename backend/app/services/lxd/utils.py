@@ -78,7 +78,7 @@ def display_addresses(network_data: Dict[str, Any]) -> List[str]:
         addr.get("address")
         for iface_name, iface_data in (network_data or {}).items()
         if iface_name != "lo"
-        for addr in (iface_data or {}).get("addresses", [])
+        for addr in (iface_data or {}).get("addresses") or []
         if is_display_address(addr)
     ]
 
@@ -317,13 +317,13 @@ class InstanceWrapper:
         self.last_used_at = data.get('last_used_at')
         self.description = data.get('description', '')
         self.type = data.get('type', 'container')
-        self.config = data.get('config', {})
+        self.config = data.get('config') or {}
         self.expanded_config = data.get('expanded_config')
         # Carried so a root disk size chosen at create time reads back. The LXD instance
         # payload always includes both; a missing key means an older LXD.
-        self.devices = data.get('devices', {})
+        self.devices = data.get('devices') or {}
         self.expanded_devices = data.get('expanded_devices', {})
-        self.profiles = data.get('profiles', [])
+        self.profiles = data.get('profiles') or []
         # Every single-instance read builds its VMInfo from this wrapper, so without `location`
         # the cluster member would read None on every detail while the list payload has it.
         self.location = data.get('location')

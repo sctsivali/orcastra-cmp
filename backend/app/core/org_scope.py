@@ -762,9 +762,8 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
         Organization,
         OrganizationCluster,
         OrganizationMember,
-        TenantAccessPolicy,
-        TenantPolicyRule,
     )
+    from app.core.sale_term import purchase_grants_access
 
     # important: provisioning makes the seller the creator of a new buyer's organization, so there the
     # creator reaches only what was sold, never a cluster the buyer registered
@@ -781,24 +780,7 @@ async def _query_owned_clusters(user_email: str, db: AsyncSession) -> set[str]:
     # while the organization still has a live access rule there. Otherwise a buyer founder holding
     # role_partner would keep reaching the cluster after the sale ended. Registered bindings, local
     # organizations and the organization's creator are unaffected.
-    sale_still_live = (
-        select(TenantPolicyRule.id)
-        .join(TenantAccessPolicy, TenantAccessPolicy.id == TenantPolicyRule.policy_id)
-        .where(
-            TenantAccessPolicy.organization_id == Organization.id,
-            TenantPolicyRule.cluster_id == OrganizationCluster.cluster_id,
-            # important: only the purchase's own policies. A local policy a founder wrote in the
-            # buyer organization would otherwise keep the binding, and the founder's reach, alive
-            # after the purchase ended.
-            TenantAccessPolicy.source == "orcahub",
-            or_(
-                not get_settings().tenant_term_enforcement_enabled,
-                TenantAccessPolicy.access_ends_at.is_(None),
-                TenantAccessPolicy.access_ends_at > datetime.now(timezone.utc),
-            ),
-        )
-        .exists()
-    )
+    sale_still_live = purchase_grants_access(Organization.id, OrganizationCluster.cluster_id)
     stmt = (
         select(OrganizationCluster.cluster_id)
         .outerjoin(Organization, OrganizationCluster.organization_id == Organization.id)

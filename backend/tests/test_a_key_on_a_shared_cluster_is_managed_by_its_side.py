@@ -17,6 +17,7 @@ from app.core.auth import AuthenticatedUser
 from app.models.db_models import Organization, OrganizationCluster, OrganizationMember, OrganizationOwnerKey
 from app.routers import integrations
 from tests._callback_fakes import answer_callbacks  # noqa: E402
+from tests._running_purchases import keep_purchases_running, party_session
 from tests._sqlite_session import sqlite_session
 
 SHARED = "cluster-shared"
@@ -216,7 +217,7 @@ SELLER, FOUNDER = "p@example.com", "founder@example.com"
 
 async def _sale(**overrides: Any) -> Any:
     """The seller's home (synced, its partner registered the cluster) and two buyers its key provisioned."""
-    db = sqlite_session(Organization, OrganizationMember, OrganizationCluster, OrganizationOwnerKey)
+    db = party_session()
     orgs = overrides.get("orgs", [(1, "system"), (2, SELLER), (3, SELLER)])
     db.add_all([Organization(id=i, name=f"o{i}", slug=f"o{i}", created_by=by, is_active=True, api_key_id="oak_a",
                              source="orcahub") for i, by in orgs])
@@ -226,6 +227,7 @@ async def _sale(**overrides: Any) -> Any:
     db.add_all([OrganizationCluster(organization_id=o, cluster_id="own", registered_by=by)
                 for o, by in overrides.get("bindings", [(1, SELLER), (2, None), (3, None)])])
     await db.commit()
+    await keep_purchases_running(db)
     return db
 
 

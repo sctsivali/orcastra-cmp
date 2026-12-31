@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, Optional, Set
 
-from sqlalchemy import String, and_, cast, func, literal, null, or_, select, union_all
+from sqlalchemy import String, and_, cast, false, func, literal, null, or_, select, union_all
 
 from app.core.task_scope import KEY_RESOURCE_TYPES
 from app.models.my_key_models import MyKeyRecord
@@ -55,13 +55,17 @@ class Filters:
     kind: Optional[str] = None
 
 
+def _on_one_of(column: Any, clusters: Set[str]) -> Any:
+    return column.in_(sorted(clusters)) if clusters else false()
+
+
 def _owned(scope: Scope) -> Any:
     caller = scope.caller_email.lower()
     return or_(
         func.lower(MyKeyRecord.owner_email) == caller,
         and_(
             MyKeyRecord.owner_email.is_(None),
-            MyKeyRecord.cluster_id.in_(sorted(set(scope.allowed_clusters or []) - set(scope.shared_clusters)) or ["\x00"]),
+            _on_one_of(MyKeyRecord.cluster_id, set(scope.allowed_clusters or []) - set(scope.shared_clusters)),
         ),
     )
 
@@ -170,7 +174,7 @@ def _usage_tasks(scope: Scope, filters: Filters) -> Any:
 def _usage_scope(stmt: Any, scope: Scope, cluster_column: Any) -> Any:
     if scope.unrestricted:
         return stmt
-    return stmt.where(_owned(scope), cluster_column.in_(sorted(scope.allowed_clusters or []) or ["\x00"]))
+    return stmt.where(_owned(scope), _on_one_of(cluster_column, set(scope.allowed_clusters or [])))
 
 
 def activity_query(scope: Scope, filters: Filters) -> Any:

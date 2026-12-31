@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import urlparse
 
-from app.core.url_safety import cluster_endpoint_risk, normalize_endpoint
+from app.core.cluster_endpoints import typed_endpoint_risk
+from app.core.url_safety import normalize_endpoint
 from app.core.lxd_names import LXD_NAME_PATTERN, POLICY_CONFIG_KEYS
 # ClusterStatus lives in cluster_status.py beside derive_status, the only function that may
 # produce it. Re-exported here for imports from this module.
@@ -1337,7 +1338,7 @@ def cluster_endpoint(v: str) -> str:
             raise ValueError("IP address octets must be between 0 and 255")
         if not port:
             raise ValueError("Port is required when using an IP address")
-    risk = cluster_endpoint_risk(parsed.hostname)
+    risk = typed_endpoint_risk(v)
     if risk:
         raise ValueError(risk)
     # important: a trailing slash here becomes "//1.0/instances" downstream, which LXD
@@ -1520,6 +1521,13 @@ class ClusterListResponse(BaseModel):
     """Response for listing all clusters."""
     clusters: List[ClusterInfo] = Field(..., description="List of registered clusters")
     total: int = Field(..., description="Total number of clusters")
+    late_nodes: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Clusters whose status check is still running. Their rows carry the registered name "
+            "and address; a later answer carries their status."
+        ),
+    )
     collected_at: Optional[datetime] = Field(
         None,
         description="When this list was read. A cached answer keeps the time of its read. None means unknown.",
@@ -1987,6 +1995,13 @@ class TagCategoryUpdate(BaseModel):
     icon: Optional[str] = None
     sort_order: Optional[int] = None
     is_active: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def _keeps_a_name(cls, value: Optional[str]) -> str:
+        if value is None:
+            raise ValueError("A category needs a name. Leave it out to keep the present one.")
+        return value
 
 
 class TagCategoryResponse(TagCategoryBase):

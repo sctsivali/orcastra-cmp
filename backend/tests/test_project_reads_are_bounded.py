@@ -1,6 +1,7 @@
 """Project listings use one bounded recursive LXD/Incus collection read."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -66,7 +67,7 @@ async def test_fleet_project_reads_leave_capacity_for_direct_picker_reads():
 
     assert results == hosts
     assert peak == projects_router._PROJECT_FLEET_BATCH_SIZE
-    assert peak < projects_module._PROJECT_LIST_WORKERS
+    assert peak < projects_module._PROJECT_READ_WORKERS
 
 
 @pytest.mark.asyncio
@@ -180,12 +181,10 @@ async def test_project_list_is_one_bounded_recursive_request(monkeypatch):
     assert bounded == {
         "timeout": projects_module._PROJECT_LIST_TIMEOUT_SECONDS,
         "label": f"project.list[{HOST}]",
-        "executor": projects_module._projects_executor,
-        "max_in_flight": projects_module._PROJECT_LIST_WORKERS,
+        "executor": projects_module._project_reads_executor,
+        "max_in_flight": projects_module._PROJECT_READ_WORKERS,
         "concurrency_key": HOST,
-        "max_in_flight_per_key": (
-            projects_module._PROJECT_WRITE_MAX_IN_FLIGHT_PER_CLUSTER
-        ),
+        "max_in_flight_per_key": projects_module.PEER_READ_MAX_IN_FLIGHT,
     }
     assert rows == [
         {
@@ -231,6 +230,72 @@ async def test_project_list_capacity_failures_are_connection_failures(
     assert caught.value.__cause__ is blocking_error
     assert HOST in str(caught.value)
     assert "temporarily unavailable" in str(caught.value)
+
+
+class _HeldLists(ProjectManager):
+    """Its list reads stay on the cluster until `release` is set."""
+
+    def __init__(self):
+        super().__init__(SimpleNamespace())
+        self.reading = threading.Semaphore(0)
+        self.release = threading.Event()
+
+    def _list_projects_sync(self, host):
+        self.reading.release()
+        assert self.release.wait(10), "the test never released the list"
+        return [{"name": "default", "host": host}]
+
+    def _create_project_sync(self, host, name, *_args):
+        return {"name": name, "host": host, "config": {}}
+
+    async def hold(self, count, host=HOST):
+        """`count` list reads that have reached the cluster."""
+        lists = [asyncio.create_task(self.list_projects(host)) for _ in range(count)]
+        for _ in range(count):
+            if not await asyncio.to_thread(self.reading.acquire, timeout=2):
+                break
+        return lists
+
+    async def let_go(self, lists):
+        self.release.set()
+        return await asyncio.gather(*lists, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_running_list_does_not_refuse_a_create():
+    manager = _HeldLists()
+    lists = await manager.hold(1)
+    try:
+        made = await manager.create_project(HOST, "web")
+    finally:
+        await manager.let_go(lists)
+    assert made["name"] == "web"
+
+
+@pytest.mark.asyncio
+async def test_two_people_can_list_the_same_cluster_at_once():
+    manager = _HeldLists()
+    answers = await manager.let_go(await manager.hold(2))
+    assert answers == [[{"name": "default", "host": HOST}]] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_silent_cluster_holds_a_bounded_number_of_reads():
+    limit = projects_module.PEER_READ_MAX_IN_FLIGHT
+    manager = _HeldLists()
+    lists = await manager.hold(limit)
+    try:
+        with pytest.raises(LXDLocalUnavailableError):
+            await manager.list_projects(HOST)
+        other = await manager.hold(1, host="C8")
+    finally:
+        answers = await manager.let_go(lists)
+    assert answers == [[{"name": "default", "host": HOST}]] * limit
+    assert await asyncio.gather(*other) == [[{"name": "default", "host": "C8"}]]
+
+
+def test_three_fleet_lists_fit_at_once():
+    assert projects_module._PROJECT_READ_WORKERS >= 3 * projects_router._PROJECT_FLEET_BATCH_SIZE
 
 
 @pytest.mark.asyncio

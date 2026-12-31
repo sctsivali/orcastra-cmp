@@ -33,7 +33,7 @@ from app.core.blocking import map_in_threads, run_peer_read, run_peer_write
 from app.core.cache import get_cache_manager, get_resource_list_generation
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
 from app.core.lxd_errors import cluster_call_error, log_lxd_failure
-from app.core.vault_client import get_vault_client
+from app.core.vault_client import get_vault_client, vault_document_missing
 from app.core.config import get_settings
 from app.core.org_scope import (
     current_view_only_clusters,
@@ -934,6 +934,9 @@ async def delete_key(
     except HTTPException:
         raise
     except Exception as e:
+        if vault_document_missing(e):
+            # Deleted elsewhere since the check above.
+            raise HTTPException(status_code=404, detail="Key not found") from e
         logger.error(f"Error deleting key: {e}")
         activity_logger.log_activity(
             action="user.ssh_key.delete",

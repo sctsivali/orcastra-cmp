@@ -12,12 +12,19 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.responses import Response
+import requests
 
 from app.core.api_key_errors import key_first_validation_handler
 from app.core.error_sanitizer import (
-    client_error_body, cluster_error_text, public_server_detail, redact_database_values, reference_for, sanitize_error,
+    GENERIC_SERVER_ERROR, client_error_body, cluster_error_text, public_server_detail, redact_database_values, reference_for, sanitize_error,
 )
-from app.core.lxd_errors import read_timed_out, transport_failure_behind
+from app.core.blocking import BlockingPoolFull, BlockingTimeout
+from app.core.outage import cause_of, outage_from
+from app.core.refusals import KINDS as REFUSAL_KINDS, refusal_behind
+from app.core.vault_client import VaultClientError, flush_failed_reads
+from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.byte_units import ByteUnitsMiddleware
 from app.middleware.stream_cut import StreamCutMiddleware
 from app.middleware.security import apply_security_headers
@@ -62,6 +69,7 @@ from app.routers.terminal import router as terminal_router
 from app.routers.system import router as system_router
 from app.routers.host_health import router as host_health_router
 from app.routers.cluster_registration import router as cluster_registration_router
+from app.services.lxd_cert_manager import LXDCertManagerError
 from app.services.lxd_service import (
     get_lxd_service,
     LXDConnectionError,
@@ -825,6 +833,8 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("Shutting down Orcastra CMP API...")
+    # Before the journal writers below stop: these become rows of the activity log.
+    flush_failed_reads()
 
     # First, while the database is open: a rebuild cut off here records its interruption, so its
     # instance is not held until the stranded sweep (instance_rebuild.interrupt_running_rebuilds).
@@ -1089,6 +1099,9 @@ Ensure your client certificates are properly configured.
             "CORS_ORIGINS='*' is forbidden in production. "
             "Set DEBUG=true for development or specify explicit CORS_ORIGINS."
         )
+
+    # Added first, so it is the innermost: see middleware/body_limit.py.
+    app.add_middleware(RequestBodyLimitMiddleware)
 
     if cors_origins == ["*"]:
         # Wildcard CORS with credentials needs a middleware that echoes the request origin back.
@@ -1583,37 +1596,53 @@ Ensure your client certificates are properly configured.
                 )
             return await http_exception_handler(request, exc)
 
+        # A route's broad handler also catches the refusal raised inside its own try, and answers it
+        # as a 500. The refusal was the answer.
+        refusal = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+        if exc.status_code == 500 and isinstance(refusal, StarletteHTTPException) and refusal.status_code != 500:
+            return await sanitized_http_exception_handler(request, refusal)
+
         reference, full = reference_for(exc)
-        # important: many routes turn every exception into a 500. When a requests or urllib3
-        # transport failure is on the chain, the cluster or service behind it is slow or
-        # unreachable, and that is an outage to report, not a server fault. The reason stays
-        # generic because the upstream may be a cluster, Vault or another service; the log
+        # A WebSocket route reaches this handler too, and its connection has no method.
+        method = getattr(request, "method", "WEBSOCKET")
+        # important: many routes turn every exception into a 500. When an outage is on the chain
+        # (a silent cluster, a full pool, an unreadable Vault) that is what is answered. The log
         # keeps the full text against the reference.
-        transport = transport_failure_behind(exc) if exc.status_code == 500 else None
-        if transport is not None:
-            slow = read_timed_out(transport)
-            full = f"{full}; caused by {type(transport).__name__}: {transport}"
-            exc = StarletteHTTPException(
-                status_code=504 if slow else 503,
-                detail=(
-                    "A cluster or service this request needs did not answer in time. Try again shortly."
-                    if slow
-                    else "A cluster or service this request needs could not be reached. Try again shortly."
-                ),
-                headers=getattr(exc, "headers", None),
+        cause = cause_of(exc) if exc.status_code == 500 else None
+        if isinstance(cause, LXDLocalStorageError):
+            return await lxd_local_storage_error_handler(request, cause)
+        if cause is None and exc.status_code == 500 and (refused := refusal_behind(exc)) is not None:
+            logger.warning("Refused %s on %s %s: %s", reference, method, request.url.path, full)
+            return await sanitized_http_exception_handler(request, refused)
+        if cause is not None:
+            changes = method not in ("GET", "HEAD", "OPTIONS")
+            # A refused Vault token is told apart by asking Vault, so that one leaves the loop.
+            outage = (
+                await asyncio.to_thread(outage_from, cause, changes_something=changes)
+                if isinstance(cause, VaultClientError)
+                else outage_from(cause, changes_something=changes)
             )
+            full = f"{full}; caused by {type(cause).__name__}: {cause}"
+            if outage is not None:
+                exc = StarletteHTTPException(
+                    status_code=outage.status_code,
+                    detail=outage.detail,
+                    headers={**(getattr(exc, "headers", None) or {}), **outage.headers} or None,
+                )
         # A 502/503/504 here is an answer this application chose (a cluster known to be down, a
         # saturated proxy), so it logs at WARNING: at ERROR, one caller polling a dead cluster
         # would bury real faults. The access log still records each status.
         if exc.status_code in (502, 503, 504):
             logger.warning(
                 "Unavailable %s on %s %s: %s",
-                reference, request.method, request.url.path, full,
+                reference, method, request.url.path, full,
             )
         else:
             logger.error(
                 "Server fault %s on %s %s: %s",
-                reference, request.method, request.url.path, full,
+                reference, method, request.url.path, full,
+                # A route that caught the error logged it; one no route caught is told only here.
+                exc_info=exc.__cause__ if getattr(exc, "uncaught", False) else None,
             )
 
         # important: a 500 is an unexpected fault whose text is a driver or database exception,
@@ -1630,7 +1659,24 @@ Ensure your client certificates are properly configured.
         )
         return apply_security_headers(response)
 
-    # Global exception handler
+    async def unhandled_dependency_error(request: Request, exc: Exception):
+        """A cluster, pool, Vault or database failure no route caught, answered like one a route wrapped."""
+        fault = StarletteHTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
+        fault.__cause__ = exc
+        fault.uncaught = True
+        return await sanitized_http_exception_handler(request, fault)
+
+    for kind in (
+        BlockingTimeout, BlockingPoolFull, VaultClientError, LXDCertManagerError,
+        requests.exceptions.ConnectionError, requests.exceptions.Timeout, *REFUSAL_KINDS,
+    ):
+        app.add_exception_handler(kind, unhandled_dependency_error)
+
+    @app.exception_handler(ClientDisconnect)
+    async def client_left_handler(request: Request, exc: ClientDisconnect) -> Response:
+        """The caller left while its body was being read. Nobody is there to read an answer."""
+        return Response(status_code=499)
+
     @app.exception_handler(LXDLocalStorageError)
     async def lxd_local_storage_error_handler(
         request: Request,

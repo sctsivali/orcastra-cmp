@@ -157,6 +157,15 @@ async def test_an_active_row_left_by_an_unfinished_deregistration_ends_on_the_ne
 
 
 @pytest.mark.asyncio
+async def test_ending_twice_names_the_registration_that_ended_first(registrations) -> None:
+    """A deletion that is repeated strips the grants made for the real registration, not for a new row."""
+    made = await gens.begin_registration(registrations, "nuc2", live=False)
+    first = await gens.end_registration(registrations, "nuc2")
+    second = await gens.end_registration(registrations, "nuc2")
+    assert second.registration_id == first.registration_id == made.registration_id
+
+
+@pytest.mark.asyncio
 async def test_adoption_is_for_clusters_from_before_generations_and_closes_for_good(registrations) -> None:
     # Registered again before the backfill reached it: adopted, so its old grants keep working.
     adopted = await gens.begin_registration(registrations, "panda", live=True)
@@ -278,7 +287,7 @@ def test_registration_and_deregistration_settle_the_generation_before_touching_v
     )
     delete = inspect.getsource(cluster_registration.delete_cluster)
     ended = delete.index("end_registration(")
-    assert ended < delete.index("remove_trust_for_deregistration") < delete.index("_run_vault_batch(\n")
+    assert ended < delete.index("remove_trust_for_deregistration") < delete.index("erase_cluster(")
     assert "HTTP_503_SERVICE_UNAVAILABLE" in delete[ended: delete.index("remove_trust_for_deregistration")]
     assert "strip_cluster_from_key_grants(cluster_id, ended)" in delete
 

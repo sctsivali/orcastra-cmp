@@ -7,11 +7,12 @@ resource's LXD `user.tags` config, where LXD itself keeps tags.
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, func, and_, or_
+from sqlalchemy import select, delete, func, and_, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from app.models.db_models import Tag, TagCategory, TagAssignment, UserTagVisibility
@@ -529,7 +530,15 @@ class TagService:
         )
         
         self.db.add(tag)
-        await self.db.commit()
+        try:
+            await self.db.commit()
+        except IntegrityError:
+            # Somebody else made it between the read and this write.
+            await self.db.rollback()
+            made = (await self.db.execute(select(Tag).where(Tag.name == tag_name))).scalar_one_or_none()
+            if made is None:
+                raise
+            return made
         await self.db.refresh(tag)
         
         logger.info(f"Created new tag: {tag_name} (category_id={category_id})")
@@ -633,47 +642,58 @@ class TagService:
         sync_to_lxd: bool = True,
     ) -> BulkTagAssignResponse:
         """Assign tags to a resource, creating missing tags, then mirror them to LXD `user.tags`."""
-        assigned_tags = []
-        failed_tags = []
-        
-        for tag_name in request.tags:
+        return await self._write_tags(request, user_id, sync_to_lxd, replace=False)
+
+    async def _write_tags(
+        self, request: BulkTagAssignRequest, user_id: Optional[str], sync_to_lxd: bool, *, replace: bool,
+    ) -> BulkTagAssignResponse:
+        """Add the named tags; with `replace`, also drop the ones not named.
+
+        important: the drop and the additions are one transaction, so a write that fails leaves the
+        tags there were. A missing tag is created first, in a transaction of its own.
+        """
+        assigned_tags: List[str] = []
+        failed_tags: List[str] = []
+        wanted: Dict[str, int] = {}
+        for tag_name in dict.fromkeys(name for name in (raw.lower().strip() for raw in request.tags) if name):
             try:
-                tag_name = tag_name.lower().strip()
-                if not tag_name:
-                    continue
-                
-                tag = await self.get_or_create_tag(tag_name, user_id)
-
-                existing_query = select(TagAssignment).where(
-                    and_(
-                        TagAssignment.tag_id == tag.id,
-                        TagAssignment.resource_type == request.resource_type,
-                        TagAssignment.resource_id == request.resource_id,
-                        TagAssignment.resource_host == request.resource_host,
-                        TagAssignment.resource_project == request.resource_project,
-                    )
-                )
-                existing = (await self.db.execute(existing_query)).scalar_one_or_none()
-                
-                if not existing:
-                    assignment = TagAssignment(
-                        tag_id=tag.id,
-                        resource_type=request.resource_type,
-                        resource_id=request.resource_id,
-                        resource_host=request.resource_host,
-                        resource_project=request.resource_project,
-                        assigned_by=user_id,
-                    )
-                    self.db.add(assignment)
-
-                    tag.usage_count += 1
-                
+                wanted[tag_name] = (await self.get_or_create_tag(tag_name, user_id)).id
                 assigned_tags.append(tag_name)
-                
             except Exception as e:
                 logger.error(f"Failed to assign tag '{tag_name}': {e}")
+                await self.db.rollback()
                 failed_tags.append(tag_name)
-        
+        if replace and failed_tags and not wanted:
+            # None of the names can be a tag, so there is nothing to replace the present ones with.
+            return BulkTagAssignResponse(
+                success=False,
+                message=f"No tag was changed: {len(failed_tags)} failed",
+                assigned_tags=[],
+                failed_tags=failed_tags,
+            )
+
+        here = self._on_resource(
+            request.resource_type, request.resource_id, request.resource_host, request.resource_project
+        )
+        held = set((await self.db.execute(select(TagAssignment.tag_id).where(here))).scalars().all())
+        named = set(wanted.values())
+        if replace:
+            # A named tag goes as well when it is stored twice, which a node or project allows.
+            await self.db.execute(delete(TagAssignment).where(here))
+            missing, touched = named, held | named
+        else:
+            missing, touched = named - held, named - held
+        for tag_id in missing:
+            self.db.add(TagAssignment(
+                tag_id=tag_id,
+                resource_type=request.resource_type,
+                resource_id=request.resource_id,
+                resource_host=request.resource_host,
+                resource_project=request.resource_project,
+                assigned_by=user_id,
+            ))
+        await self.db.flush()
+        await self._recount(touched)
         await self.db.commit()
 
         synced = False
@@ -719,21 +739,13 @@ class TagService:
         if not tag:
             return False
         
-        query = select(TagAssignment).where(
-            and_(
-                TagAssignment.tag_id == tag.id,
-                TagAssignment.resource_type == resource_type,
-                TagAssignment.resource_id == resource_id,
-                TagAssignment.resource_host == resource_host,
-                TagAssignment.resource_project == resource_project,
-            )
-        )
-        result = await self.db.execute(query)
-        assignment = result.scalar_one_or_none()
-        
-        if assignment:
-            await self.db.delete(assignment)
-            tag.usage_count = max(0, tag.usage_count - 1)
+        # A node or project may hold the same tag twice, so this removes every row of it.
+        removed = await self.db.execute(delete(TagAssignment).where(
+            TagAssignment.tag_id == tag.id,
+            self._on_resource(resource_type, resource_id, resource_host, resource_project),
+        ))
+        if removed.rowcount:
+            await self._recount({tag.id})
             await self.db.commit()
 
             if sync_to_lxd and self.lxd_service:
@@ -761,30 +773,21 @@ class TagService:
         sync_to_lxd: bool = True,
     ) -> BulkTagAssignResponse:
         """Replace a resource's tags with exactly `tags`."""
-        delete_query = delete(TagAssignment).where(
-            and_(
-                TagAssignment.resource_type == resource_type,
-                TagAssignment.resource_id == resource_id,
-                TagAssignment.resource_host == resource_host,
-                TagAssignment.resource_project == resource_project,
-            )
+        answer = await self._write_tags(
+            BulkTagAssignRequest(
+                tags=tags,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                resource_host=resource_host,
+                resource_project=resource_project,
+            ),
+            user_id,
+            sync_to_lxd,
+            replace=True,
         )
-        await self.db.execute(delete_query)
-        await self.db.commit()
-        
-        if tags:
-            return await self.assign_tags_to_resource(
-                BulkTagAssignRequest(
-                    tags=tags,
-                    resource_type=resource_type,
-                    resource_id=resource_id,
-                    resource_host=resource_host,
-                    resource_project=resource_project,
-                ),
-                user_id=user_id,
-                sync_to_lxd=sync_to_lxd,
-            )
-        
+        if answer.assigned_tags or answer.failed_tags:
+            return answer
+
         # No tags left: clear the LXD copy too.
         synced = False
         if sync_to_lxd and self.lxd_service:
@@ -1195,23 +1198,29 @@ class TagService:
 
         await self.db.execute(delete(TagAssignment).where(match))
 
-        # Recount from the remaining assignments, which also corrects any earlier drift.
-        for tag_id in tag_ids:
-            remaining = (
-                await self.db.execute(
-                    select(func.count(TagAssignment.id)).where(
-                        TagAssignment.tag_id == tag_id
-                    )
-                )
-            ).scalar() or 0
-            tag = await self.db.get(Tag, tag_id)
-            if tag:
-                tag.usage_count = remaining
+        await self._recount(tag_ids)
 
         await self.db.commit()
         self._invalidate_tag_cache()
         self._invalidate_resource_cache(resource_type)
         return len(tag_ids)
+
+    @staticmethod
+    def _on_resource(
+        resource_type: str, resource_id: str, resource_host: Optional[str], resource_project: Optional[str],
+    ) -> Any:
+        return and_(
+            TagAssignment.resource_type == resource_type,
+            TagAssignment.resource_id == resource_id,
+            TagAssignment.resource_host == resource_host,
+            TagAssignment.resource_project == resource_project,
+        )
+
+    async def _recount(self, tag_ids: Iterable[int]) -> None:
+        """Set usage_count from the assignments there are, which also corrects any earlier drift."""
+        for tag_id in sorted(tag_ids):
+            remaining = select(func.count(TagAssignment.id)).where(TagAssignment.tag_id == tag_id).scalar_subquery()
+            await self.db.execute(update(Tag).where(Tag.id == tag_id).values(usage_count=remaining))
 
     def _invalidate_tag_cache(self):
         self.cache.invalidate_tag_cache()

@@ -369,7 +369,7 @@ export const MUTATION_IMPACTS = defineMutationImpacts({
       "api.organizations.create", "api.organizations.update", "api.organizations.delete",
       "api.organizations.addMember", "api.organizations.updateMember",
       "api.organizations.removeMember", "api.organizations.bindCluster",
-      "api.organizations.unbindCluster",
+      "api.organizations.unbindCluster", "api.organizations.endPurchase",
     ],
   },
   "warning.write": {

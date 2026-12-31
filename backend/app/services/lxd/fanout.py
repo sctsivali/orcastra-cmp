@@ -471,14 +471,15 @@ async def gather_clusters(
     memo_key: str,
     generation: Optional[Callable[[], Any]] = None,
     wall: Optional[float] = None,
+    keep: float = LATE_KEEP_SECONDS,
     max_in_flight: Optional[int] = None,
 ) -> List[object]:
     """asyncio.gather(..., return_exceptions=True) over clusters, with a wall per cluster.
 
     A cluster still reading at the wall answers LateRead (listed in late_nodes) and its read runs
-    on. Its result then stands in for that cluster in the same list and scope for
-    LATE_KEEP_SECONDS, and one background rebuild is scheduled (swr.capture_refresh) so the next
-    poll already sees the rows. A stand-in older than LATE_REREAD_AFTER_SECONDS keeps answering
+    on. Its result then stands in for that cluster in the same list and scope for `keep` seconds
+    (shorter for a list whose rows say whether a cluster is up), and one background rebuild is
+    scheduled (swr.capture_refresh) so the next poll already sees the rows. A stand-in older than LATE_REREAD_AFTER_SECONDS keeps answering
     while it is re-read in the background, so an always-slow cluster is never missing after its
     first read. A request meeting a running read waits on it instead of starting another.
 
@@ -523,7 +524,7 @@ async def gather_clusters(
             entry = None
         if entry is not None and entry.finished_at is not None:
             age = time.monotonic() - entry.finished_at
-            if age <= LATE_KEEP_SECONDS:
+            if age <= keep:
                 if age > LATE_REREAD_AFTER_SECONDS and entry.pending is None:
                     reread_in_background(node, key, entry)
                 return entry.value

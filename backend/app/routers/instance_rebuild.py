@@ -15,7 +15,7 @@ from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_cache_manager
@@ -101,10 +101,12 @@ _INTERRUPTED_AFTER_REBUILD = (
     "The backend stopped after the root disk was rebuilt (a restart or a deploy). Check that the "
     "instance started."
 )
+_CHECK_THE_INSTANCE = (
+    "Check the instance on the cluster before retrying: it may be stopped with a partially written root disk."
+)
 _STRANDED_ERROR = (
     "The rebuild did not finish and no worker is still driving it, most likely a "
-    "backend restart. Check the instance on the cluster before retrying: it may be "
-    "stopped with a partially written root disk."
+    f"backend restart. {_CHECK_THE_INSTANCE}"
 )
 
 
@@ -791,10 +793,19 @@ async def recover_stranded_rebuilds() -> int:
                         RebuildJob.updated_at < now - rebuild_admission.silent_window(None),
                     ),
                 ))
-                .values(status="failed", error=_STRANDED_ERROR, updated_at=now)
+                .values(
+                    status="failed",
+                    # A row in flight carries a reason only when LXD accepted the rebuild and its
+                    # result was never read. That is what happened here, not a restart.
+                    error=case(
+                        (RebuildJob.error.is_(None), _STRANDED_ERROR),
+                        else_=RebuildJob.error + f". {_CHECK_THE_INSTANCE}",
+                    ),
+                    updated_at=now,
+                )
                 .returning(
                     RebuildJob.job_id, RebuildJob.instance_name, RebuildJob.cluster_id,
-                    RebuildJob.project, RebuildJob.mode,
+                    RebuildJob.project, RebuildJob.mode, RebuildJob.error, RebuildJob.operation_id,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -810,8 +821,11 @@ async def recover_stranded_rebuilds() -> int:
             activity_logger.log_activity(
                 action="instance.rebuild", target_type="instance", target_id=row.instance_name,
                 target_host=row.cluster_id, target_project=row.project, result="failure",
-                error_message=_STRANDED_ERROR,
-                details={"mode": row.mode, "job_id": row.job_id, "stranded": True, "project": row.project},
+                error_message=row.error,
+                details={
+                    "mode": row.mode, "job_id": row.job_id, "stranded": True, "project": row.project,
+                    "operation_id": row.operation_id,
+                },
             )
     return len(rows)
 

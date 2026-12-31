@@ -4,6 +4,7 @@ import * as React from "react"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 
+import { useReturnFocus } from "@/components/ui/use-return-focus"
 import { cn } from "@/lib/utils"
 
 const Dialog = DialogPrimitive.Root
@@ -29,20 +30,6 @@ const DialogOverlay = React.forwardRef<
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
-// important: closing a dialog must return focus to the control that opened it, or a keyboard
-// user lands on <body> and has to tab through the whole page back to their row.
-//
-// Radix's modal Content (@radix-ui/react-dialog 1.1.15) defaults onCloseAutoFocus to
-// `event.preventDefault(); context.triggerRef.current?.focus();`, which cancels FocusScope's own
-// restore and focuses the DialogTrigger. Most dialogs here use no DialogTrigger: they are
-// controlled through `open`/`onOpenChange` with their opener elsewhere, usually a TableLink in a
-// cell, so triggerRef is null and nothing would get focus.
-//
-// So the opener is captured here. onOpenAutoFocus fires before FocusScope moves focus into the
-// content, the last moment document.activeElement is still the control the user pressed.
-// composeEventHandlers runs a caller's handler before the built-in one and honours
-// defaultPrevented, so preventing here suppresses the null-trigger focus, and a caller that
-// wants different behaviour can still prevent it first.
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
@@ -51,35 +38,14 @@ const DialogContent = React.forwardRef<
     fallbackFocus?: React.RefObject<HTMLElement | null>;
   }
 >(({ className, children, onOpenAutoFocus, onCloseAutoFocus, fallbackFocus, ...props }, ref) => {
-  const openerRef = React.useRef<HTMLElement | null>(null);
+  const returnFocus = useReturnFocus({ onOpenAutoFocus, onCloseAutoFocus, fallbackFocus });
 
   return (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
-      onOpenAutoFocus={(event) => {
-        const active = document.activeElement;
-        openerRef.current = active instanceof HTMLElement ? active : null;
-        onOpenAutoFocus?.(event);
-      }}
-      onCloseAutoFocus={(event) => {
-        onCloseAutoFocus?.(event);
-        if (event.defaultPrevented) return;
-        const opener = openerRef.current;
-        // A background refetch can replace the row while the dialog is open and detach the
-        // opener. Focusing a detached node does nothing, so the built-in behaviour runs then.
-        if (opener && opener.isConnected) {
-          event.preventDefault();
-          // important: preventScroll, as Radix's own FocusScope restore does. A created row is
-          // scrolled into view while its dialog is still closing (useRowFocus), and a plain
-          // focus() would scroll back up to the Create button and leave the row off screen.
-          opener.focus({ preventScroll: true });
-        } else if (fallbackFocus?.current) {
-          event.preventDefault();
-          fallbackFocus.current.focus({ preventScroll: true });
-        }
-      }}
+      {...returnFocus}
       className={cn(
         // z-[100001] sits above the terminal layer (99999).
         "fixed left-1/2 top-1/2 z-[100001] -translate-x-1/2 -translate-y-1/2",

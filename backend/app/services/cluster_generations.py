@@ -249,10 +249,19 @@ async def end_registration(db: Any, cluster_id: str) -> Generation:
 
     An id never adopted (registered before generations, deregistered before the backfill) gets an
     ended legacy row, so its unstamped grants match nothing and the backfill cannot adopt it later.
+    Ended already (a deletion being repeated), it is the one that ended last: its grants are the ones
+    still to be dropped.
     """
     now = _now()
     active = await _active_row(db, cluster_id)
     if active is None:
+        ended = (await db.execute(
+            select(ClusterRegistration)
+            .where(ClusterRegistration.cluster_id == cluster_id, ClusterRegistration.ended_at.is_not(None))
+            .order_by(ClusterRegistration.ended_at.desc(), ClusterRegistration.registered_at.desc()).limit(1)
+        )).scalars().first()
+        if ended is not None:
+            return _generation(ended)
         active = ClusterRegistration(
             cluster_id=cluster_id, registration_id=uuid.uuid4().hex, legacy=True, registered_at=now
         )

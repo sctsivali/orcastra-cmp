@@ -163,14 +163,14 @@ async def strip_cluster_from_key_grants(
     cluster_id: str,
     ended: Optional[Any] = None,
     session_maker: Optional[Callable[[], Any]] = None,
-) -> int:
+) -> Optional[int]:
     """After a deregistration: drop the grants made for the registration that ended.
 
     `ended` is that registration (services/cluster_generations.end_registration): only a grant
     stamped with it, or an unstamped one when it was a legacy registration, goes. A grant for a
     registration made since (a quick re-register) stays. Without it every grant naming the id goes.
 
-    Returns how many keys changed. A failure is logged and counted out, never raised: the cluster
+    Returns how many keys changed, or None when the keys could not be listed. A failure is logged and counted out, never raised: the cluster
     is already deregistered, and the repair script covers whatever this could not reach. Each key
     is rewritten in a session of its own, so nothing here commits the caller's transaction.
     """
@@ -186,7 +186,7 @@ async def strip_cluster_from_key_grants(
         key_ids = await asyncio.to_thread(list_key_ids_strict, vault_client)
     except Exception as exc:  # noqa: BLE001 - see docstring
         logger.warning("Could not list API keys to drop deregistered cluster %s: %s", cluster_id, exc)
-        return 0
+        return None
     changed = 0
     for key_id in key_ids:
         try:

@@ -362,7 +362,8 @@ async def get_node_gpus(
     except HTTPException:
         raise
     except LXDOperationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        # main.py answers what is behind it: a cluster out of reach, its own refusal, or a fault.
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.patch(

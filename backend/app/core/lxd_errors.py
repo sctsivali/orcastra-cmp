@@ -7,12 +7,13 @@ sends them to retry instead of detaching. The LXD routers share it so the mappin
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 import requests.exceptions as requests_exc
 import urllib3.exceptions as urllib3_exc
 from fastapi import HTTPException
 from pylxd.exceptions import LXDAPIException
+from sqlalchemy.exc import SQLAlchemyError
 from urllib3.exceptions import MaxRetryError
 
 from app.core.error_sanitizer import GENERIC_SERVER_ERROR, sanitize_error
@@ -137,7 +138,7 @@ def lxd_offload_error(exc: BaseException, host: str, action: str) -> HTTPExcepti
     return HTTPException(status_code=500, detail=f"Could not finish {action}")
 
 
-_TRANSPORT_FAILURES = (
+TRANSPORT_FAILURES = (
     requests_exc.ConnectionError,
     requests_exc.Timeout,
     urllib3_exc.MaxRetryError,
@@ -174,7 +175,7 @@ def audit_error_code(exc: BaseException) -> str:
         return "BUSY"
     if isinstance(exc, (BlockingTimeout, OperationStillRunning)) or read_timed_out(exc):
         return "LXD_TIMEOUT"
-    if isinstance(exc, _TRANSPORT_FAILURES) or type(exc).__name__ in (
+    if isinstance(exc, TRANSPORT_FAILURES) or type(exc).__name__ in (
         "LXDConnectionError",
         "ClientConnectionFailed",
     ):
@@ -219,7 +220,7 @@ def cluster_call_error(
     log_lxd_failure(log, f"{action[:1].upper()}{action[1:]} {name} on {host}".replace("  ", " "), exc)
     if audit_error_code(exc) == "BUSY" or type(exc).__name__ == "BlockingTimeout":
         return lxd_offload_error(exc, host, action)
-    if isinstance(exc, _TRANSPORT_FAILURES):
+    if isinstance(exc, TRANSPORT_FAILURES):
         return lxd_transport_error(exc, host, action)
     if type(exc).__name__ in ("LXDConnectionError", "ClientConnectionFailed"):
         return HTTPException(status_code=503, detail=f"Could not reach {host} while {action}")
@@ -231,13 +232,14 @@ def cluster_call_error(
     return HTTPException(status_code=500, detail=GENERIC_SERVER_ERROR)
 
 
-def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:
-    """The requests or urllib3 transport failure an exception was raised from, if any.
+_DEFECTS = (TypeError, AttributeError, NameError, LookupError, AssertionError, SQLAlchemyError)
+
+
+def first_behind(exc: BaseException, kinds: Tuple[type, ...]) -> Optional[BaseException]:
+    """The first exception of one of `kinds` that `exc` is or was raised from, if any.
 
     Follows `__cause__`, then `__context__` unless the raiser suppressed it with `from None`,
-    a few links deep. A handler that turns every exception into a 500 still leaves the
-    original failure on the chain, so the caller can be told the upstream was slow or
-    unreachable rather than that the server broke.
+    a few links deep.
     """
     seen = set()
     current: Optional[BaseException] = exc
@@ -245,8 +247,11 @@ def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:
         if current is None or id(current) in seen:
             return None
         seen.add(id(current))
-        if isinstance(current, _TRANSPORT_FAILURES):
+        if isinstance(current, kinds):
             return current
+        if isinstance(current, _DEFECTS):
+            # A mistake made while an outage was being handled is not that outage.
+            return None
         if current.__cause__ is not None:
             current = current.__cause__
         elif current.__suppress_context__:
@@ -254,6 +259,15 @@ def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:
         else:
             current = current.__context__
     return None
+
+
+def transport_failure_behind(exc: BaseException) -> Optional[BaseException]:
+    """The requests or urllib3 transport failure an exception was raised from, if any.
+
+    A handler that turns every exception into its own still leaves the original failure on the
+    chain, so the caller can be told the upstream was slow or unreachable.
+    """
+    return first_behind(exc, TRANSPORT_FAILURES)
 
 
 def definitive_lxd_refusal(exc: LXDAPIException, phase: str) -> bool:

@@ -172,7 +172,7 @@ class ResourceManager:
             
             cpu_info = resources_data.get("cpu", {})
             cpu_total = cpu_info.get("total", 0)
-            cpu_sockets = len(cpu_info.get("sockets", []))
+            cpu_sockets = len(cpu_info.get("sockets") or [])
             
             memory_info = resources_data.get("memory", {})
             memory_total = memory_info.get("total", 0)

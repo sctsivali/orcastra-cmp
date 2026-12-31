@@ -50,7 +50,7 @@ class _Service:
                     host_endpoint="https://lab:9444", project="UAT-Herald", type="container", architecture="x86_64")
         return [vm], ["mc-lab"], []
 
-    async def read_fleet_inventory(self):
+    async def read_fleet_inventory(self, only=None):
         # The instance list reads the fleet through this; it names a late cluster instead of
         # raising, which these doubles never produce.
         vms, connected, incomplete = await self.list_all_vms_with_failures()

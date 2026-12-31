@@ -9,9 +9,10 @@ from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from requests.exceptions import Timeout as RequestsTimeout
+from pylxd.exceptions import LXDAPIException
 from sqlalchemy import or_, select
 
+from app.core.lxd_errors import TRANSPORT_FAILURES, lxd_http_error
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.database import async_session_maker
 from app.core.dependencies import AuthenticatedUser, check_read_only_mode, require_partner
@@ -514,7 +515,12 @@ async def cancel_operation(
                 "message": "Operation cancellation is temporarily unavailable; retry shortly.",
             },
         ) from exc
-    except (BlockingTimeout, RequestsTimeout) as exc:
+    except LXDAPIException as exc:
+        # The daemon's verdict: the operation ended meanwhile (LXD forgets it within seconds), or
+        # it cannot be cancelled.
+        refusal = lxd_http_error(exc, "Operation", operation_id)
+        raise (_operation_not_found() if refusal.status_code == 404 else refusal) from exc
+    except (BlockingTimeout, *TRANSPORT_FAILURES) as exc:
         # DELETE may have reached the daemon. Reporting an ordinary failure invites a blind
         # retry, while claiming success would be equally unsafe. The caller must refresh first.
         logger.warning("Operation cancellation outcome on %s is unknown", host)
@@ -581,7 +587,10 @@ async def wait_operation(
                 _operation_value(operation, "status_code", 0),
             ),
         }
-    except (BlockingTimeout, BlockingPoolFull, RequestsTimeout) as exc:
+    except LXDAPIException as exc:
+        refusal = lxd_http_error(exc, "Operation", operation_id)
+        raise (_operation_not_found() if refusal.status_code == 404 else refusal) from exc
+    except (BlockingTimeout, BlockingPoolFull, *TRANSPORT_FAILURES) as exc:
         logger.warning("Operation wait on %s timed out or was shed", host)
         raise HTTPException(
             status_code=503,

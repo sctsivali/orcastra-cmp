@@ -292,6 +292,31 @@ test("hostile text in a stored location stays text on the chip, outline and popu
   await expectCleanHarness(api);
 });
 
+test("leaving the page while the map still zooms raises no error", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "a mouse wheel drives the zoom");
+  const { api } = await openRegions(page, "admin", [JAKARTA, JAPAN]);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  // Leaflet debounces the wheel for 40 ms and ends a zoom 250 ms after it starts: leave inside each.
+  for (const wait of [0, 30, 80, 140, 200]) {
+    const map = page.locator(".leaflet-container");
+    await expect(map).toBeVisible();
+    await expect(page.locator("path.country-area-jp")).toHaveCount(1);
+    await settledWidth(page, "jp");
+    await map.hover();
+    await page.mouse.wheel(0, -400);
+    await page.waitForTimeout(wait);
+    await page.evaluate(() => document.querySelector('a[href="/technologies"]').click());
+    await expect(map).toHaveCount(0);
+    await page.waitForTimeout(400);
+    await page.goBack();
+  }
+
+  expect(errors).toEqual([]);
+  await expectCleanHarness(api);
+});
+
 test("an Indonesia-only fleet never downloads the country outlines", async ({ page }) => {
   const { api, outlineRequests } = await openRegions(page, "admin", [JAKARTA]);
   await expect(page.locator(".custom-marker")).toHaveCount(1);

@@ -399,7 +399,15 @@ def _deduplicate_disks(disks: List[DiskInfo]) -> List[DiskInfo]:
 
 def _collect_legacy_disks(containerised: bool) -> List[DiskInfo]:
     disks: List[DiskInfo] = []
-    for partition in psutil.disk_partitions(all=False):
+    try:
+        partitions = psutil.disk_partitions(all=False)
+    except PermissionError:
+        return [
+            DiskInfo(device=fs.device, mountpoint=fs.mountpoints[0], fstype=fs.fstype, total=fs.total,
+                     used=fs.used, free=fs.free, percent=fs.percent)
+            for fs in _fallback_host_filesystems()
+        ]
+    for partition in partitions:
         try:
             usage = psutil.disk_usage(partition.mountpoint)
         except (PermissionError, OSError):
