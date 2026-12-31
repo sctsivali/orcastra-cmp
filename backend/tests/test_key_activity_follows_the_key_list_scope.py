@@ -173,3 +173,17 @@ def test_an_export_cell_is_never_a_formula() -> None:
     assert query.neutralise("=HYPERLINK(1)") == "'=HYPERLINK(1)"
     assert query.neutralise("+1") == "'+1" and query.neutralise("@x") == "'@x" and query.neutralise("-2") == "'-2"
     assert query.neutralise("ops") == "ops" and query.neutralise(None) == ""
+
+
+@pytest.mark.parametrize("shared", [frozenset(), frozenset({"nuc2"})])
+@pytest.mark.parametrize("clusters", [set(), {"nuc2"}])
+def test_a_caller_without_clusters_asks_postgres_nothing_it_refuses(clusters: Set[str], shared: frozenset) -> None:
+    """PostgreSQL takes no NUL in a text parameter, so a placeholder of one is an error, not an empty list."""
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+
+    scope = query.Scope(OWNER, clusters, shared)
+    union, _conditions = query.activity_query(scope, query.Filters(since=NOW - timedelta(days=7)))
+    for statement in (select(union), query.last_used_query(scope)):
+        compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
+        assert not [value for value in compiled.params.values() if "\x00" in str(value)]
