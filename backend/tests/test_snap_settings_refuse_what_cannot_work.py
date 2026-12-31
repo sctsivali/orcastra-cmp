@@ -1,5 +1,6 @@
 """`snap set orcastra ...` refuses a value that would take the dashboard down, and says why."""
 
+import errno
 import socket
 
 import pytest
@@ -25,7 +26,7 @@ def test_an_address_a_browser_can_open_is_accepted(host: str) -> None:
     ("10.0.0.5:6969", "https-port"),
     ("[2001:db8::10]:6969", "https-port"),
     ("[2001:db8::10]", "brackets"),
-    ("https://dashboard.example.com", "https://"),
+    ("https://dashboard.example.com", "leave out"),
     ("dashboard.example.com/path", "name or address"),
     ("-rf", "name"), ("-rf.example.com", "name"), ("a-.example.com", "name"),
     ("....", "name"), (".example.com", "name"), ("example..com", "name"), ("example.com.", "name"),
@@ -81,6 +82,29 @@ def test_a_port_another_program_listens_on_is_refused(family: int, address: str)
     assert settings.port_problem(str(port), current=6969) is None
 
 
+def test_a_host_without_ipv6_has_no_port_taken_for_that_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = socket.socket
+
+    def ipv4_only(family=socket.AF_INET, *rest, **named):
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        return real(family, *rest, **named)
+
+    with real(socket.AF_INET) as free:
+        free.bind(("127.0.0.1", 0))
+        port = str(free.getsockname()[1])
+    monkeypatch.setattr(settings.socket, "socket", ipv4_only)
+    assert settings.port_problem(port, current=6969) is None
+
+
+@pytest.mark.parametrize("length, fits", [(253, True), (254, False)])
+def test_a_name_is_as_long_as_dns_allows(length: int, fits: bool) -> None:
+    name = ".".join(["a" * 62] * 4)
+    name = "b" * (length - len(name) - 1) + "." + name
+    assert len(name) == length
+    assert (settings.host_problem(name) is None) is fits
+
+
 @pytest.mark.parametrize("console, host, said", [
     ("10.0.0.5", "", "name"), ("2001:db8::1", "", "name"), ("console.example.com:443", "", "https-port"),
     ("dashboard.example.com", "dashboard.example.com", "differ"), ("Dashboard.example.com", "dashboard.example.com", "differ"),
@@ -101,12 +125,15 @@ def test_the_command_names_the_setting_and_fails(capsys: pytest.CaptureFixture[s
     assert settings.main(["check", "", "14050", "", "6969"]) == 1
     assert capsys.readouterr().err.startswith("https-port: ")
     assert settings.main(["check", "dashboard.example.com", "6969", "console.example.com", "6969"]) == 0
+    # The first install has no port of nginx to compare with yet.
+    assert settings.main(["check", "dashboard.example.com", "", "", ""]) == 0
 
 
 @pytest.mark.parametrize("stored, kept", [
     (("nama:8443", "14050", ""), ("", "6969", "")),
     (("dashboard.example.com", "443", "console.example.com"), ("dashboard.example.com", "443", "console.example.com")),
     (("....", "", "10.0.0.5"), ("", "6969", "")),
+    (("....", "abc", ""), ("", "6969", "")),
 ])
 def test_a_bad_value_1_0_0_accepted_is_dropped_on_update(stored, kept, capsys: pytest.CaptureFixture[str]) -> None:
     """Refusing it there would undo the update; the dashboard was down with it anyway."""
