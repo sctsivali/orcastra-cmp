@@ -1,6 +1,6 @@
 """One pass of the snap's watchdog at a time, with the snap around it replaced."""
 
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
 

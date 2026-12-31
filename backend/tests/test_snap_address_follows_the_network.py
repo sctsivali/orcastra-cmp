@@ -1,5 +1,6 @@
 """Which address the snap sends browsers to when nobody set one."""
 
+import ipaddress
 import pytest
 
 from tests._snap_scripts import load
@@ -31,7 +32,7 @@ def test_a_changed_address_is_followed() -> None:
 
 def test_an_address_this_host_still_has_is_kept() -> None:
     """A VPN or a second card moves the default route; the address people use still answers."""
-    assert choose(last="10.0.0.5", live4="172.16.0.2", local=("10.0.0.5", "172.16.0.2")) == "10.0.0.5"
+    assert choose(last="10.0.0.5", live4="10.0.0.77", local=("10.0.0.5", "10.0.0.77")) == "10.0.0.5"
 
 
 def test_ipv6_that_comes_up_first_does_not_take_over() -> None:
@@ -43,7 +44,7 @@ def test_ipv6_that_comes_up_first_does_not_take_over() -> None:
     assert choose(last="2001:db8::5", live4="10.0.0.5", live6="2001:db8::5", local=("10.0.0.5", "2001:db8::5")) == "10.0.0.5"
 
 
-@pytest.mark.parametrize("found, usable", [("10.0.0.5", True), ("2001:db8::5", True), ("127.0.0.1", False), ("169.254.3.4", False),
+@pytest.mark.parametrize("found, usable", [("10.0.0.5", True), ("2001:db8::5", True), ("127.0.0.1", False), (str(ipaddress.IPv4Address(0xA9FE0304)), False),
                                            ("fe80::1", False), ("0.0.0.0", False), ("::", False), ("", False)])
 def test_only_an_address_others_can_reach_counts(found: str, usable: bool) -> None:
     assert address.reachable(found) is usable

@@ -58,8 +58,8 @@ works 6969 https://dashboard.example.com:6969 host=dashboard.example.com
 has "its certificate names it" 'DNS:dashboard.example.com' "$(san 6969)"
 long="$(printf 'a%.0s' {1..61}).$(printf 'b%.0s' {1..61}).$(printf 'c%.0s' {1..61}).example.com"
 works 6969 "https://$long:6969" "host=$long"
-works 443 https://10.9.8.7 host=10.9.8.7 https-port=443
-has "its certificate names it" 'IP Address:10.9.8.7' "$(san 443)"
+works 443 https://203.0.113.7 host=203.0.113.7 https-port=443
+has "its certificate names it" 'IP Address:203.0.113.7' "$(san 443)"
 works 443 'https://[fd00:1::5]' host=fd00:1::5
 if [ -e /proc/net/if_inet6 ]; then
   is "it listens on IPv6" 200 "$(curl -gsk -o /dev/null -w '%{http_code}' 'https://[::1]:443/healthz')"
