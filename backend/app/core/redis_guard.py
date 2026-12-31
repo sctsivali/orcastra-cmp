@@ -239,6 +239,8 @@ def connect(url: str) -> GuardedRedis:
     from redis.backoff import NoBackoff
     from redis.retry import Retry
 
+    # note: redis-py's Unix socket connection refuses the TCP keepalive option.
+    keepalive = {} if url.startswith("unix:") else {"socket_keepalive": True}
     return GuardedRedis(
         redis.from_url(
             url,
@@ -246,7 +248,7 @@ def connect(url: str) -> GuardedRedis:
             max_connections=50,
             socket_connect_timeout=1,
             socket_timeout=1,
-            socket_keepalive=True,
+            **keepalive,
             retry=Retry(NoBackoff(), 0),
             health_check_interval=30,
         )
