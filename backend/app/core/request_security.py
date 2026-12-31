@@ -235,9 +235,12 @@ def is_frontend_peer(ip_value: str | None) -> bool:
     parsed = _parse_ip(ip_value)
     if parsed is None:
         return False
-    if parsed.is_loopback:
+    known = _FRONTEND_PEERS or frozenset()
+    # A loopback peer is this container itself, unless FRONTEND_PROXY_HOSTS names one: on a host where
+    # nginx, the frontend and this backend run side by side, each comes from an address of its own.
+    if parsed.is_loopback and not any(ipaddress.ip_address(one).is_loopback for one in known):
         return True
-    return _FRONTEND_PEERS is not None and str(parsed) in _FRONTEND_PEERS
+    return str(parsed) in known
 
 
 def decode_repeatedly(value: str, rounds: int = 3) -> str:
