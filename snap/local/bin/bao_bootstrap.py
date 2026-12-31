@@ -121,7 +121,8 @@ def load_init():
 
 
 def keep(init):
-    """The only copy of the key: complete under its name, or not there."""
+    """The only copy of the key: complete under its name, or not there. Never over another one: a snapshot
+    restored while the first start runs brings the key of its own store."""
     folder = os.path.dirname(INIT_FILE)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     fd = os.open(INIT_FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -129,7 +130,12 @@ def keep(init):
         json.dump(init, fh, indent=2)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(INIT_FILE + ".new", INIT_FILE)
+    try:
+        os.link(INIT_FILE + ".new", INIT_FILE)
+    except FileExistsError:
+        raise SystemExit("the data was restored while OpenBao started for the first time; starting again on it") from None
+    finally:
+        os.unlink(INIT_FILE + ".new")
     fd = os.open(folder, os.O_RDONLY)
     os.fsync(fd)
     os.close(fd)

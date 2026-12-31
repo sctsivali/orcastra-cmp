@@ -160,7 +160,11 @@ def test_every_update_replaces_the_cache_and_the_secret_between_the_services(she
 def test_a_restored_snapshot_of_1_0_0_gets_a_secret_of_its_own(shell) -> None:
     env = shell.data / "orcastra.env"
     env.write_text(env.read_text().replace("REDIS_PASSWORD=redis-secret\n", "AUTH_PROXY_SECRET=known\n"))
+    dump = shell.data / "redis" / "dump.rdb"
+    dump.parent.mkdir()
+    dump.write_text("cache")
     first = shell(FRESH + 'ensure_settings; cat "$ENV_FILE"')
+    assert not dump.exists(), "and none of the cache every user of the host could write to"
     assert value(first, "AUTH_PROXY_SECRET") != "known" and value(first, "REDIS_PASSWORD").startswith("fresh")
     assert first.index("AUTH_PROXY_SECRET=") < first.index("REDIS_PASSWORD="), "whoever sees the second has the first"
     assert shell(FRESH + 'ensure_settings; cat "$ENV_FILE"') == first

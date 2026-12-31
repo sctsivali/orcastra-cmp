@@ -68,10 +68,11 @@ write_env_value() {
 set_env_value() { locked_env write_env_value "$1" "$2"; }
 
 # Data without a Redis password is of version 1.0.0, whose internal services every user of the host could
-# reach. The secret nginx proves itself with is replaced along with it, and first: a service that finds the
-# password has the new secret as well.
+# reach. The cache they could write to goes, and the secret nginx proves itself with is replaced. The password
+# comes last: Redis waits for it, and a service that finds it has the new secret as well.
 leave_1_0_0() {
   ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE" || return 0
+  as_daemon /bin/rm -f "$D/redis/dump.rdb"
   write_env_value AUTH_PROXY_SECRET "$(random_secret)"
   write_env_value REDIS_PASSWORD "$(random_secret)"
 }
