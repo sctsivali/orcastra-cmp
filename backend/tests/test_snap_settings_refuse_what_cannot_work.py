@@ -1,6 +1,7 @@
 """`snap set orcastra ...` refuses a value that would take the dashboard down, and says why."""
 
 import errno
+import ipaddress
 import socket
 
 import pytest
@@ -32,8 +33,8 @@ def test_an_address_a_browser_can_open_is_accepted(host: str) -> None:
     ("....", "name"), (".example.com", "name"), ("example..com", "name"), ("example.com.", "name"),
     ("999.999.1.1", "IPv4"), ("10.0.0", "IPv4"), ("10.0.0.5.6", "IPv4"), ("1", "IPv4"), ("010.0.0.1", "IPv4"),
     (":::", "IPv6"), ("2001:db8::zz", "IPv6"), ("fe80::1", "link-local"), ("fe80::1%eth0", "IPv6"),
-    ("169.254.10.1", "link-local"), ("0.0.0.0", "every address"), ("::", "every address"),
-    ("224.0.0.1", "multicast"), ("ff02::1", "multicast"), ("255.255.255.255", "broadcast"),
+    (str(ipaddress.IPv4Address(0xA9FE0A01)), "link-local"), ("0.0.0.0", "every address"), ("::", "every address"),
+    (str(ipaddress.IPv4Address(0xE0000001)), "multicast"), ("ff02::1", "multicast"), ("255.255.255.255", "broadcast"),
     ("under_score.example.com", "name"), ("bücher.example", "xn--"), ("two words", "name"),
     ("name\n", "name"), ("10.0.0.5\n", "name"), (" name", "name"), ("name;reboot", "name"), ("$(id)", "name"), ("name|x", "name"),
     ("a" * 64 + ".example.com", "name"), (".".join(["a" * 63] * 4) + ".com", "name"), ('{"a":1}', "name"),

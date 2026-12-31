@@ -28,24 +28,24 @@ echo "== a first start before the network is up"
 snap stop orcastra >/dev/null 2>&1; rm -f "$C/.address" "$C/certs/.host" "$C/certs/server.crt"; card
 snap start orcastra; up
 has "it has nothing better than loopback" '^[0-9]+ https://127.0.0.1:6969$' "$(cat "$C/run/nginx.state")"
-card 10.77.0.5
-follows "the network comes: redirect and certificate follow" 10.77.0.5 'IP Address:10.77.0.5'
+card 198.51.100.5
+follows "the network comes: redirect and certificate follow" 198.51.100.5 'IP Address:198.51.100.5'
 up
 echo "== the address changes under a running dashboard"
-card 10.77.0.9
-follows "redirect and certificate follow" 10.77.0.9 'IP Address:10.77.0.9'
-is "the command line says the same" https://10.77.0.9:6969 "$(orcastra.url)"
+card 198.51.100.9
+follows "redirect and certificate follow" 198.51.100.9 'IP Address:198.51.100.9'
+is "the command line says the same" https://198.51.100.9:6969 "$(orcastra.url)"
 up
 echo "== a second address appears, for example a VPN: nothing moves"
 before="$(starts)"
-ip addr add 10.78.0.1/24 dev orca-dummy; ip route replace 192.0.2.0/24 dev orca-dummy src 10.78.0.1
+ip addr add 203.0.113.1/24 dev orca-dummy; ip route replace 192.0.2.0/24 dev orca-dummy src 203.0.113.1
 sleep 75
 is "nginx was not restarted" "$before" "$(starts)"
-goes_to 10.77.0.9 10.77.0.9 && pass "browsers still go to the address they know" || fail "browsers still go to the address they know" "$(location)"
+goes_to 198.51.100.9 198.51.100.9 && pass "browsers still go to the address they know" || fail "browsers still go to the address they know" "$(location)"
 echo "== a boot before the network of a host that had an address"
 snap stop orcastra >/dev/null 2>&1; card; snap start orcastra; up
-goes_to 10.77.0.9 10.77.0.9 && pass "it starts with the last good address" || fail "it starts with the last good address" "$(location)"
-before="$(starts)"; card 10.77.0.9; sleep 50
+goes_to 198.51.100.9 198.51.100.9 && pass "it starts with the last good address" || fail "it starts with the last good address" "$(location)"
+before="$(starts)"; card 198.51.100.9; sleep 50
 is "the same address comes back: nothing restarts" "$before" "$(starts)"
 if [ -e /proc/net/if_inet6 ]; then
   echo "== a host with IPv6 only"
