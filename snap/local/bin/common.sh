@@ -167,6 +167,8 @@ nginx_folders() {
   mkdir -p "$D/certs" "$D/nginx"/{tmp,logs}
   # The install hook runs with umask 077; the workers must pass through here.
   chmod 711 "$D/nginx"
+  # nginx opens its logs as root, before its workers give that up.
+  chmod 700 "$D/nginx/logs"
   [ "$(stat -c %U "$D/nginx/tmp")" = snap_daemon ] || chown snap_daemon:snap_daemon "$D/nginx/tmp"
   # Root in the snap has no DAC override on snap_daemon's directories, so the temp
   # subdirectories nginx wants must already exist, created by their owner.
