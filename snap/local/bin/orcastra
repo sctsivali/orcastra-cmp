@@ -220,7 +220,9 @@ EOF
 
     # The dashboard must not write while its database and secrets are replaced.
     state=stopped
-    snapctl stop "${services[@]}"
+    # snapd finishes a stop or a start also when snapctl does not live to see it.
+    snapctl stop "${services[@]}" || true
+    wait_closed "$BACKEND_PORT" 90 || { echo "The dashboard did not stop." >&2; exit 1; }
     "$PYTHON" "$SNAP/bin/bao_bootstrap.py" >/dev/null
     "$PYTHON" "$SNAP/bin/import-docker.py" ready
 
@@ -235,7 +237,7 @@ EOF
     sql -c "DROP DATABASE \"$replaced\" WITH (FORCE)" || echo "The database from before is still there as $replaced." >&2
 
     # The backend upgrades the schema (Alembic) to this snap's version as it starts.
-    snapctl start "${services[@]}"
+    snapctl start "${services[@]}" || true
     cat <<EOF
 Import finished. The backend now migrates the schema; give it a minute, then:
   sudo orcastra status

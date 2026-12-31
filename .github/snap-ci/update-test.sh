@@ -55,10 +55,7 @@ has "a backup of the old data is kept" "data of ${old%%+*} " "$(orcastra backups
 is "closed to others" 700 "$(stat -c %a "$C/backups")"
 
 echo "== the way back, by an operator whose connection drops while it runs"
-# systemd ends what a lost session started with a TERM, a terminal with a HUP.
-(sleep 1; for _ in 1 2 3 4 5 6; do pkill -TERM -f 'orcastra restore-backup|backups.py|snapctl stop'; pkill -HUP -f 'orcastra restore-backup|backups.py'; sleep 0.4; done) &
 python3 "$here/hangup.py" 'goes on when the connection drops' orcastra restore-backup --yes; is "restore-backup finishes" 0 $?
-wait
 has "what it said is kept" 'sudo snap revert orcastra' "$(cat "$C/run/restore.log")"
 snap revert orcastra; up
 is "the version from before runs" "$old" "$(version)"

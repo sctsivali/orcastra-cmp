@@ -45,17 +45,17 @@ for port in 334 335 336 337; do
   has "port $port" 'Permission denied' "$(as_user python3 -c "import socket; socket.socket().bind(('127.0.0.1', $port))")"
 done
 is "the snap listens nowhere else but on the https port" "334 335 336 337 6969" \
-  "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
+  "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|next-server[^"]*|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
 echo "== the client keys in memory"
 shm=/dev/shm/snap.orcastra.lxd-certs
-as_user mkdir -m 777 "$shm"
+as_user mkdir "$shm"; as_user touch "$shm/theirs"
 snap restart orcastra.backend; sleep 3; up
 folder="$(tr '\0' '\n' <"/proc/$(pgrep -of 'uvicorn app.main:app')/environ" | sed -n 's/^ORCASTRA_LXD_CERT_DIR=//p')"
 has "a folder with a name of its own" "^$shm\\.[A-Za-z0-9]{10}$" "$folder"
 is "closed to others" "root 700" "$(stat -c '%U %a' "$folder")"
 is "the one from before is gone" 1 "$(find /dev/shm -maxdepth 1 -name 'snap.orcastra.lxd-certs.*' | wc -l)"
-is "a folder somebody else made is not used" 0 "$(find "$shm" -mindepth 1 | wc -l)"
-as_user rmdir "$shm"
+is "a folder somebody else made is not used" theirs "$(ls "$shm")"
+as_user rm -r "$shm"
 echo "== other users of the host"
 for file in orcastra.env secrets/openbao-init.json nginx/conf/nginx.conf nginx/conf/dashboard.conf certs/server.key backups .settings config nginx/logs/access.log; do
   [ ! -e "$C/$file" ] || has "$file is closed to them" 'denied' "$(as_user ls "$C/$file/." "$C/$file"; as_user cat "$C/$file")"
