@@ -6,13 +6,16 @@
 // stored row. The hex paints .sidebar-active but globals.css binds --primary and --ring to the
 // h/s/l triplet, so a triplet that disagrees with its hex paints every Button, Badge and focus
 // ring another colour. Rule 1: every copy agrees. Rule 2: each triplet describes its own hex.
-// Rule 3: the default sidebar pair meets the contrast floor.
+// Rule 3: the default sidebar pair meets the contrast floor. Rule 4: text on a button does too, for
+// any accent.
 //
 // Run: node scripts/checks/check-personalization-defaults.mjs [repo-root]
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { compileStandalone } from './standalone-ts.mjs';
 
 const root = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -285,6 +288,64 @@ if (rgb(shipped.sidebarBg) && rgb(shipped.sidebarText)) {
       );
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 4: text on a button reads, for every accent, before and after hydration
+// ---------------------------------------------------------------------------------------
+//
+// lib/accent-fill.ts computes the fill, app/layout.tsx repeats it before the first paint, and
+// globals.css seeds it for the shipped accent. All three run here, over a sweep of accents.
+{
+  const { module, cleanup } = await compileStandalone(root, 'accent-fill.ts', 'accent-fill');
+  const source = /const personalizationInitScript = (`[\s\S]*?\n`);/.exec(read('layout'))?.[1];
+  if (!source) fail(`${FILES.layout}: personalizationInitScript was not found`);
+  const prePaint = (accent) => {
+    const set = {};
+    const cookie = `orcastra-personalization=${encodeURIComponent(JSON.stringify({ ac: accent }))}`;
+    runInNewContext(runInNewContext(source), {
+      document: { cookie, documentElement: { style: { setProperty: (name, value) => { set[name] = value; } } } },
+    });
+    return set;
+  };
+  const hslRgb = (triplet) => {
+    const [h, s, l] = triplet.split(' ').map(parseFloat);
+    const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+    return [0, 8, 4].map((n) => {
+      const k = (n + h / 30) % 12;
+      return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+    });
+  };
+  const steps = [0, 51, 102, 132, 153, 204, 255].map((v) => v.toString(16).padStart(2, '0'));
+  const accents = [shipped.accent, ...steps.flatMap((r) => steps.flatMap((g) => steps.map((b) => `#${r}${g}${b}`)))];
+  let worst = Infinity;
+  for (const accent of source ? accents : []) {
+    const text = contrast(rgb('#1e293b'), rgb(accent)) > contrast([255, 255, 255], rgb(accent)) ? '#1e293b' : '#ffffff';
+    const want = module.accentFill(hexToHsl(accent), text);
+    const got = prePaint(accent);
+    if (got['--primary-solid'] !== want.solid || got['--primary-solid-hover'] !== want.hover) {
+      fail(`${FILES.layout}: before hydration ${accent} fills a button with ${got['--primary-solid']} / ` +
+        `${got['--primary-solid-hover']}, afterwards with ${want.solid} / ${want.hover}`);
+      break;
+    }
+    const measured = [want.solid, want.hover].map((fill) => contrast(rgb(text), hslRgb(fill)));
+    worst = Math.min(worst, ...measured);
+    if (Math.min(...measured) < 4.5) {
+      fail(`contrast: text on a button with the accent ${accent} measures ${measured.map((v) => v.toFixed(2)).join(' and ')}:1`);
+      break;
+    }
+    const own = hexToHsl(accent);
+    const bare = contrast(rgb(text), hslRgb(`${own.h} ${own.s}% ${own.l}%`));
+    if (bare >= 4.5 && want.solid !== `${own.h} ${own.s}% ${own.l}%`) {
+      fail(`${FILES.colors}: ${accent} already reads at ${bare.toFixed(2)}:1 and its button is painted ${want.solid}`);
+      break;
+    }
+  }
+  const seed = module.accentFill(hexToHsl(shipped.accent), '#ffffff');
+  for (const [name, want] of [['primary-solid', seed.solid], ['primary-solid-hover', seed.hover]]) {
+    if (cssVar(name) !== want) fail(`${FILES.css}: --${name} is ${cssVar(name)}, the shipped accent fills a button with ${want}`);
+  }
+  cleanup();
 }
 
 // ---------------------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import * as React from "react";
 import { useSession } from "next-auth/react";
 import { DEFAULT_PERSONALIZATION, type PersonalizationSettings, type PersonalizationContextType } from "@/types/personalization";
 import { useSessionHasRole } from "@/hooks/use-access-gate";
+import { accentFill } from "@/lib/accent-fill";
 import { hexToHSL } from "@/lib/color";
 import {
   accentForeground,
@@ -148,6 +149,11 @@ export function PersonalizationProvider({ children, initialSettings, initialByte
         root.style.setProperty("--personalization-accent-l", `${accentHSL.l}%`);
       }
       const foreground = accentForeground(accentColor);
+      if (accentHSL) {
+        const fill = accentFill(accentHSL, foreground);
+        root.style.setProperty("--primary-solid", fill.solid);
+        root.style.setProperty("--primary-solid-hover", fill.hover);
+      }
       root.style.setProperty("--personalization-accent-foreground", foreground);
       const foregroundTriplet = hslTriplet(foreground);
       if (foregroundTriplet) root.style.setProperty("--primary-foreground", foregroundTriplet);

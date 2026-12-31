@@ -399,7 +399,7 @@ export function OnScreenKeyboard({ onKeyPress, onClose, className }: OnScreenKey
                       config.special 
                         ? "bg-zinc-700 text-zinc-200 border-zinc-600" 
                         : "bg-zinc-800 text-zinc-100 border-zinc-600",
-                      isModifierActive && "!bg-primary !text-primary-foreground !border-primary"
+                      isModifierActive && "!bg-primary-solid !text-primary-foreground !border-primary"
                     )}
                     style={{
                       width: `${pixelWidth}px`,

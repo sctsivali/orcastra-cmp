@@ -1443,9 +1443,7 @@ export default function MonitoringContent() {
                     size="sm"
                     className={cn(
                       "h-7 px-3 text-xs font-medium transition-all",
-                      timeRange === range.seconds 
-                        ? "bg-primary text-primary-foreground shadow-sm" 
-                        : "hover:bg-muted-foreground/10"
+                      timeRange === range.seconds ? "shadow-sm" : "hover:bg-muted-foreground/10"
                     )}
                     disabled={isPaused}
                     title={isPaused ? "Resume automatic monitoring updates to change the time range" : undefined}

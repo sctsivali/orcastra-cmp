@@ -125,6 +125,21 @@ const personalizationInitScript = `
       var f = hsl(rgb(fg));
       r.style.setProperty('--personalization-accent-foreground', fg);
       r.style.setProperty('--primary-foreground', f[0] + ' ' + f[1] + '% ' + f[2] + '%');
+      // The fill under that text on a button, as lib/accent-fill.ts computes it.
+      var fill = function(l){
+        l = l/100;
+        var ch = function(n){
+          var k = (n + a[0]/30) % 12;
+          return Math.round(255*(l - a[1]/100*Math.min(l, 1-l)*Math.max(-1, Math.min(k-3, 9-k, 1))))/255;
+        };
+        return [ch(0), ch(8), ch(4)];
+      };
+      var away = fg === '#ffffff' ? -1 : 1, sl = a[2];
+      while (sl > 0 && sl < 100 && ratio(rgb(fg), fill(sl)) < 4.5) sl += away;
+      var hl = sl + away*5;
+      if (hl < 0 || hl > 100) hl = sl - away*5;
+      r.style.setProperty('--primary-solid', a[0] + ' ' + a[1] + '% ' + sl + '%');
+      r.style.setProperty('--primary-solid-hover', a[0] + ' ' + a[1] + '% ' + hl + '%');
       var shift = a[1] < 10 ? 0 : a[0] - hsl(rgb('#8467e4'))[0];
       if (shift > 180) shift -= 360;
       if (shift <= -180) shift += 360;

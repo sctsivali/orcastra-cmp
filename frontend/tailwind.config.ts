@@ -28,6 +28,8 @@ const config: Config = {
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
+          solid: "hsl(var(--primary-solid) / <alpha-value>)",
+          "solid-hover": "hsl(var(--primary-solid-hover) / <alpha-value>)",
         },
         secondary: {
           DEFAULT: "hsl(var(--secondary))",

@@ -1,5 +1,6 @@
 const { test, expect } = require("@playwright/test");
 const { authenticate, expectCleanHarness, installApiFixtures } = require("./support/fixtures.cjs");
+const { installBranding } = require("./support/illustrations.cjs");
 const { installTaskFixtures } = require("./support/task-fixtures.cjs");
 
 // Every control answers to the keyboard and has a name a screen reader can say.
@@ -164,3 +165,36 @@ test("the instance name is held to its rule by the browser", async ({ page }) =>
     expect(await name.evaluate((el) => el.validity.patternMismatch), value).toBe(refused);
   }
 });
+
+// The shipped accent, two an operator is likely to pick, and one that carries dark text.
+for (const accent of [null, "#ed1c24", "#22c55e", "#ffcb05"]) {
+  test(`text on a button reads with the accent ${accent ?? "it ships with"}`, async ({ page }) => {
+    await authenticate(page.context(), "admin");
+    await installApiFixtures(page, "admin");
+    if (accent) await installBranding(page, "admin", { organization: { colors: { accentColor: accent } } });
+    // Text against its own fill, as the browser paints both.
+    const measured = (scope) => scope.evaluateAll((buttons) => {
+      const lum = (color) => color.match(/[\d.]+/g).slice(0, 3).map((v) => v / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      return buttons.map((el) => {
+        const { color, backgroundColor } = getComputedStyle(el);
+        const [text, fill] = [lum(color), lum(backgroundColor)];
+        return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
+      });
+    });
+    await page.route(/\/api\/v1\/clusters(\?.*)?$/, (route) => route.fulfill({ json: { clusters: [], total: 0 } }));
+    await page.goto("/inventory/clusters");
+    const register = page.getByRole("button", { name: /^Register/ });
+    await expect(register).toBeEnabled();
+    // The organization's accent has arrived and the button has finished changing colour.
+    await expect(page.locator("html")).toHaveAttribute("style", new RegExp(accent ?? "#8467e4", "i"));
+    await page.waitForTimeout(300);
+    expect((await measured(register))[0]).toBeGreaterThanOrEqual(4.5);
+    const atRest = await register.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await register.hover();
+    await expect(register).not.toHaveCSS("background-color", atRest);
+    await page.waitForTimeout(300);
+    expect((await measured(register))[0]).toBeGreaterThanOrEqual(4.5);
+  });
+}
