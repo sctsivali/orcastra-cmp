@@ -1,6 +1,7 @@
 """Where the snap's services listen, for its Python scripts. common.sh has the same numbers.
 
-    internal.py    exit 1 and name every one of these ports that another program holds
+    internal.py            exit 1 and name every one of these ports that another program holds
+    internal.py exposed    exit 0 when the user that runs this may listen on them
 
 Only root can listen below 1024, so no other user of the host can take the place of a service while it
 is down. Below 512, because NFS and rpc services pick theirs between 512 and 1023.
@@ -30,7 +31,19 @@ def taken(port):
     return False
 
 
-def main():
+def exposed():
+    """A host can lower the limit of 1024 for everybody, which rootless containers ask for."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", min(PORTS)))
+    except OSError as exc:
+        return exc.errno == errno.EADDRINUSE  # the right to the port is judged first
+    return True
+
+
+def main(question=""):
+    if question == "exposed":
+        return 0 if exposed() else 1
     held = [port for port in PORTS if taken(port)]
     for port in held:
         print(f"port {port} is used by another program on this host, and Orcastra needs it for itself "
@@ -39,4 +52,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(*sys.argv[1:]))

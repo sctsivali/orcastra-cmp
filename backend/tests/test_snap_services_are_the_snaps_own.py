@@ -1,5 +1,6 @@
 """Where the snap's services listen, and what each of them is given."""
 
+import errno
 import os
 import re
 import socket
@@ -99,6 +100,21 @@ def test_an_internal_port_another_program_holds_is_named(monkeypatch, capsys) ->
         assert internal.main() == 1
         assert f"port {held}" in capsys.readouterr().err
     assert internal.main() == 0
+
+
+@pytest.mark.parametrize("answer, exposed", [(errno.EACCES, False), (errno.EPERM, False), (errno.EADDRINUSE, True), (None, True)])
+def test_a_host_that_lets_everybody_listen_there_is_noticed(monkeypatch, answer, exposed: bool) -> None:
+    """Asked as a user that is not root. The kernel judges the right to a port before it looks who holds it."""
+    internal = load("internal")
+
+    class Probe(socket.socket):
+        def bind(self, _address) -> None:
+            if answer:
+                raise OSError(answer, os.strerror(answer))
+
+    monkeypatch.setattr(internal.socket, "socket", Probe)
+    assert internal.exposed() is exposed
+    assert internal.main("exposed") == (0 if exposed else 1)
 
 
 def test_the_hooks_look_before_they_change_anything() -> None:

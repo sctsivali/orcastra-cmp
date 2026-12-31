@@ -51,7 +51,8 @@ hooks:
 apps:
   orcastra:
     command: bin/orcastra
-    plugs: [network]
+    # network-bind: `status` tries whether other users could listen on the internal ports.
+    plugs: [network, network-bind]
 
   url:
     command: bin/orcastra url

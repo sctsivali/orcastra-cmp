@@ -89,6 +89,9 @@ case "$cmd" in
     probe backend "http://127.0.0.1:$BACKEND_PORT/health"
     probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz"
     probe nginx -k "https://127.0.0.1:$(https_port)/healthz"
+    if as_daemon "$PYTHON" "$SNAP/bin/internal.py" exposed; then
+      row ports "OPEN to every user of this host (set net.ipv4.ip_unprivileged_port_start back to 1024)"
+    fi
     read -r free total block < <(stat -f -c '%a %b %S' "$D")
     free_mb=$((free * block / 1048576)) used=$((100 - free * 100 / total))
     # PostgreSQL stops writing when the disk is full, and the dashboard with it.

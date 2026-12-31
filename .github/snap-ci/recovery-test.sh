@@ -46,6 +46,11 @@ for port in 334 335 336 337; do
 done
 is "the snap listens nowhere else but on the https port" "334 335 336 337 6969" \
   "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|next-server[^"]*|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
+limit="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
+hasnot "status has nothing to say about it" 'ports +OPEN' "$(orcastra status 2>&1)"
+sysctl -qw net.ipv4.ip_unprivileged_port_start=80
+has "until the host lets everybody listen there" 'ports +OPEN' "$(orcastra status 2>&1)"
+sysctl -qw net.ipv4.ip_unprivileged_port_start="$limit"
 echo "== the client keys in memory"
 shm=/dev/shm/snap.orcastra.lxd-certs
 as_user mkdir "$shm"; as_user touch "$shm/theirs"
