@@ -179,6 +179,16 @@ async def test_the_command_lists_and_ends(db: Any, recorded: list, capsys: Any) 
     assert capsys.readouterr().out == ""
 
 
+async def test_a_name_cannot_write_to_the_terminal_of_root(db: Any, store: Store, capsys: Any) -> None:  # noqa: F811
+    """Whoever made the key chose its name, and an escape sequence in it could hide a line of the list."""
+    path = next(path for path in store.records if "backup-bot" in path)
+    store.records[path]["name"] = "ci\x1b[2K\x1b[1A\r\nnobody@example.test (revoked)\u202e"
+    assert await _run() == 0
+    listed = capsys.readouterr().out
+    assert "ci?[2K?[1A??nobody@example.test (revoked)?" in listed
+    assert not [c for c in listed if not c.isprintable() and c != "\n"]
+
+
 async def test_the_command_says_when_the_key_store_does_not_answer(db: Any, store: Store, capsys: Any) -> None:  # noqa: F811
     store.down = True
     assert await _run() == 1

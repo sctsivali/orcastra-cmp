@@ -56,6 +56,11 @@ def _plural(number: int, one: str) -> str:
     return f"{number} {one}{'' if number == 1 else 's'}"
 
 
+def _readable(name: Any) -> str:
+    """A name somebody else chose, for root's terminal: no escape sequence and no line of its own."""
+    return "".join(c if c.isprintable() else "?" for c in str(name))
+
+
 def summary(found: Found) -> Optional[str]:
     """One line about the keys and certificates that act without a sign-in, or None."""
     with_some = [one for one in found.operators if one.keys or one.certificates]
@@ -101,9 +106,9 @@ async def find() -> Found:
         email = person.email.lower()
         operators.append(LeftOver(
             email=email, status=person.status, issued=issued.get(person.id, []),
-            keys=sorted(str(key.get("name") or key.get("app_name") or key.get("id"))
+            keys=sorted(_readable(key.get("name") or key.get("app_name") or key.get("id"))
                         for key in stores.keys if ended_access._in_use_by(key, email)),
-            certificates=sorted(f"{row.get('name') or row.get('id')} (cluster {row.get('node')})"
+            certificates=sorted(_readable(f"{row.get('name') or row.get('id')} (cluster {row.get('node')})")
                                 for row in stores.certificates
                                 if ended_access._same(row.get("owner_email"), email)
                                 and not is_expired(row.get("expires_at"), now)),

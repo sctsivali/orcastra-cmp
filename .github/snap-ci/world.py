@@ -286,7 +286,7 @@ def features():
     """Pages and rules that behave differently inside the snap."""
     host = call("admin", "GET", "/system/resource-usage")
     check("Dashboard Host reads this host", bool(host.get("disks")) and host["disks"][0]["total"] > 0, host.get("disks"))
-    operator("newcomer@example.test", "partner", "newcomer")
+    operator("newcomer@example.org", "partner", "newcomer")
     for url in ("/my-keys", "/my-keys/activity", "/my-keys/last-used"):
         status, session = sign_in("newcomer")
         status, body, _ = request("GET", url, None, {"Authorization": f"Bearer {session['access_token']}"}, cert="newcomer")
