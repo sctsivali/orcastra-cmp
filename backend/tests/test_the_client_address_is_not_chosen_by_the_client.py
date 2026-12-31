@@ -55,6 +55,19 @@ def test_a_client_copy_of_the_frontend_header_alone_changes_nothing():
     assert out.client_ip == "10.0.0.7"
 
 
+def test_on_one_host_the_frontend_is_the_loopback_address_that_was_named():
+    """nginx and the frontend both come over loopback there, each from an address of its own."""
+    rs.set_frontend_peers({"127.0.0.1"})
+    assert rs.is_frontend_peer("127.0.0.1")
+    assert not rs.is_frontend_peer("127.0.0.2") and not rs.is_frontend_peer("::1")
+    out = _resolve("127.0.0.2", {"x-orcastra-client-ip": "198.51.100.66", "x-real-ip": "203.0.113.9"})
+    assert (out.client_ip, out.source, out.from_frontend) == ("203.0.113.9", "x-real-ip", False)
+
+
+def test_in_a_container_of_its_own_loopback_stays_the_backend_itself():
+    assert rs.is_frontend_peer("127.0.0.1") and rs.is_frontend_peer("::1")
+
+
 def test_without_a_known_frontend_the_header_keeps_its_old_trust(monkeypatch):
     # A deployment where the frontend name does not resolve (outside Docker) keeps working, with
     # the startup warning saying why.
