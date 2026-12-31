@@ -15,7 +15,9 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
+from app.services.lxd import cert_files
 from app.services.lxd.connection import LXDConnectionManager
 
 
@@ -56,31 +58,28 @@ class TempCertCleanupRaceTests(unittest.TestCase):
     def test_cleanup_mid_body_removal_does_not_raise(self):
         """The entry vanishing between the membership test and the delete must be safe.
 
-        Forces the window deterministically by removing the entry from inside the body,
-        through the first filesystem call the body makes.
+        Forces the window deterministically by removing the entry from inside the body, as it
+        turns to the files.
         """
         mgr = LXDConnectionManager()
-        _seed(mgr, "panda-east")
-
-        real_exists = os.path.exists
+        paths = _seed(mgr, "panda-east")
         removed = threading.Event()
 
-        def exists_then_steal(path):
+        def steal_then_discard(*found):
             # The other thread finishes its own cleanup right here.
-            if not removed.is_set():
-                removed.set()
-                mgr._temp_cert_paths.pop("panda-east", None)
-            return real_exists(path)
+            removed.set()
+            mgr._temp_cert_paths.pop("panda-east", None)
+            discard(*found)
 
-        os.path.exists = exists_then_steal
-        try:
-            mgr._cleanup_temp_cert_files("panda-east")
-        except KeyError as exc:
-            self.fail(f"cleanup raised KeyError({exc}) when the entry was stolen mid-body")
-        finally:
-            os.path.exists = real_exists
+        discard = cert_files.discard
+        with mock.patch.object(cert_files, "discard", steal_then_discard):
+            try:
+                mgr._cleanup_temp_cert_files("panda-east")
+            except KeyError as exc:
+                self.fail(f"cleanup raised KeyError({exc}) when the entry was stolen mid-body")
 
         self.assertTrue(removed.is_set(), "the interleaving was never exercised")
+        self.assertFalse(any(os.path.exists(path) for path in paths))
 
     def test_many_threads_cleaning_one_cluster_all_survive(self):
         """Concurrent cleanups of one cluster all survive (probabilistic)."""
