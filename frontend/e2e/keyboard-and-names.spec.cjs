@@ -1,5 +1,6 @@
 const { test, expect } = require("@playwright/test");
 const { authenticate, expectCleanHarness, installApiFixtures } = require("./support/fixtures.cjs");
+const { installTaskFixtures } = require("./support/task-fixtures.cjs");
 
 // Every control answers to the keyboard and has a name a screen reader can say.
 
@@ -114,4 +115,29 @@ test("Registered Clusters keeps its link names at phone width", async ({ page })
   await expect(page.getByRole("heading", { level: 1, name: "Registered Clusters" })).toBeVisible();
   await expect(page.locator("main").getByRole("link", { name: "Certificates" }).first()).toBeVisible();
   await expectNamed(page, page.locator("main"));
+});
+
+test("the task dock names a panel only while it shows one", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installTaskFixtures(page, "admin");
+  await page.goto("/inventory/instances");
+  const dock = page.getByTestId("task-dock");
+  // A closed combobox may name the list it will open.
+  const dangling = () => dock.evaluate((root) =>
+    [...root.querySelectorAll("[aria-controls]:not([role=combobox])")]
+      .filter((el) => !document.getElementById(el.getAttribute("aria-controls")))
+      .map((el) => el.textContent.trim() || el.getAttribute("aria-label")));
+  const caret = dock.getByRole("button", { name: /(Expand|Collapse) task panel/ });
+  await expect(caret).toBeVisible();
+  if ((await caret.getAttribute("aria-expanded")) === "true") await caret.click();
+  await expect(caret).toHaveAttribute("aria-expanded", "false");
+  expect(await dangling()).toEqual([]);
+
+  for (const name of [/^Tasks/, /^Queue/, "Cluster Log"]) {
+    const tab = dock.getByRole("tab", { name });
+    await tab.click();
+    await expect(caret).toHaveAttribute("aria-expanded", "true");
+    await expect(dock.getByRole("tabpanel")).toHaveAttribute("id", (await tab.getAttribute("aria-controls")) ?? "none");
+    expect(await dangling()).toEqual([]);
+  }
 });
