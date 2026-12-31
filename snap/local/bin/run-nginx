@@ -2,41 +2,12 @@
 set -euo pipefail
 ORCASTRA_UNIT=nginx
 . "$SNAP/bin/common.sh"
+started_with -
 load_env
+export_urls
+nginx_folders
 
-host="$(detect_host)"
-port="$(https_port)"
-certs="$D/certs"
-mkdir -p "$certs" "$D/nginx"/{tmp,logs}
-# The install hook runs with umask 077; nginx workers (snap_daemon) must pass through here.
-chmod 711 "$D/nginx"
-[ "$(stat -c %U "$D/nginx/tmp")" = snap_daemon ] || chown snap_daemon:snap_daemon "$D/nginx/tmp"
-# Root in the snap has no DAC override on snap_daemon's directories, so the temp
-# subdirectories nginx wants must already exist, created by their owner.
-for sub in body proxy fastcgi uwsgi scgi; do
-  [ -d "$D/nginx/tmp/$sub" ] || as_daemon /bin/mkdir -m 700 "$D/nginx/tmp/$sub"
-done
-
-# Self-signed server certificate whose SAN matches the address operators open. Replace
-# server.crt/server.key with your own (and touch certs/custom) to keep them.
-want="$host"
-if [ ! -f "$certs/custom" ]; then
-  if [ ! -s "$certs/server.crt" ] || [ "$(cat "$certs/.host" 2>/dev/null)" != "$want" ]; then
-    if [[ "$host" =~ ^[0-9.]+$ ]] || [[ "$host" == *:* ]]; then san="IP:$host"; else san="DNS:$host"; fi
-    log "generating a self-signed server certificate for $host"
-    "$SNAP/usr/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 825 \
-      -keyout "$certs/server.key" -out "$certs/server.crt" -subj "/CN=$host" \
-      -addext "subjectAltName=$san,DNS:localhost,IP:127.0.0.1" 2>/dev/null
-    chmod 600 "$certs/server.key"
-    printf '%s' "$want" >"$certs/.host"
-  fi
-fi
-
-conf="$D/nginx/nginx.conf"
-umask 077
-sed -e "s|@SNAP@|$SNAP|g" -e "s|@D@|$D|g" -e "s|@HTTPS_PORT@|$port|g" \
-    -e "s|@BACKEND@|http://127.0.0.1:$BACKEND_PORT|g" -e "s|@FRONTEND@|http://127.0.0.1:$FRONTEND_PORT|g" \
-    -e "s|@AUTH_PROXY_SECRET@|$AUTH_PROXY_SECRET|g" \
-    "$SNAP/conf/nginx.conf.in" >"$conf"
-"$SNAP/usr/sbin/nginx" -t -p "$D/nginx" -c "$conf" -e stderr
-exec "$SNAP/usr/sbin/nginx" -p "$D/nginx" -c "$conf" -e stderr -g 'daemon off;'
+conf="$D/nginx/conf"
+"$PYTHON" "$SNAP/bin/edge.py" "$conf" "$D/certs" "$ADDRESS" "$(https_port)" "$(setting console-host)"
+nginx_test "$conf/nginx.conf"
+exec "$SNAP/usr/sbin/nginx" -p "$D/nginx" -c "$conf/nginx.conf" -e stderr -g 'daemon off;'

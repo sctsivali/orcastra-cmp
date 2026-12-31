@@ -14,12 +14,16 @@ Usage:
   sudo orcastra status              Health of every service
   sudo orcastra bootstrap-admin [CN] Enroll the first Administrator and write admin.p12
   sudo orcastra close-bootstrap     Close the first-Administrator window by hand
-  sudo orcastra logs [service]      Recent logs (snap logs)
-  sudo orcastra import-docker FILE  Move a Mini Docker install in (see snap/migrate/README)
+  sudo orcastra recover-admin EMAIL New Administrator certificate when nobody can sign in as one
+  sudo orcastra backups             The copies made before each update
+  sudo orcastra restore-backup      Put one back, for example before: sudo snap revert orcastra
+  sudo orcastra logs [service]      How to read the logs (snap logs)
+  sudo orcastra import-docker FILE  Move a Mini Docker install in (see snap/README.md)
 
 Settings:
   sudo snap set orcastra host=dashboard.example.com   Address operators open (default: autodetected)
   sudo snap set orcastra https-port=6969             Port nginx listens on
+  sudo snap set orcastra console-host=console.example.com  Name of its own for console links (default: none)
 
 Data: $SNAP_COMMON
 EOF
@@ -27,6 +31,28 @@ EOF
 
 need_root() {
   if [ "$(id -u)" != 0 ]; then echo "Run this with sudo." >&2; exit 1; fi
+}
+
+SERVICES="postgres redis openbao backend frontend nginx watchdog"
+
+row() { printf '  %-10s %s\n' "$1" "$2"; }
+
+# nginx, and the backend behind it, answer.
+dashboard_answers() {
+  "$SNAP/usr/bin/curl" -fsk -o /dev/null --max-time 5 "https://127.0.0.1:$(https_port)/api/v1/auth/cert-status"
+}
+
+# A first start creates the database, OpenBao and the CA before anything answers.
+wait_dashboard() {
+  dashboard_answers && return 0
+  echo "The dashboard is still starting; waiting for it (up to 5 minutes)." >&2
+  local ends=$((SECONDS + 300))
+  while [ "$SECONDS" -lt "$ends" ]; do
+    sleep 2
+    dashboard_answers && return 0
+  done
+  echo "The dashboard did not come up. See: sudo orcastra status" >&2
+  return 1
 }
 
 cmd="${1:-help}"
@@ -40,30 +66,37 @@ case "$cmd" in
   status)
     need_root
     load_env
-    port="$(https_port)"
     probe() {
-      local name="$1" url="$2" extra="${3:-}"
-      # shellcheck disable=SC2086
-      if "$SNAP/usr/bin/curl" -fsS -o /dev/null --max-time 5 $extra "$url"; then
-        printf '  %-10s ok\n' "$name"
+      local name="$1"
+      shift
+      if "$SNAP/usr/bin/curl" -fs -o /dev/null --max-time 5 "$@"; then
+        row "$name" ok
       else
-        printf '  %-10s DOWN\n' "$name"
+        row "$name" "DOWN (see: sudo snap logs -n 50 orcastra.$name)"
       fi
     }
     echo "Orcastra Mini $SNAP_VERSION at $(public_url)"
-    if PGPASSWORD="$POSTGRES_PASSWORD" "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" -U "$POSTGRES_USER"; then
-      printf '  %-10s ok\n' postgres; else printf '  %-10s DOWN\n' postgres; fi
-    if "$SNAP/usr/bin/redis-cli" -p "$REDIS_PORT" ping >/dev/null 2>&1; then
-      printf '  %-10s ok\n' redis; else printf '  %-10s DOWN\n' redis; fi
-    seal="$("$SNAP/usr/bin/curl" -fsS --max-time 5 "http://127.0.0.1:$BAO_PORT/v1/sys/seal-status" 2>/dev/null || true)"
+    if "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" -U "$POSTGRES_USER"; then
+      row postgres ok; else row postgres "DOWN (see: sudo snap logs -n 50 orcastra.postgres)"; fi
+    if [ "$(REDISCLI_AUTH="$REDIS_PASSWORD" "$SNAP/usr/bin/redis-cli" -p "$REDIS_PORT" ping 2>/dev/null)" = PONG ]; then
+      row redis ok; else row redis "DOWN (see: sudo snap logs -n 50 orcastra.redis)"; fi
+    seal="$("$SNAP/usr/bin/curl" -fs --max-time 5 "http://127.0.0.1:$BAO_PORT/v1/sys/seal-status" || true)"
     case "$seal" in
-      *'"sealed":false'*) printf '  %-10s ok (unsealed)\n' openbao ;;
-      *'"sealed":true'*)  printf '  %-10s SEALED (unseal from Host Health)\n' openbao ;;
-      *)                  printf '  %-10s DOWN\n' openbao ;;
+      *'"sealed":false'*) row openbao "ok (unsealed)" ;;
+      *'"sealed":true'*)  row openbao "SEALED (unseal it from Host Health)" ;;
+      *)                  row openbao "DOWN (see: sudo snap logs -n 50 orcastra.openbao)" ;;
     esac
     probe backend "http://127.0.0.1:$BACKEND_PORT/health"
     probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz"
-    probe nginx "https://127.0.0.1:$port/healthz" "-k"
+    probe nginx -k "https://127.0.0.1:$(https_port)/healthz"
+    read -r free total block < <(stat -f -c '%a %b %S' "$D")
+    free_mb=$((free * block / 1048576)) used=$((100 - free * 100 / total))
+    # PostgreSQL stops writing when the disk is full, and the dashboard with it.
+    if [ "$free_mb" -lt 1024 ] || [ "$used" -ge 95 ]; then
+      row disk "LOW ($free_mb MB free in $D, $used% used)"
+    else
+      row disk "ok ($((free_mb / 1024)) GB free)"
+    fi
     if grep -q '^BOOTSTRAP_ADMIN_TOKEN=.\+' "$ENV_FILE"; then
       echo "  First Administrator not enrolled yet: sudo orcastra bootstrap-admin"
     fi
@@ -77,6 +110,7 @@ case "$cmd" in
       echo "The first Administrator is already enrolled (the bootstrap window is closed)." >&2
       exit 1
     fi
+    wait_dashboard
     port="$(https_port)"
     tmp="$(mktemp -d "$D/tmp/admin.XXXXXX")"
     chmod 700 "$tmp"
@@ -100,14 +134,14 @@ case "$cmd" in
       --cert "$tmp/admin.crt" --key "$tmp/admin.key" \
       -H 'Content-Type: application/json' --data-binary "@$tmp/body.json")"
     if [ "$code" != 200 ]; then
-      echo "Enrollment failed: HTTP $code" >&2
-      head -c 400 "$tmp/resp" >&2 || true
-      echo >&2
+      # The answer itself only when it is one of ours: a page of HTML explains nothing here.
+      said="$(grep -o '^{.*' "$tmp/resp" 2>/dev/null | head -c 400 || true)"
+      echo "Enrollment failed: HTTP $code${said:+ $said}" >&2
       case "$code" in
         401) echo "No client certificate reached the backend; check orcastra.nginx." >&2 ;;
         403) echo "The bootstrap token was refused." >&2 ;;
         409) echo "An Administrator already exists." >&2 ;;
-        000|502|503) echo "The dashboard is not up yet; wait a minute and retry (sudo orcastra status)." >&2 ;;
+        000|502|503|504) echo "The dashboard is not up yet; wait a minute and retry (sudo orcastra status)." >&2 ;;
       esac
       exit 1
     fi
@@ -165,7 +199,7 @@ EOF
     # The dashboard must not write while its database and secrets are replaced.
     snapctl stop orcastra.watchdog orcastra.nginx orcastra.frontend orcastra.backend
     wait_tcp "$BAO_PORT" 60 || { echo "OpenBao is not running" >&2; exit 1; }
-    "$SNAP/bin/python3" "$SNAP/bin/bao-bootstrap.py" >/dev/null
+    "$SNAP/bin/python3" "$SNAP/bin/bao_bootstrap.py" >/dev/null
     BAO_PORT="$BAO_PORT" "$SNAP/bin/python3" "$SNAP/bin/import-docker.py" "$work"
 
     export PGPASSWORD="$POSTGRES_PASSWORD"
@@ -200,8 +234,91 @@ EOF
     echo "Bootstrap window closed."
     ;;
 
+  recover-admin)
+    need_root
+    email="" force=()
+    for word in "$@"; do
+      case "$word" in
+        --force) force=(--force) ;;
+        -*) echo "Unknown option $word" >&2; exit 1 ;;
+        *) [ -z "$email" ] || { echo "Give one email address." >&2; exit 1; }; email="$word" ;;
+      esac
+    done
+    if [[ "$email" != ?*@?* ]]; then
+      echo "Usage: sudo orcastra recover-admin EMAIL [--force]" >&2
+      echo "  --force  also when an Administrator can still sign in" >&2
+      exit 1
+    fi
+    load_env
+    for port in "$PG_PORT" "$BAO_PORT"; do
+      wait_tcp "$port" 30 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
+    done
+    find_address
+    backend_env
+    cd "$SNAP/backend"
+    trap - ERR
+    exec "$PYTHON" -m app.editions.mini.cli recover-admin --email "$email" --out-dir "$D" "${force[@]}"
+    ;;
+
+  backups)
+    need_root
+    list="$("$PYTHON" "$SNAP/bin/backups.py" list)"
+    echo "${list:-No backup yet. The snap makes one before each update.}"
+    ;;
+
+  restore-backup)
+    need_root
+    yes=0 wanted=()
+    for word in "$@"; do
+      case "$word" in
+        --yes) yes=1 ;;
+        -*) echo "Unknown option $word" >&2; exit 1 ;;
+        *) wanted=("$word") ;;
+      esac
+    done
+    trap - ERR
+    picked="$("$PYTHON" "$SNAP/bin/backups.py" pick "${wanted[@]}")" || exit 1
+    echo "This stops the dashboard and puts back ${picked%%|*}, the data of version ${picked#*|}."
+    echo "The data that is here now is kept as another backup."
+    if [ "$yes" != 1 ]; then
+      read -r -p "Continue? [y/N] " answer || answer=""
+      case "$answer" in y|Y|yes) ;; *) echo "Nothing was changed."; exit 1 ;; esac
+    fi
+    read -r -a units <<<"$SERVICES"
+    units=("${units[@]/#/orcastra.}")
+    # A connection that drops ends what it started, and this must not stop half way with the services
+    # down. The commands below inherit it, except snapctl, whose request snapd finishes without it.
+    trap '' HUP INT TERM
+    echo "Stopping the dashboard. This goes on when the connection drops."
+    snapctl stop "${units[@]}" || true
+    for port in "$PG_PORT" "$REDIS_PORT" "$BAO_PORT"; do
+      wait_closed "$port" 90 || { echo "The services did not stop, so nothing was changed." >&2; exit 1; }
+    done
+    if ! done="$("$PYTHON" "$SNAP/bin/backups.py" restore "${picked%%|*}")"; then
+      echo "Nothing was changed; starting the dashboard again." >&2
+      snapctl start "${units[@]}"
+      exit 1
+    fi
+    IFS='|' read -r used version aside <<<"$done"
+    cat <<EOF
+
+The data of version $version is back, from $used.
+What was here until now is kept as $aside.
+
+The dashboard is stopped. To run the version from before the update:
+  sudo snap revert orcastra
+To stay on this version, which updates the data again:
+  sudo snap start orcastra
+EOF
+    ;;
+
   logs)
-    echo "Use: sudo snap logs -n 200 orcastra${1:+.$1}" >&2
+    name="${1:-}"
+    if [ -n "$name" ] && [[ " $SERVICES " != *" $name "* ]]; then
+      echo "There is no service called '$name'. The services: $SERVICES" >&2
+      exit 1
+    fi
+    echo "Use: sudo snap logs -n 200 orcastra${name:+.$name}"
     ;;
 
   help|-h|--help)

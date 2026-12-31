@@ -1,9 +1,10 @@
 #!/bin/bash
 # OpenBao (the open-source fork of Vault, same HTTP API) holds the PKI that signs LXD client
-# certificates and the KV secrets. Init, unseal and PKI setup run in bao-bootstrap.
+# certificates and the KV secrets. Init, unseal and PKI setup run in bao_bootstrap.py.
 set -euo pipefail
 ORCASTRA_UNIT=openbao
 . "$SNAP/bin/common.sh"
+started_with -
 mkdir -p "$D/openbao/data"
 chmod 700 "$D/openbao"
 cat >"$D/openbao/bao.hcl" <<HCL

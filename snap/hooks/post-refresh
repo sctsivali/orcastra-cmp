@@ -1,0 +1,23 @@
+#!/bin/bash
+# After an update, before its services start: every service is stopped and nothing has read the data
+# yet. A failure here undoes the update, and the version from before goes on with untouched data.
+set -euo pipefail
+ORCASTRA_UNIT=post-refresh
+. "$SNAP/bin/common.sh"
+umask 077
+
+if ! said="$("$PYTHON" "$SNAP/bin/backups.py" create 2>&1)"; then
+  echo "The data could not be backed up, so this update was not installed: $said" >&2
+  exit 1
+fi
+log "$said"
+
+ensure_settings
+
+# 1.0.0 stored values its nginx could not start with.
+IFS='|' read -r host port console <<<"$("$PYTHON" "$SNAP/bin/snap_settings.py" clean \
+  "$(setting host)" "$(setting https-port)" "$(setting console-host)")"
+[ "$host" = "$(setting host)" ] || snapctl unset host
+[ "$console" = "$(setting console-host)" ] || snapctl unset console-host
+[ "$port" = "$(setting https-port)" ] || snapctl set https-port="$port"
+settings_line "$host" "$port" "$console" >"$SETTINGS_FILE"

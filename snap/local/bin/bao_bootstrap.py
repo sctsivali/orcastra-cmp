@@ -8,6 +8,7 @@ file. Every start: unseal with the stored key when OpenBao is sealed.
 This is the installer's convenience mode. To harden, move openbao-init.json off the host: after a
 reboot OpenBao then stays sealed until an Administrator unseals it from Host Health.
 """
+import fcntl
 import json
 import os
 import sys
@@ -15,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-D = os.environ["SNAP_COMMON"]
+D = os.environ.get("SNAP_COMMON", "")
 ADDR = "http://127.0.0.1:18200"
 INIT_FILE = os.path.join(D, "secrets", "openbao-init.json")
 ENV_FILE = os.path.join(D, "orcastra.env")
@@ -27,14 +28,14 @@ def log(msg):
     print(f"[orcastra:bao-bootstrap] {msg}", file=sys.stderr, flush=True)
 
 
-def call(method, path, token=None, body=None, ok=(200, 204)):
+def call(method, path, token=None, body=None, ok=(200, 204), timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(ADDR + "/v1/" + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("X-Vault-Token", token)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, (json.loads(raw) if raw else {})
     except urllib.error.HTTPError as e:
@@ -71,6 +72,13 @@ def env_get(key):
 
 
 def env_set(key, value):
+    # The launchers write this file too (locked_env in common.sh).
+    with open(os.path.join(D, ".env.lock"), "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _env_set(key, value)
+
+
+def _env_set(key, value):
     lines = open(ENV_FILE, encoding="utf-8").read().splitlines()
     out, seen = [], False
     for line in lines:
@@ -95,6 +103,30 @@ def load_init():
         return None
 
 
+def unseal(init):
+    """Use the stored keys; the seal status afterwards."""
+    st = {"sealed": True}
+    for key in init["unseal_keys_b64"]:
+        code, st = call("POST", "sys/unseal", body={"key": key})
+        if code == 200 and not st.get("sealed"):
+            break
+    return st
+
+
+def unseal_if_sealed():
+    """open, unsealed (by this call), sealed (no stored key, or it does not fit) or down."""
+    try:
+        code, st = call("GET", "sys/seal-status", timeout=5)
+        if code != 200 or not st.get("initialized"):
+            return "down"  # not initialised yet: the backend's start does that
+        if not st.get("sealed"):
+            return "open"
+        init = load_init()
+        return "unsealed" if init and not unseal(init).get("sealed", True) else "sealed"
+    except OSError:
+        return "down"
+
+
 def main():
     st = wait_ready()
     init = load_init()
@@ -115,11 +147,8 @@ def main():
         if not init:
             log("OpenBao is sealed and no stored key exists; unseal it from Host Health")
             return 0
-        for key in init["unseal_keys_b64"]:
-            code, st = call("POST", "sys/unseal", body={"key": key})
-            if code == 200 and not st.get("sealed"):
-                break
-        if st.get("sealed"):
+        st = unseal(init)
+        if st.get("sealed", True):
             raise SystemExit("OpenBao is still sealed after using the stored key")
         log("OpenBao unsealed")
 

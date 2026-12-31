@@ -41,7 +41,11 @@ environment:
 hooks:
   install:
     plugs: [network]
+  # Tries the new settings before anything restarts: a port has to be free, and nginx has to accept
+  # its configuration.
   configure:
+    plugs: [network, network-bind]
+  post-refresh:
     plugs: [network]
 
 apps:
@@ -51,11 +55,14 @@ apps:
 
   url:
     command: bin/orcastra url
+    # Without it the address of this host cannot be read, and the answer is 127.0.0.1.
+    plugs: [network]
 
   postgres:
     command: bin/run-postgres
     daemon: simple
     restart-condition: always
+    restart-delay: 5s
     stop-timeout: 60s
     plugs: [network, network-bind]
 
@@ -63,12 +70,14 @@ apps:
     command: bin/run-redis
     daemon: simple
     restart-condition: always
+    restart-delay: 5s
     plugs: [network, network-bind]
 
   openbao:
     command: bin/run-openbao
     daemon: simple
     restart-condition: always
+    restart-delay: 5s
     plugs: [network, network-bind]
 
   backend:
@@ -94,6 +103,7 @@ apps:
     command: bin/run-nginx
     daemon: simple
     restart-condition: always
+    restart-delay: 5s
     after: [frontend]
     plugs: [network, network-bind]
 
@@ -101,6 +111,7 @@ apps:
     command: bin/run-watchdog
     daemon: simple
     restart-condition: always
+    restart-delay: 5s
     after: [nginx]
     plugs: [network]
 
@@ -193,6 +204,8 @@ parts:
   local:
     plugin: dump
     source: snap/local
-    organize:
-      bin: bin
-      conf: conf
+    override-build: |
+      craftctl default
+      # nginx's two servers are the files a Docker Mini mounts; edge.py adapts them at every start.
+      mkdir -p "$CRAFT_PART_INSTALL/conf/mini"
+      cp "$CRAFT_PROJECT_DIR/mini/nginx/mini.conf" "$CRAFT_PROJECT_DIR/mini/nginx/zz-console.conf" "$CRAFT_PART_INSTALL/conf/mini/"

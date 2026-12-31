@@ -2,6 +2,7 @@
 set -euo pipefail
 ORCASTRA_UNIT=postgres
 . "$SNAP/bin/common.sh"
+started_with -
 load_env
 
 PGDATA="$D/postgres/17"
@@ -19,18 +20,22 @@ if ! as_daemon /usr/bin/test -s "$PGDATA/PG_VERSION"; then
     exit 1
   fi
   log "initialising the database cluster in $PGDATA"
+  # In a folder of its own, renamed when it is complete. initdb removes its target when it fails, and
+  # a snapshot restored at that moment would have put the real database there.
+  new="$D/postgres/.new"
+  as_daemon /bin/rm -rf "$new"
   # AppArmor blocks /dev/stdin here, so hand the password over in a private file owned by
   # snap_daemon (inside the 0700 postgres directory) and remove it right after.
   pwfile="$D/postgres/.initdb-pw"
   printf '%s' "$POSTGRES_PASSWORD" | as_daemon /bin/sh -c 'umask 077; cat >"$1"' _ "$pwfile"
   trap 'as_daemon /bin/rm -f "$pwfile"' EXIT
-  as_daemon "$PG_BIN/initdb" -D "$PGDATA" -U "$POSTGRES_USER" \
+  as_daemon "$PG_BIN/initdb" -D "$new" -U "$POSTGRES_USER" \
     --pwfile="$pwfile" --auth-local=scram-sha-256 --auth-host=scram-sha-256 \
     --encoding=UTF8 --locale=C.UTF-8
   as_daemon /bin/rm -f "$pwfile"
   trap - EXIT
   # PGDATA belongs to snap_daemon; root in a snap may not write there, so append as its owner.
-  as_daemon /usr/bin/tee -a "$PGDATA/postgresql.conf" >/dev/null <<EOF
+  as_daemon /usr/bin/tee -a "$new/postgresql.conf" >/dev/null <<EOF
 
 # Orcastra snap
 listen_addresses = '127.0.0.1'
@@ -42,12 +47,15 @@ shared_buffers = 128MB
 max_connections = 200
 EOF
   # Create the application database on a private, temporary start.
-  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w -o "-c listen_addresses=''" start
+  as_daemon "$PG_BIN/pg_ctl" -D "$new" -w -o "-c listen_addresses=''" start
   PGPASSWORD="$POSTGRES_PASSWORD" as_daemon "$PG_BIN/psql" -h "$SOCK" -p "$PG_PORT" \
     -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
     -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""
-  as_daemon "$PG_BIN/pg_ctl" -D "$PGDATA" -w stop
+  as_daemon "$PG_BIN/pg_ctl" -D "$new" -w stop
+  as_daemon /bin/mv -T "$new" "$PGDATA"
 fi
 
+# note: terse, as in docker-compose.mini.yml. PostgreSQL otherwise writes the values of a refused
+# statement to its log.
 exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
-  "$PG_BIN/postgres" -D "$PGDATA"
+  "$PG_BIN/postgres" -D "$PGDATA" -c log_error_verbosity=terse

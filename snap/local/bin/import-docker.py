@@ -5,6 +5,7 @@ the encryption key under secret/orcastra/encryption-key must be the one the data
 encrypted with. Values are never printed.
 """
 
+import fcntl
 import json
 import os
 import shlex
@@ -48,6 +49,13 @@ def env_value(lines, key):
 
 
 def merge_env(bundle):
+    # The launchers write this file too (locked_env in common.sh).
+    with open(os.path.join(D, ".env.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _merge_env(bundle)
+
+
+def _merge_env(bundle):
     with open(os.path.join(bundle, "env.json")) as fh:
         incoming = {k: v for k, v in json.load(fh).items() if k in ALLOWED}
     lines = read_env_lines()

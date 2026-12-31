@@ -2,8 +2,28 @@
 set -euo pipefail
 ORCASTRA_UNIT=redis
 . "$SNAP/bin/common.sh"
+started_with -
+load_env
 if [ ! -d "$D/redis" ]; then mkdir -m 700 "$D/redis"; chown snap_daemon:snap_daemon "$D/redis"; fi
+
+# Every user of this host reaches the loopback port, so Redis asks for a password. It travels in a
+# file only Redis can read: a command line is visible to everybody.
+conf="$RUN_DIR/redis.conf"
+umask 077
+cat >"$conf.new" <<EOF
+bind 127.0.0.1
+port $REDIS_PORT
+protected-mode yes
+requirepass $REDIS_PASSWORD
+dir $D/redis
+daemonize no
+supervised no
+maxmemory 256mb
+maxmemory-policy allkeys-lru
+appendonly no
+save 900 1
+EOF
+chown snap_daemon:snap_daemon "$conf.new"
+mv -f "$conf.new" "$conf"
 exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
-  "$SNAP/usr/bin/redis-server" --bind 127.0.0.1 --port "$REDIS_PORT" --protected-mode yes \
-  --dir "$D/redis" --daemonize no --supervised no \
-  --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly no --save 900 1
+  "$SNAP/usr/bin/redis-server" "$conf"

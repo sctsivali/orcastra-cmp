@@ -1,24 +1,37 @@
 #!/bin/bash
-# `snap set orcastra host=... https-port=...`: validate, then restart what reads them.
+# `snap set orcastra host=... https-port=... console-host=...`: refuse what cannot work, then restart
+# what reads the settings. snapd restarts the services only after this hook, so everything that could
+# keep nginx from coming back is tried here first, with the dashboard still running.
 set -euo pipefail
 ORCASTRA_UNIT=configure
 . "$SNAP/bin/common.sh"
 
-port="$(snapctl get https-port)"
-if [ -n "$port" ]; then
-  if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
-    echo "https-port must be a number between 1 and 65535" >&2
+host="$(setting host)" port="$(setting https-port)" console="$(setting console-host)"
+port="${port:-6969}"
+line="$(settings_line "$host" "$port" "$console")"
+# Also every install and update ends here, with the settings the services already run with.
+[ "$line" != "$(cat "$SETTINGS_FILE" 2>/dev/null)" ] || exit 0
+
+IFS='|' read -r _ port_now _ <<<"$(cat "$SETTINGS_FILE" 2>/dev/null || echo '|6969|')"
+"$PYTHON" "$SNAP/bin/snap_settings.py" check "$host" "$port" "$console" "$port_now"
+
+if [ -f "$RUN_DIR/started" ]; then
+  load_env
+  umask 077
+  try="$(mktemp -d "$D/tmp/configure.XXXXXX")"
+  trap 'rm -rf "$try"' EXIT
+  certs="$try/certs"
+  [ ! -f "$D/certs/custom" ] || certs="$D/certs"
+  nginx_folders
+  find_address
+  if ! { "$PYTHON" "$SNAP/bin/edge.py" "$try" "$certs" "$ADDRESS" "$port" "$console" && nginx_test "$try/nginx.conf"; } 2>"$try/said"; then
+    echo "nginx would not start with these settings, so nothing was changed:" >&2
+    tail -n 5 "$try/said" >&2
     exit 1
   fi
 fi
 
-host="$(snapctl get host)"
-if [ -n "$host" ] && ! [[ "$host" =~ ^[A-Za-z0-9.:-]+$ ]]; then
-  echo "host must be a DNS name or an IP address" >&2
-  exit 1
-fi
-
-# On install the services are not running yet; only restart them on a later `snap set`.
+printf '%s' "$line" >"$SETTINGS_FILE"
 if [ -f "$RUN_DIR/started" ]; then
-  snapctl restart orcastra.backend orcastra.frontend orcastra.nginx || true
+  snapctl restart orcastra.backend orcastra.frontend orcastra.nginx
 fi

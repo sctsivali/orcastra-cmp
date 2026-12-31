@@ -1,0 +1,6 @@
+# Left out of `snap save`: runtime files, and logs that can be larger than the data.
+exclude:
+  - $SNAP_COMMON/run
+  - $SNAP_COMMON/tmp
+  - $SNAP_COMMON/nginx
+  - $SNAP_DATA/frontend

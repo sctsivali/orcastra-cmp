@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title><!--# echo var="orcastra_certificate_problem" --></title>
+  <style>
+    :root { color-scheme: light dark; --ground: #fafafa; --text: #18181b; --soft: #52525b; --line: #e4e4e7; }
+    @media (prefers-color-scheme: dark) { :root { --ground: #18181b; --text: #fafafa; --soft: #a1a1aa; --line: #3f3f46; } }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--ground); color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 34rem; padding: 2rem; }
+    h1 { margin: 0 0 .75rem; font-size: 1.375rem; line-height: 1.3; font-weight: 600; text-wrap: balance; }
+    p { margin: 0 0 1rem; text-wrap: pretty; }
+    dl { margin: 1.25rem 0; padding: 1rem 0; border: solid var(--line); border-width: 1px 0; display: grid;
+      grid-template-columns: max-content 1fr; gap: .25rem 1.5rem; font-variant-numeric: tabular-nums; }
+    dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; }
+    code { font: .875em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+    .soft { color: var(--soft); }
+  </style>
+</head>
+<body>
+<main>
+  <h1><!--# echo var="orcastra_certificate_problem" --></h1>
+  <p>Orcastra signs you in with the certificate your browser sent, and it cannot use this one now.</p>
+  <dl>
+    <dt>Certificate</dt><dd><!--# echo var="ssl_client_s_dn" --></dd>
+    <dt>Valid from</dt><dd><!--# echo var="ssl_client_v_start" --></dd>
+    <dt>Valid until</dt><dd><!--# echo var="ssl_client_v_end" --></dd>
+    <dt>Server clock</dt><dd><!--# echo var="time_iso8601" --></dd>
+  </dl>
+  <p>If the server clock is wrong, correct it on the server and reload this page.</p>
+  <p>If the certificate has expired, ask an Administrator for a new one, or choose another certificate after you close every window of this browser.</p>
+  <p class="soft">When no Administrator can sign in, run this on the server: <code>sudo orcastra recover-admin you@example.com</code></p>
+</main>
+</body>
+</html>

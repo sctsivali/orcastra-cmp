@@ -1,0 +1,4 @@
+#!/bin/bash
+# snapd deletes the data folders; the client keys in shared memory are ours to delete.
+set -euo pipefail
+rm -rf "/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"
