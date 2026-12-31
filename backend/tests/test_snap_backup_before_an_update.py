@@ -115,6 +115,45 @@ def test_a_copy_that_breaks_half_way_leaves_nothing(data, monkeypatch) -> None:
     assert names(data) == []
 
 
+def everything(root) -> dict:
+    kept = [p for p in root.rglob("*") if p.is_file() and "backups" not in p.parts and p.name != "dump.rdb"]
+    return {str(p.relative_to(root)): p.read_text() for p in kept}
+
+
+@pytest.mark.parametrize("breaks", ["certs", "config", ".old-", "17", "dump.rdb", ".version"])
+def test_going_back_that_breaks_half_way_puts_everything_back(data, monkeypatch, breaks: str) -> None:
+    """The operator reads "Nothing was changed" and the services start again, so it has to be true."""
+    backups.create(data, to_version=NEW, stamp="20270101T000000Z")
+    fill(data, "new")
+    (data / ".version").write_text(NEW)
+    (data / "postgres/17/base/2").write_text("a table the old version does not know")
+    before = everything(data)
+    rename, run, armed = type(data).replace, backups._run, [True]
+
+    def fails(*names) -> None:
+        if armed and any(str(name).rsplit("/", 1)[-1].startswith(breaks) for name in names):
+            armed.clear()
+            raise OSError("the disk went away")
+
+    def replace(self, target):
+        if self.name != "snapshot" and "backups" not in self.parts and "backups" not in type(self)(target).parts:
+            fails(target)
+        return rename(self, target)
+
+    def command(args, **files):
+        if args[0] in ("/bin/mv", "/bin/rm"):
+            fails(args[-1])
+        return run(args, **files)
+
+    monkeypatch.setattr(type(data), "replace", replace)
+    monkeypatch.setattr(backups, "_run", command)
+    with pytest.raises(OSError):
+        backups.restore(data, backups.pick(data, None, NEW), stamp="20270102T000000Z")
+    assert not armed, "the step this case breaks was never reached"
+    assert everything(data) == before
+    assert (data / "postgres/17").stat().st_mode & 0o777 == 0o700
+
+
 def test_a_damaged_backup_is_refused_before_anything_moves(data) -> None:
     made = backups.create(data, to_version=NEW, stamp="20270101T000000Z")
     fill(data, "new")

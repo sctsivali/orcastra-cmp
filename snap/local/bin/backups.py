@@ -180,32 +180,50 @@ def restore(data, backup, *, stamp):
     now = installed_version(data)
     aside = _write(data, f"replaced-{now.split('+')[0]}-{stamp}", {"from_version": now, "to_version": about["from_version"], "created": stamp})
     fresh, fresh_db, old_db = data / f".restore-{stamp}", data / "postgres" / f".restore-{stamp}", data / "postgres" / f".old-{stamp}"
-    database = "postgres.tar.gz" in about["archives"]
+    database, moved = "postgres.tar.gz" in about["archives"], []
+
+    def rename(source, target, as_daemon):
+        if as_daemon:
+            _run([*AS_DAEMON, "/bin/mv", "-T", str(source), str(target)])
+        else:
+            source.replace(target)
+
+    def move(source, target, as_daemon=False):
+        rename(source, target, as_daemon)
+        moved.append((source, target, as_daemon))
+
+    def clear():
+        shutil.rmtree(fresh, ignore_errors=True)
+        subprocess.run([*AS_DAEMON, "/bin/rm", "-rf", str(fresh_db), str(old_db)])
+
     try:
         for part in ("new", "old"):
             (fresh / part).mkdir(parents=True, mode=0o700)
         with (backup / "state.tar.gz").open("rb") as fh:
             _run([*UNPACK, str(fresh / "new")], stdin=fh)
+        (fresh / "new" / ".version").write_text(about["from_version"] + "\n")
         if database:
             _run([*AS_DAEMON, "/bin/mkdir", "-m", "700", str(fresh_db)])
             with (backup / "postgres.tar.gz").open("rb") as fh:
                 _run([*AS_DAEMON, *UNPACK, str(fresh_db)], stdin=fh)
-        # From here on only renames, inside one filesystem.
-        for entry in STATE:
+        for entry in (*STATE, ".version"):
             if (data / entry).exists():
-                (data / entry).replace(fresh / "old" / entry)
+                move(data / entry, fresh / "old" / entry)
             if (fresh / "new" / entry).exists():
-                (fresh / "new" / entry).replace(data / entry)
+                move(fresh / "new" / entry, data / entry)
         if database:
             if _has_database(data):
-                _run([*AS_DAEMON, "/bin/mv", "-T", str(data / DATABASE), str(old_db)])
-            _run([*AS_DAEMON, "/bin/mv", "-T", str(fresh_db / "17"), str(data / DATABASE)])
+                move(data / DATABASE, old_db, as_daemon=True)
+            move(fresh_db / "17", data / DATABASE, as_daemon=True)
         # A cache the other version filled.
         _run([*AS_DAEMON, "/bin/rm", "-f", str(data / "redis" / "dump.rdb")])
-        (data / ".version").write_text(about["from_version"] + "\n")
-    finally:
-        shutil.rmtree(fresh, ignore_errors=True)
-        subprocess.run([*AS_DAEMON, "/bin/rm", "-rf", str(fresh_db), str(old_db)])
+    except BaseException:
+        # important: the folders `clear` deletes hold the live data until all of it is back in its place.
+        for source, target, as_daemon in reversed(moved):
+            rename(target, source, as_daemon)
+        clear()
+        raise
+    clear()
     return backup, aside
 
 
