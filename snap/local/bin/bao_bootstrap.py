@@ -22,6 +22,7 @@ import time
 import internal
 
 D = os.environ.get("SNAP_COMMON", "")
+STORE = os.path.join(D, "openbao", "data")
 NOT_OURS = 3  # exit code of `first`: the store was initialised, and not by this snap
 INIT_FILE = os.path.join(D, "secrets", "openbao-init.json")
 ENV_FILE = os.path.join(D, "orcastra.env")
@@ -119,6 +120,21 @@ def load_init():
         return None
 
 
+def keep(init):
+    """The only copy of the key: complete under its name, or not there."""
+    folder = os.path.dirname(INIT_FILE)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(INIT_FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(init, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(INIT_FILE + ".new", INIT_FILE)
+    fd = os.open(folder, os.O_RDONLY)
+    os.fsync(fd)
+    os.close(fd)
+
+
 def unseal(init):
     """Use the stored keys; the seal status afterwards."""
     st = {"sealed": True}
@@ -155,17 +171,27 @@ def first(on):
         raise SystemExit("OpenBao is empty, but this install has the key or the token of another store. "
                          "Restore a backup (sudo orcastra backups), or a snapshot (sudo snap saved orcastra)")
     log("initialising OpenBao (1 unseal key, stored in secrets/openbao-init.json)")
-    code, res = call("POST", "sys/init", body={"secret_shares": 1, "secret_threshold": 1}, on=on)
+    # While this is there and the key is not, what the store holds can never be opened: run-openbao starts over.
+    os.makedirs(STORE, exist_ok=True)
+    begun = os.path.join(STORE, ".first")
+    with open(begun, "w", encoding="utf-8") as fh:
+        os.fsync(fh.fileno())
+    code, res = call("POST", "sys/init", body={"secret_shares": 1, "secret_threshold": 1}, on=on, timeout=300)
     if code != 200:
         raise SystemExit(f"sys/init failed: HTTP {code}")
-    init = {"unseal_keys_b64": res["keys_base64"], "root_token": res["root_token"], "key_threshold": 1}
-    os.makedirs(os.path.dirname(INIT_FILE), mode=0o700, exist_ok=True)
-    fd = os.open(INIT_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(init, fh, indent=2)
-        fh.flush()
-        os.fsync(fh.fileno())  # the only copy of the key
+    keep({"unseal_keys_b64": res["keys_base64"], "root_token": res["root_token"], "key_threshold": 1})
+    os.unlink(begun)
     return 0
+
+
+def wait_active():
+    """Right after it is unsealed OpenBao answers, and has no mounts yet."""
+    ends = time.monotonic() + 60
+    while time.monotonic() < ends:
+        if call("GET", "sys/health")[0] == 200:
+            return
+        time.sleep(0.2)
+    raise SystemExit("OpenBao is unsealed and did not get ready")
 
 
 def main(argv):
@@ -191,6 +217,7 @@ def main(argv):
     root = (init or {}).get("root_token")
     if not root:
         return 0
+    wait_active()
 
     # PKI and KV, idempotent.
     code, mounts = call("GET", "sys/mounts", token=root)

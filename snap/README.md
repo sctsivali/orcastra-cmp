@@ -14,11 +14,12 @@
 | autoheal | `orcastra.watchdog` | none |
 
 Only root can listen on ports below 1024, so another user of the host cannot take the place of a service.
-Only root and the two services can enter `run/sock`. The loopback ports answer every user of the host, and
-ask for the same credentials as the dashboard does. On a host with other users, set `https-port` to a port
-below 1024 as well, such as 443: 6969 is free for anybody while nginx is down. `status` warns when the host
-has lowered that limit (`net.ipv4.ip_unprivileged_port_start`). An install or update stops, and says why,
-when another program holds one of these ports. To look into the database:
+Only root and the two services can enter `run/sock`. The loopback ports answer every user of the host,
+and ask for the same credentials as the dashboard does. On a host with other users, set `https-port` to a
+port below 1024 as well, such as 443: 6969 is free for anybody while nginx is down. Version 1.0.0
+answered on IPv4 only: with a public IPv6 address, check that the firewall covers it before the update.
+`status` warns when the host has lowered that limit (`net.ipv4.ip_unprivileged_port_start`). An install
+or update stops, and says why, when another program holds one of these ports. To look into the database:
 `sudo psql -h /var/snap/orcastra/common/run/sock -p 54329 -U orcastra`, with `POSTGRES_PASSWORD` from
 `orcastra.env`. Version 1.0.0 used the loopback ports 54329, 63799, 18200, 18201, 14050 and 12025.
 

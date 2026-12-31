@@ -111,6 +111,12 @@ def test_a_setting_that_is_not_one_line_of_text_is_refused_before_anything_chang
         importer.unpack(bundle(tmp_path, files), work(tmp_path))
 
 
+def test_a_file_nested_without_end_is_refused(importer, tmp_path) -> None:
+    deep = b'{"SECRET_KEY": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+    with pytest.raises(SystemExit, match="env.json"):
+        importer.unpack(bundle(tmp_path, {**NEEDED, "env.json": deep}), work(tmp_path))
+
+
 def test_settings_that_are_no_list_of_names_are_refused(importer, tmp_path) -> None:
     with pytest.raises(SystemExit, match="env.json"):
         importer.unpack(bundle(tmp_path, {**NEEDED, "env.json": b"[]"}), work(tmp_path))
@@ -167,7 +173,7 @@ def test_an_import_that_stopped_half_way_is_known_to_the_next_start() -> None:
     assert begun < applied < swapped < command.index('rm -f "$HALF_IMPORT"')
     launcher = (BIN / "run-backend").read_text()
     assert launcher.index("$HALF_IMPORT") < launcher.index("bao_bootstrap.py")
-    assert ".import-half" in (BIN / "backups.py").read_text(), "a restored backup is whole again"
+    assert ".import-half" in load("backups").STATE, "it goes and comes back with the data it is about"
 
 
 def test_files_are_put_among_those_that_are_there(importer, tmp_path) -> None:
@@ -209,7 +215,7 @@ sleep 1.5; echo second; echo third >&2; python3 -c 'print("fourth")'; touch "{da
     assert (data / "said.log").stat().st_mode & 0o077 == 0
 
 
-def test_a_request_to_snapd_that_was_cut_off_is_made_again(tmp_path) -> None:
+def test_a_request_snapd_refuses_is_made_again(tmp_path) -> None:
     snap, data = tmp_path / "snap", tmp_path / "common"
     (snap / "bin").mkdir(parents=True)
     data.mkdir()

@@ -58,12 +58,18 @@ works 6969 https://dashboard.example.com:6969 host=dashboard.example.com
 has "its certificate names it" 'DNS:dashboard.example.com' "$(san 6969)"
 long="$(printf 'a%.0s' {1..61}).$(printf 'b%.0s' {1..61}).$(printf 'c%.0s' {1..61}).example.com"
 works 6969 "https://$long:6969" "host=$long"
-ss -ltnp 'sport = :443' | tail -n +2  # nothing, or what makes the next one fail
-works 443 https://203.0.113.7 host=203.0.113.7 https-port=443
-has "its certificate names it" 'IP Address:203.0.113.7' "$(san 443)"
-works 443 'https://[fd00:1::5]' host=fd00:1::5
+# Some runners have a proxy of their own on 443, which the snap is right to refuse.
+port=443 shown=""
+if ss -ltnH 'sport = :443' | grep -q .; then
+  refused https-port 443 'another program'
+  echo "  SKIP  https-port=443: $(ss -ltnpH 'sport = :443' | awk '{print $4, $6}' | head -1)"
+  port=8445 shown=":8445"
+fi
+works "$port" "https://203.0.113.7$shown" host=203.0.113.7 "https-port=$port"
+has "its certificate names it" 'IP Address:203.0.113.7' "$(san "$port")"
+works "$port" "https://[fd00:1::5]$shown" host=fd00:1::5
 if [ -e /proc/net/if_inet6 ]; then
-  is "it listens on IPv6" 200 "$(curl -gsk -o /dev/null -w '%{http_code}' 'https://[::1]:443/healthz')"
+  is "it listens on IPv6" 200 "$(curl -gsk -o /dev/null -w '%{http_code}' "https://[::1]:$port/healthz")"
 fi
 works 6969 https://dashboard.example.com:6969 host=dashboard.example.com https-port=6969 console-host=console.example.com
 code() { curl -sk -o /dev/null -w '%{http_code}' --resolve "$1:6969:127.0.0.1" "https://$1:6969$2"; }

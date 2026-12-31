@@ -121,7 +121,8 @@ sudo tar -czf "$C/import/link.tar.gz" -C /tmp/odd . && sudo rm -rf /tmp/odd
 said="$(sudo orcastra import-docker "$C/import/link.tar.gz" 2>&1)" && { echo "a link was taken"; exit 1; }
 grep -q 'is not a file or a folder' <<<"$said" && grep -q 'Nothing was changed' <<<"$said" && echo "a bundle with a link changes nothing"
 # The operator's connection drops while it runs.
-sudo python3 "$GITHUB_WORKSPACE/.github/snap-ci/hangup.py" 'goes on when the connection drops' orcastra import-docker "$C/import/export.tar.gz"
+sudo python3 "$GITHUB_WORKSPACE/.github/snap-ci/hangup.py" 'goes on when the connection drops' orcastra import-docker "$C/import/export.tar.gz" \
+  || { echo "--- import.log"; sudo cat "$C/run/import.log"; exit 1; }
 sudo grep -q 'Import finished' "$C/run/import.log" && echo "the import finished without its terminal"
 for i in $(seq 1 120); do curl -fsSk -o /dev/null --max-time 3 https://127.0.0.1:6969/healthz && break; sleep 3; done
 for i in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:336/health && break; sleep 3; done

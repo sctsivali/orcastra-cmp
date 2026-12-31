@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import internal
+
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORT = "6969"
 # Linux: IPV6_ADDR_PREFERENCES and IPV6_PREFER_SRC_PUBLIC. A temporary address changes by itself.
@@ -109,6 +111,12 @@ def has_ipv6():
     return True
 
 
+def listens_on_ipv6(port):
+    """Asked as nginx starts. Another program that has the IPv6 side does not stop the dashboard on IPv4;
+    `orcastra status` says so."""
+    return has_ipv6() and not internal.taken(int(port), (socket.AF_INET6,))
+
+
 def url_of(host, port):
     host = f"[{host}]" if ":" in host else host
     return f"https://{host}" if port == "443" else f"https://{host}:{port}"
@@ -131,6 +139,8 @@ def main(argv):
     data, save = Path(os.environ["SNAP_COMMON"]), "--save" in argv
     if argv[:1] == ["url"]:
         print(current_pair(data)[1])
+    elif argv[:1] == ["ipv6"]:
+        return 0 if has_ipv6() else 1
     elif argv[:1] == ["show"]:
         print(*current_pair(data, save=save))
     else:
