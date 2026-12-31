@@ -1,8 +1,11 @@
-"""Import the env settings and Vault secrets of an Orcastra Mini Docker export.
+"""The settings, secrets and files of an Orcastra Mini Docker export, for `orcastra import-docker`.
 
-Called by `orcastra import-docker` with the extracted bundle directory. The Docker values win:
-the encryption key under secret/orcastra/encryption-key must be the one the database rows were
-encrypted with. Values are never printed.
+    import-docker.py unpack BUNDLE FOLDER   check the bundle, and print how many Vault secrets it holds
+    import-docker.py ready                  OpenBao can take the secrets
+    import-docker.py apply FOLDER           from here on the install changes
+
+The Docker values win: the encryption key under secret/orcastra/encryption-key must be the one the
+database rows were encrypted with. Values are never printed.
 """
 
 import fcntl
@@ -10,12 +13,15 @@ import json
 import os
 import shlex
 import sys
+import tarfile
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+import internal
 
 D = os.environ["SNAP_COMMON"]
 ENV_FILE = os.path.join(D, "orcastra.env")
-BAO = "http://127.0.0.1:%s" % os.environ.get("BAO_PORT", "18200")
 
 # Must match KEEP_ENV of orcastra-export-docker.py; anything else in env.json is ignored.
 ALLOWED = {
@@ -82,37 +88,93 @@ def _merge_env(bundle):
 
 def bao(method, path, token, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"{BAO}/v1/{path}", data=data, method=method,
+    req = urllib.request.Request(f"{internal.BAO_URL}/v1/{path}", data=data, method=method,
                                  headers={"X-Vault-Token": token, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         raw = r.read()
         return json.loads(raw) if raw else {}
 
 
-def import_kv(bundle):
+def unpack(bundle, folder):
+    """Python and not tar, which opens the files of a subfolder in a way the sandbox refuses. The `data`
+    filter keeps every entry inside the folder."""
+    try:
+        with tarfile.open(bundle) as archive:
+            archive.extractall(folder, filter="data")
+    except tarfile.FilterError as exc:
+        sys.exit(f"refusing the bundle: {exc}")
+    except (tarfile.TarError, EOFError, ValueError) as exc:
+        sys.exit(f"the bundle cannot be read: {exc}")
+    except OSError as exc:
+        sys.exit(f"the bundle could not be unpacked: {exc.strerror or exc}")
+    for name in ("manifest.json", "db.dump", "vault-kv.json", "env.json"):
+        if not (Path(folder) / name).is_file():
+            sys.exit(f"this is not an Orcastra export: {name} is missing")
+    return len(secrets(folder))
+
+
+def secrets(folder):
+    kv = json.loads((Path(folder) / "vault-kv.json").read_text())
+    for path in kv:
+        if path.startswith("/") or ".." in path.split("/"):
+            sys.exit(f"refusing odd secret path in the bundle: {path!r}")
+    return kv
+
+
+def vault_token():
     token = env_value(read_env_lines(), "VAULT_TOKEN")
     if not token:
         sys.exit("OpenBao has no token yet: start the snap once (sudo snap start orcastra) and retry")
-    seal = bao("GET", "sys/seal-status", token)
-    if seal.get("sealed"):
+    return token
+
+
+def ready():
+    if bao("GET", "sys/seal-status", vault_token()).get("sealed"):
         sys.exit("OpenBao is sealed: sudo snap restart orcastra.backend, then retry")
-    with open(os.path.join(bundle, "vault-kv.json")) as fh:
-        kv = json.load(fh)
+
+
+def import_kv(folder):
+    token, kv = vault_token(), secrets(folder)
     for path, data in kv.items():
-        if path.startswith("/") or ".." in path.split("/"):
-            sys.exit(f"refusing odd secret path in the bundle: {path!r}")
         bao("POST", f"secret/data/{path}", token, {"data": data})
     log(f"wrote {len(kv)} secrets to OpenBao secret/")
 
 
-def main():
-    bundle = sys.argv[1]
+def place(folder):
+    """config/ and uploads/ among what is there; a file of the same name is replaced."""
+    moved = 0
+    for name in ("config", "uploads"):
+        start = Path(folder) / name
+        for source in sorted(start.rglob("*")):
+            target = Path(D) / name / source.relative_to(start)
+            if source.is_dir() and not source.is_symlink():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(target)
+                moved += 1
+    log(f"moved {moved} files into config/ and uploads/")
+    return moved
+
+
+def main(argv):
+    step, *rest = argv
     try:
-        merge_env(bundle)
-        import_kv(bundle)
+        if step == "unpack":
+            print(unpack(*rest))
+        elif step == "ready":
+            ready()
+        elif step == "apply":
+            merge_env(*rest)
+            import_kv(*rest)
+            place(*rest)
+        else:
+            sys.exit(__doc__)
     except urllib.error.HTTPError as exc:
         sys.exit(f"OpenBao refused: HTTP {exc.code}")
+    except (OSError, ValueError) as exc:
+        sys.exit(f"{step} failed: {exc}")
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

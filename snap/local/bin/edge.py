@@ -8,20 +8,27 @@ is changed; everything else, the security rules above all, is the Docker file li
 A line this expects and does not find is an error: the build tests stop there, not an install.
 """
 
+import datetime
+import fcntl
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-import address
+from cryptography import x509
 
-BACKEND, FRONTEND = "http://127.0.0.1:14050", "http://127.0.0.1:12025"
+import address
+import internal
+
 UNUSED_NAME = "console.invalid"
+LAST_MONTH, ONE_DAY = datetime.timedelta(days=30), datetime.timedelta(days=1)
 # nginx answers these by itself: nothing upstream, or a certificate TLS turned down.
 PAGES = """\
     # What this server says when the dashboard cannot: see conf/pages.
     error_page 502 503 504 /_orcastra/starting.$orcastra_answer_as;
+    # http:// on the https port. The method stays, and a browser does not remember it for good.
+    error_page 497 =307 https://$http_host$request_uri;
     error_page 495 =400 /_orcastra/certificate.$orcastra_answer_as;
     location ^~ /_orcastra/ {
         internal;
@@ -52,8 +59,8 @@ def server(text, *, port, data, secret, ipv6, console=UNUSED_NAME, certs=None, p
     text = _swap(text, r"^ *resolver 127\.0\.0\.11 [^;]*;\n", "", "resolver")
     text = _swap(text, r"/etc/nginx/certs/", f"{certs or f'{data}/certs'}/", "certificate")
     text = _swap(text, r"/var/log/nginx/", f"{data}/nginx/logs/", "access_log")
-    text = _swap(text, r"http://frontend:2025", FRONTEND, "frontend")
-    text = _swap(text, r"http://backend:4050", BACKEND, "backend")
+    text = _swap(text, r"http://frontend:2025", internal.FRONTEND_URL, "frontend")
+    text = _swap(text, r"http://backend:4050", internal.BACKEND_URL, "backend")
     lines = []
     for line in text.splitlines():
         if not line.lstrip().startswith("#"):
@@ -86,16 +93,42 @@ def write(out, *, source, template, snap, data, port, secret, ipv6, console, cer
     _private(out / "nginx.conf", text)
 
 
+def _due(crt):
+    """In its last month, or of no use today: unreadable, or made while this host's clock was ahead. A
+    day is allowed for a clock that is a little behind until the network is up."""
+    try:
+        made = x509.load_pem_x509_certificate(Path(crt).read_bytes())
+    except (OSError, ValueError):
+        return True
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return now > made.not_valid_after_utc - LAST_MONTH or now < made.not_valid_before_utc - ONE_DAY
+
+
 def certificate(certs, host, console, openssl="openssl"):
-    """Self-signed for the names people open, made again only when they change. Certificates of the
-    operator's own (certs/custom) are never touched."""
+    """Self-signed for the names people open, made again when they change and before it ends.
+    Certificates of the operator's own (certs/custom) are never touched."""
     certs = Path(certs)
     certs.mkdir(parents=True, exist_ok=True)
+    with open(certs / ".lock", "w", encoding="utf-8") as lock:  # nginx starts while the watchdog renews
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _certificate(certs, host, console, openssl)
+
+
+def renew(certs, openssl="openssl"):
+    """For a running nginx: the same names again when the certificate is due."""
+    stamp = Path(certs) / ".host"
+    if not stamp.is_file():
+        return False
+    host, _, console = stamp.read_text().strip().partition(" ")
+    return certificate(certs, host, console, openssl)
+
+
+def _certificate(certs, host, console, openssl):
     names = " ".join(filter(None, (host, console)))
     stamp = certs / ".host"
     if (certs / "custom").exists():
         return False
-    if (certs / "server.crt").is_file() and (certs / "server.crt").stat().st_size and stamp.is_file() and stamp.read_text().strip() == names:
+    if stamp.is_file() and stamp.read_text().strip() == names and not _due(certs / "server.crt"):
         return False
     kind = "IP" if ":" in host or re.fullmatch(r"[0-9.]+", host) else "DNS"
     san = [f"{kind}:{host}", *([f"DNS:{console}"] if console else []), "DNS:localhost", "IP:127.0.0.1"]
@@ -108,6 +141,7 @@ def certificate(certs, host, console, openssl="openssl"):
     if done.returncode != 0:
         raise ValueError(f"openssl could not make a certificate for {host}: {done.stderr.strip()[-300:]}")
     fresh["server.key"].chmod(0o600)
+    stamp.unlink(missing_ok=True)  # stopped between the two, the next start makes the pair again
     for name, path in fresh.items():
         path.replace(certs / name)
     stamp.write_text(names)

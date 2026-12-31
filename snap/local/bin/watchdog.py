@@ -7,12 +7,15 @@ Every pass, from the first one:
     the one people open, and has settled
   - OpenBao: it comes back sealed after a crash; the stored key opens it again. With the key moved
     off the host it stays sealed, for an Administrator to unseal from Host Health
+  - the certificate the snap made for itself: made again in its last month, and nginx reads it without
+    dropping a connection
   - the access log: at most KEEP files of LOG_LIMIT bytes
 After the first start has had its time, a backend or frontend that fails five health checks in a row
 restarts: a process that hangs never exits.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -21,14 +24,17 @@ from pathlib import Path
 
 import address
 import bao_bootstrap
+import edge
+import internal
 
 UNITS = ("postgres", "redis", "openbao", "backend", "frontend", "nginx")
 WITH_ADDRESS = ("backend", "frontend", "nginx")
-HEALTH = {"backend": "http://127.0.0.1:14050/health", "frontend": "http://127.0.0.1:12025/healthz"}
+HEALTH = {"backend": f"{internal.BACKEND_URL}/health", "frontend": f"{internal.FRONTEND_URL}/healthz"}
 INTERVAL = 15
 SETTLED = 3  # passes an address has to stay the same
 FAILURES = 5
 FIRST_START, AFTER_RESTART = 300, 120  # seconds without health checks
+CERTIFICATE_EVERY = 3600
 LOG_LIMIT, KEEP = 50 * 1024 * 1024, 5  # as Docker's json-file driver on a Docker Mini
 
 
@@ -62,9 +68,10 @@ def rotate(path, limit=LOG_LIMIT, keep=KEEP):
 
 
 class Watchdog:
-    def __init__(self, *, data, restart, health, seal, url, clock=time.monotonic):
+    def __init__(self, *, data, restart, health, seal, url, clock=time.monotonic, renew=lambda: False, reload=lambda: None):
         self.data, self.health, self.seal, self.url, self.clock = Path(data), health, seal, url, clock
-        self._restart = restart
+        self._restart, self._renew, self._reload = restart, renew, reload
+        self._certificate_from, self._renewed = clock(), False
         self._said = {}
         self._replaced = 0
         self._wanted, self._wanted_for = None, 0
@@ -130,11 +137,20 @@ class Watchdog:
             if self._failed[unit] >= FAILURES:
                 self.restart([unit], f"{unit} failed {FAILURES} health checks in a row")
 
+    def certificate(self):
+        if self.clock() >= self._certificate_from:
+            self._certificate_from = self.clock() + CERTIFICATE_EVERY
+            self._renewed = self._renew() or self._renewed
+        if self._renewed:
+            self._reload()
+            self._renewed = False
+            log("renewed the server certificate before it ends")
+
     def logs(self):
         rotate(self.data / "nginx" / "logs" / "access.log")
 
     def check(self):
-        for step in (self.restored, self.moved, self.sealed, self.hangs, self.logs):
+        for step in (self.restored, self.moved, self.sealed, self.hangs, self.certificate, self.logs):
             try:
                 if step() is True:
                     return  # nothing below means anything on a folder that is about to change
@@ -155,10 +171,16 @@ def _answers(unit):
         return False
 
 
+def _nginx_reads_again(data):
+    os.kill(int((data / "run" / "nginx.pid").read_text()), signal.SIGHUP)
+
+
 def main():
     data = Path(os.environ["SNAP_COMMON"])
     dog = Watchdog(data=data, restart=_snapctl_restart, health=_answers, seal=bao_bootstrap.unseal_if_sealed,
-                   url=lambda: address.current_pair(data, save=True, settled=True)[1])
+                   url=lambda: address.current_pair(data, save=True, settled=True)[1],
+                   renew=lambda: edge.renew(data / "certs", f"{os.environ['SNAP']}/usr/bin/openssl"),
+                   reload=lambda: _nginx_reads_again(data))
     while True:
         time.sleep(INTERVAL)
         dog.check()

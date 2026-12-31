@@ -7,15 +7,13 @@
 would undo the update, so it goes back to its default and the log says so.
 """
 
-import errno
 import ipaddress
 import re
-import socket
 import sys
 
+import internal
+
 DEFAULT_PORT = 6969
-# PostgreSQL, Redis, OpenBao (API and cluster), backend, frontend: the same numbers as common.sh.
-INTERNAL_PORTS = (54329, 63799, 18200, 18201, 14050, 12025)
 
 _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 # A browser reads a name whose last part is a number as an IPv4 address.
@@ -98,31 +96,15 @@ def console_problem(value, host):
     return None
 
 
-def _taken(port):
-    """Another program listens on this port, on any address nginx would need."""
-    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
-        try:
-            with socket.socket(family, socket.SOCK_STREAM) as probe:
-                # Without this a connection that just closed would count as a listener.
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if family == socket.AF_INET6:
-                    probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                probe.bind((address, port))
-        except OSError as exc:
-            if exc.errno == errno.EADDRINUSE:
-                return True
-    return False
-
-
 def port_problem(value, current):
     """Why `https-port` cannot be this value, or None. `current` is the port nginx holds now."""
     shown = _shown(value)
     if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or int(value) > 65535:
         return f"{shown} is not a port number between 1 and 65535"
     port = int(value)
-    if port in INTERNAL_PORTS:
+    if port in internal.PORTS:
         return f"{shown} is used by Orcastra itself, choose another port"
-    if port != current and _taken(port):
+    if port != current and internal.taken(port):
         return f"{shown} is already used by another program on this host (see: sudo ss -ltnp 'sport = :{port}')"
     return None
 

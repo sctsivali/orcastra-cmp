@@ -39,14 +39,14 @@ environment:
   LC_ALL: C.UTF-8
 
 hooks:
+  # All three look whether a port is free. configure also tries the new settings with nginx before
+  # anything restarts.
   install:
-    plugs: [network]
-  # Tries the new settings before anything restarts: a port has to be free, and nginx has to accept
-  # its configuration.
+    plugs: [network, network-bind]
   configure:
     plugs: [network, network-bind]
   post-refresh:
-    plugs: [network]
+    plugs: [network, network-bind]
 
 apps:
   orcastra:
@@ -172,13 +172,15 @@ parts:
     override-build: |
       set -eu
       base="https://github.com/openbao/openbao/releases/download/v${BAO_VERSION}"
-      a="$CRAFT_ARCH_BUILD_FOR"
-      curl -fsSL "$base/openbao_${BAO_VERSION}_linux_${a}.tar.gz" -o /tmp/bao.tgz
-      curl -fsSL "$base/openbao_${BAO_VERSION}_checksums.txt" -o /tmp/bao.sums || true
-      if [ -s /tmp/bao.sums ]; then
-        want="$(grep " openbao_${BAO_VERSION}_linux_${a}.tar.gz\$" /tmp/bao.sums | cut -d' ' -f1)"
-        echo "$want  /tmp/bao.tgz" | sha256sum -c -
-      fi
+      # Of the release's checksums.txt, whose signature by the OpenBao release key was checked. A new
+      # version needs new ones.
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64) want=07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4 ;;
+        arm64) want=983ce6e4c9bc431d2f8767f72286bb4989859c3526ecc30c529d2c36a7c098b8 ;;
+        *) echo "unsupported $CRAFT_ARCH_BUILD_FOR"; exit 1 ;;
+      esac
+      curl -fsSL "$base/openbao_${BAO_VERSION}_linux_${CRAFT_ARCH_BUILD_FOR}.tar.gz" -o /tmp/bao.tgz
+      echo "$want  /tmp/bao.tgz" | sha256sum -c -
       mkdir -p /tmp/bao "$CRAFT_PART_INSTALL/bin"
       tar -xzf /tmp/bao.tgz -C /tmp/bao
       install -m 0755 /tmp/bao/bao "$CRAFT_PART_INSTALL/bin/bao"

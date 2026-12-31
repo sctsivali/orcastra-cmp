@@ -5,6 +5,7 @@ ORCASTRA_UNIT=install
 . "$SNAP/bin/common.sh"
 
 umask 077
+"$PYTHON" "$SNAP/bin/internal.py"
 mkdir -p "$D"/{postgres,redis,openbao/data,certs,uploads,config,nginx,tmp}
 
 if [ ! -f "$ENV_FILE" ]; then

@@ -18,7 +18,7 @@ key_hash() { # $1 addr $2 token
   { curl -fsS -H "X-Vault-Token: $2" "$1/v1/secret/data/orcastra/encryption-key" 2>/dev/null || echo '{}'; } \
     | python3 -c 'import json,sys,hashlib;d=json.load(sys.stdin).get("data");print(hashlib.sha256(json.dumps(d["data"],sort_keys=True).encode()).hexdigest() if d else "none")'
 }
-before="$(key_hash http://127.0.0.1:18200 "$tok")"
+before="$(key_hash http://127.0.0.1:334 "$tok")"
 echo "encryption key (sha256) before: ${before:0:12}"
 
 mkdir -p /tmp/fake && cd /tmp/fake
@@ -30,7 +30,14 @@ POSTGRES_DB=orcastra
 SECRET_KEY=$secret_key
 AUTHENTIK_CLIENT_ID=ci-marker
 APP_VERSION=1.0.0
+UPLOADS_DIR=/tmp/fake/uploads
 ENV
+# Files as the backend keeps them: in folders, owned by its own user.
+mkdir -p config/backend/deep uploads/iso
+echo '{"ci": "metadata"}' >config/backend/node_metadata.json
+echo deep >config/backend/deep/note.txt
+head -c 3M /dev/urandom >uploads/iso/ci.iso
+sudo chown -R 1000:1000 config uploads
 cat >docker-compose.yml <<'YML'
 services:
   postgres:
@@ -50,8 +57,8 @@ docker compose up -d --quiet-pull
 for i in $(seq 1 60); do docker compose exec -T postgres pg_isready -U orcastra -q && break; sleep 2; done
 for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:18299/v1/sys/health && break; sleep 2; done
 
-docker run --rm --network host -e PGPASSWORD="$pgpw" postgres:17-alpine \
-  pg_dump -h 127.0.0.1 -p 54329 -U orcastra -Fc orcastra >/tmp/snap.dump
+docker run --rm -v "$C/run/sock:/sock" -e PGPASSWORD="$pgpw" postgres:17-alpine \
+  pg_dump -h /sock -p 54329 -U orcastra -Fc orcastra >/tmp/snap.dump
 docker compose exec -T postgres pg_restore -U orcastra -d orcastra --no-owner --exit-on-error </tmp/snap.dump
 
 # Copy every kv secret from OpenBao into the stand-in Vault, plus a marker.
@@ -65,7 +72,7 @@ def call(base, tok, method, path, body=None):
     except urllib.error.HTTPError as e:
         if e.code == 404: return {}
         raise
-src, dst = ("http://127.0.0.1:18200", os.environ["SRC_TOKEN"]), ("http://127.0.0.1:18299", "citoken")
+src, dst = ("http://127.0.0.1:334", os.environ["SRC_TOKEN"]), ("http://127.0.0.1:18299", "citoken")
 n = 0
 def walk(p):
     global n
@@ -100,17 +107,25 @@ test "$code" = 403
 
 echo "--- import"
 sudo mkdir -p "$C/import" && sudo cp /tmp/export.tar.gz "$C/import/"
-sudo orcastra import-docker "$C/import/export.tar.gz"
+head -c 200000 /tmp/export.tar.gz | sudo tee "$C/import/half.tar.gz" >/dev/null
+said="$(sudo orcastra import-docker "$C/import/half.tar.gz" 2>&1)" && { echo "half a bundle was taken"; exit 1; }
+grep -q 'Nothing was changed' <<<"$said" && curl -fsSk -o /dev/null https://127.0.0.1:6969/healthz && echo "half a bundle changes nothing"
+# The operator's connection drops while it runs.
+sudo python3 "$GITHUB_WORKSPACE/.github/snap-ci/hangup.py" 'goes on when the connection drops' orcastra import-docker "$C/import/export.tar.gz"
+sudo grep -q 'Import finished' "$C/run/import.log" && echo "the import finished without its terminal"
 for i in $(seq 1 120); do curl -fsSk -o /dev/null --max-time 3 https://127.0.0.1:6969/healthz && break; sleep 3; done
-for i in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:14050/health && break; sleep 3; done
+for i in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:336/health && break; sleep 3; done
 sudo orcastra status
 
 code=$(curl -sk -o /tmp/login -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert /tmp/admin.pem)
 echo "old Administrator after import: HTTP $code"; test "$code" = 200
 tok2="$(root_token)"; echo "::add-mask::$tok2"
-after="$(key_hash http://127.0.0.1:18200 "$tok2")"
+after="$(key_hash http://127.0.0.1:334 "$tok2")"
 echo "encryption key (sha256) after: ${after:0:12}"; test "$before" = "$after"
-curl -fsS -H "X-Vault-Token: $tok2" http://127.0.0.1:18200/v1/secret/data/ci/marker | grep -q from-docker && echo "marker secret moved"
+curl -fsS -H "X-Vault-Token: $tok2" http://127.0.0.1:334/v1/secret/data/ci/marker | grep -q from-docker && echo "marker secret moved"
+sudo cmp config/backend/node_metadata.json "$C/config/node_metadata.json"
+sudo cmp config/backend/deep/note.txt "$C/config/deep/note.txt"
+sudo cmp uploads/iso/ci.iso "$C/uploads/iso/ci.iso" && echo "files moved"
 sudo grep -q "^AUTHENTIK_CLIENT_ID=ci-marker" "$C/orcastra.env" && echo "settings moved"
 ! sudo grep -q '^BOOTSTRAP_ADMIN_TOKEN=.\+' "$C/orcastra.env" && echo "bootstrap window closed"
 out=$(sudo orcastra import-docker "$C/import/export.tar.gz" 2>&1) && { echo "a second import must need --force"; exit 1; }

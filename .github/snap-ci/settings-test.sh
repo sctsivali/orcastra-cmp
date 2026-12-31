@@ -25,7 +25,7 @@ refused host ':::' 'IPv6'
 refused host 'https://dashboard.example.com' 'https://'
 refused host 'a b' 'DNS name'
 refused host 'fe80::1' 'link-local'
-for port in 14050 12025 54329 63799 18200 18201; do refused https-port "$port" 'Orcastra itself'; done
+for port in 334 335 336 337; do refused https-port "$port" 'Orcastra itself'; done
 refused https-port 7443 'another program'
 refused https-port 0 'between 1 and 65535'
 refused https-port 65536 'between 1 and 65535'

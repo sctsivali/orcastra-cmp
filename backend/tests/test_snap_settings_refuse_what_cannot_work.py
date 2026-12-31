@@ -10,7 +10,7 @@ from tests._snap_scripts import load
 
 settings = load("snap_settings")
 
-INTERNAL = [54329, 63799, 18200, 18201, 14050, 12025]
+INTERNAL = [334, 335, 336, 337]
 
 
 @pytest.mark.parametrize("host", [
@@ -61,14 +61,6 @@ def test_a_port_of_the_snap_itself_is_refused(port: int) -> None:
     assert "Orcastra itself" in settings.port_problem(str(port), current=port)
 
 
-def test_the_internal_ports_are_the_ones_the_launchers_use() -> None:
-    from tests._snap_scripts import BIN
-
-    text = (BIN / "common.sh").read_text()
-    in_shell = {int(line.split("=")[1]) for line in text.splitlines() if line.split("=")[0].endswith("_PORT") and line.split("=")[1].isdigit()}
-    assert in_shell == set(settings.INTERNAL_PORTS) == set(INTERNAL)
-
-
 @pytest.mark.parametrize("family, address", [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")])
 def test_a_port_another_program_listens_on_is_refused(family: int, address: str) -> None:
     with socket.socket(family) as other:
@@ -94,7 +86,7 @@ def test_a_host_without_ipv6_has_no_port_taken_for_that_reason(monkeypatch: pyte
     with real(socket.AF_INET) as free:
         free.bind(("127.0.0.1", 0))
         port = str(free.getsockname()[1])
-    monkeypatch.setattr(settings.socket, "socket", ipv4_only)
+    monkeypatch.setattr(settings.internal.socket, "socket", ipv4_only)
     assert settings.port_problem(port, current=6969) is None
 
 
@@ -123,7 +115,7 @@ def test_a_console_name_of_its_own_is_accepted(console: str) -> None:
 def test_the_command_names_the_setting_and_fails(capsys: pytest.CaptureFixture[str]) -> None:
     assert settings.main(["check", "nama:8443", "6969", "", "6969"]) == 1
     assert capsys.readouterr().err.startswith("host: ")
-    assert settings.main(["check", "", "14050", "", "6969"]) == 1
+    assert settings.main(["check", "", "336", "", "6969"]) == 1
     assert capsys.readouterr().err.startswith("https-port: ")
     assert settings.main(["check", "dashboard.example.com", "6969", "console.example.com", "6969"]) == 0
     # The first install has no port of nginx to compare with yet.
@@ -131,7 +123,7 @@ def test_the_command_names_the_setting_and_fails(capsys: pytest.CaptureFixture[s
 
 
 @pytest.mark.parametrize("stored, kept", [
-    (("nama:8443", "14050", ""), ("", "6969", "")),
+    (("nama:8443", "336", ""), ("", "6969", "")),
     (("dashboard.example.com", "443", "console.example.com"), ("dashboard.example.com", "443", "console.example.com")),
     (("....", "", "10.0.0.5"), ("", "6969", "")),
     (("....", "abc", ""), ("", "6969", "")),

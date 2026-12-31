@@ -16,4 +16,12 @@ within() { local ends=$((SECONDS + $1)); shift; until "$@"; do [ "$SECONDS" -lt 
 answers() { curl -fsk -o /dev/null --max-time 3 "https://127.0.0.1:${1:-6969}/api/v1/auth/cert-status"; }
 all_ok() { local s; s="$(orcastra status 2>/dev/null)" && ! grep -q 'DOWN\|SEALED' <<<"$s"; }
 up() { within "${2:-240}" answers "${1:-6969}" && within 60 all_ok || { fail "the dashboard comes up"; orcastra status; }; }
+# Where the installed version listens: 1.0.0 on loopback ports every user of the host can use.
+SOCK="$C/run/sock"
+bao_url() { if ss -ltnH 'sport = :334' | grep -q .; then echo http://127.0.0.1:334; else echo http://127.0.0.1:18200; fi; }
+db() { # psql arguments, as the dashboard's own database user
+  local at=127.0.0.1
+  [ ! -S "$SOCK/.s.PGSQL.54329" ] || at="$SOCK"
+  PGPASSWORD="$(env_value POSTGRES_PASSWORD)" psql -h "$at" -p 54329 -U orcastra -d orcastra "$@"
+}
 env_value() { sed -n "s/^$1=//p" "$C/orcastra.env"; }
