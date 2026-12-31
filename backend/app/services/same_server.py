@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import AuthenticatedUser
+from app.core.cluster_endpoints import ClusterEndpointRefused, require_cluster_endpoint
 from app.core.blocking import BlockingPoolFull, BlockingTimeout, run_blocking
 from app.core.vault_client import VaultClientError
 from app.services.activity_logger import get_activity_logger
@@ -74,6 +75,7 @@ def _refuse(message: str, *, code: str = CODE, status_code: int = status.HTTP_40
 
 
 def _look(endpoint: str) -> Server:
+    require_cluster_endpoint(endpoint)
     presented = pinning.fetch_server_fingerprint(endpoint, total=HANDSHAKE_SECONDS)
     if presented and pinning.fetch_public_ca_fingerprint(endpoint, total=HANDSHAKE_SECONDS, any_name=True) == presented:
         presented = None
@@ -87,6 +89,8 @@ async def look(endpoint: str, user: AuthenticatedUser) -> Server:
             _look, endpoint, timeout=LOOK_SECONDS, label="registration.server", executor=_POOL, max_in_flight=12,
             concurrency_key=(user.email or user.user_id or "").lower(), max_in_flight_per_key=_PER_PERSON,
         )
+    except ClusterEndpointRefused as refused:
+        _refuse(str(refused), code="endpoint_refused", status_code=status.HTTP_422_UNPROCESSABLE_ENTITY)
     except BlockingTimeout:
         return Server(pinning.endpoint_address(endpoint))
     except BlockingPoolFull:

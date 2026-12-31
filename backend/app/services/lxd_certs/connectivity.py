@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 import requests
 from pylxd import Client
 
+from app.core.cluster_endpoints import ClusterEndpointRefused, require_cluster_endpoint
 from app.core.url_safety import normalize_endpoint
 from app.services.lxd import cert_files, health
 from app.services.lxd.connection import DEFAULT_LXD_TIMEOUT, FingerprintHTTPAdapter
@@ -150,6 +151,7 @@ class ConnectivityMixin:
             cert_data = self.get_cluster_certificate(cluster_id)
 
             endpoint = normalize_endpoint(metadata["endpoint"])
+            require_cluster_endpoint(endpoint)
 
             # important: use the shared materializer. It writes the same bounded pair per
             # cluster as the connection manager, and it raises LXDLocalStorageError on a full
@@ -249,6 +251,10 @@ class ConnectivityMixin:
             logger.warning(f"Timeout for {cluster_id}: {e}")
             record_failure(cluster_id, "Connection timeout. Check network connectivity.")
             return ConnectionProbe(False, False, "Connection timeout. Check network connectivity.")
+        except ClusterEndpointRefused as refused:
+            logger.warning(f"Not connecting to {cluster_id}: {refused}")
+            record_failure(cluster_id, str(refused))
+            return ConnectionProbe(False, False, f"{refused}.")
         except LXDLocalStorageError:
             # important: raise it instead of returning a probe. Every ConnectionProbe is a claim
             # about the cluster, and the peer was never contacted. reachable=None would send

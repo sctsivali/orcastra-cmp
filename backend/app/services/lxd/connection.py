@@ -15,6 +15,7 @@ import pylxd
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from app.core.cluster_endpoints import require_cluster_endpoint
 from app.core.config import get_settings
 from . import breaker_sync, cert_files, health, telemetry
 from .cert_rotation import CertificateRotationMixin
@@ -476,6 +477,7 @@ class LXDConnectionManager(CertificateRotationMixin, CertificatePinMixin):
             return None
         dial_started = time.monotonic()
         try:
+            require_cluster_endpoint(endpoint)
             # Keep the full connection info for auto-reconnect
             self._connection_info[cluster_id] = {
                 "endpoint": endpoint,
@@ -774,6 +776,7 @@ class LXDConnectionManager(CertificateRotationMixin, CertificatePinMixin):
         dial_started = time.monotonic()
         try:
             info = self._connection_info[cluster_id]
+            require_cluster_endpoint(info["endpoint"])
             
             # Reconnect using stored credentials
             cert_path, key_path = self._create_temp_cert_files(

@@ -69,7 +69,7 @@ _INTERNAL = "host resolves to an internal address"
 _MAX_UNWRAP_HOPS = 4
 
 
-def _unwrap_address(address: IPAddress) -> IPAddress:
+def unwrap_address(address: IPAddress) -> IPAddress:
     """Follow a mapped or tunnelled literal down to the address it reaches.
 
     `::ffff:10.0.0.1`, `2002:0a00:0001::` and a Teredo literal all connect somewhere a prefix
@@ -101,7 +101,7 @@ def _address_risk(
 
     Judges the literal and what it unwraps to, because either one reaching inside is enough.
     """
-    for candidate in (address, _unwrap_address(address)):
+    for candidate in (address, unwrap_address(address)):
         # An operator-declared exemption: a webhook test receiver on a development deployment
         # (`webhook_destination_exemptions` is empty unless DEBUG is on), or an operator's own
         # feed mirror on a private network (`_mirror_exemptions` in core/config.py).
@@ -265,29 +265,6 @@ def assert_url_is_fetchable(
 def split_scheme_host(url: str) -> Tuple[str, str]:
     parsed = urlparse(url)
     return parsed.scheme.lower(), (parsed.hostname or "")
-
-
-def cluster_endpoint_risk(hostname: Optional[str]) -> Optional[str]:
-    """Why a cluster endpoint host may not be registered, or None.
-
-    Registration probes `{endpoint}/1.0` from this server before any certificate exists. An LXD
-    endpoint is private by nature and a lab may use loopback, so only the addresses no cluster
-    answers on are refused: link-local (where the cloud metadata service listens), unspecified,
-    multicast, reserved and broadcast, and the metadata names. The URL filter above is not used: it
-    refuses every private range, which would refuse every real cluster.
-    """
-    host = (hostname or "").strip().lower().rstrip(".")
-    if not host:
-        return None
-    if host in BLOCKED_HOSTNAMES and host != "localhost":
-        return "Endpoint may not name a cloud metadata service"
-    try:
-        address = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        return None
-    if address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
-        return "Endpoint may not be a link-local, unspecified, multicast or reserved address"
-    return None
 
 
 def normalize_endpoint(endpoint: Optional[str]) -> str:

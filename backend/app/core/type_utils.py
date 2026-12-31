@@ -1,10 +1,12 @@
 """Detecting and normalizing the hypervisor family (LXD, MicroCloud, Incus) of a cluster."""
 
 from typing import Dict, Any, Optional, List, Tuple
+import asyncio
 import logging
 import httpx
 import urllib3
 
+from app.core.cluster_endpoints import require_cluster_endpoint
 from app.core.url_safety import normalize_endpoint
 
 # Process-wide: silences urllib3's warning for requests made without TLS verification.
@@ -255,6 +257,7 @@ async def detect_hypervisor_type_from_endpoint(
         api_url = f"{api_url}/1.0"
 
     try:
+        await asyncio.wait_for(asyncio.to_thread(require_cluster_endpoint, api_url), timeout)
         logger.info(f"Attempting pre-auth type detection from: {api_url}")
 
         async with httpx.AsyncClient(verify=False, timeout=timeout) as client:
