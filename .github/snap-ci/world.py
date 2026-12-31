@@ -29,6 +29,9 @@ CLUSTER = "ci-lxd"
 PARTNER, TENANT, LEAVER = "ci-partner@example.org", "ci-tenant@example.org", "ci-leaver@example.org"
 # Rewritten by the running application, so a difference is not a loss.
 VOLATILE_COLUMNS = {"updated_at", "last_used_at", "last_seen_at", "last_login_at", "last_login_ip", "last_sign_in_at", "synced_at"}
+# The queue that takes away what a removed person left: the running application works through it.
+PROGRESS_COLUMNS = {"access_endings": {"state", "reason", "kept_keys", "attempts", "last_attempt_at", "next_attempt_at",
+                                       "settled_at", "locked_by", "lease_until"}}
 # Leases the running services renew and the head of the audit chain, which `verify` checks.
 VOLATILE_TABLES = {"alembic_version", "task_follower_clusters", "audit_log_anchor"}
 FAILED = []
@@ -224,7 +227,8 @@ def record():
     data = {}
     for table, key in tables().items():
         columns = [c for c in sql(f"select attname from pg_attribute where attrelid='\"{table}\"'::regclass and attnum>0 "
-                                  "and not attisdropped order by attnum").split() if c not in VOLATILE_COLUMNS]
+                                  "and not attisdropped order by attnum").split()
+                   if c not in VOLATILE_COLUMNS | PROGRESS_COLUMNS.get(table, set())]
         data[table] = {"key": key, "columns": columns, "rows": rows(table, key, columns)}
     with open(f"{COMMON}/certs/server.crt", "rb") as fh:
         certificate = sha(fh.read())
