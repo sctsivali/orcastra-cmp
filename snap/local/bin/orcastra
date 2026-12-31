@@ -183,43 +183,59 @@ EOF
       echo "database and secrets. Re-run with --force to do that anyway." >&2
       exit 1
     fi
+    trap - ERR
     work="$(mktemp -d "$D/tmp/import.XXXXXX")"
     chmod 700 "$work"
+    services=(orcastra.backend orcastra.frontend orcastra.nginx orcastra.watchdog)
+    incoming="${POSTGRES_DB}_import" replaced="${POSTGRES_DB}_replaced" state=untouched
+    pgc=(-h "$SOCKETS" -p "$PG_PORT" -U "$POSTGRES_USER")
+    sql() { PGPASSWORD="$POSTGRES_PASSWORD" "$PG_BIN/psql" "${pgc[@]}" -d postgres -v ON_ERROR_STOP=1 -q "$@" >/dev/null; }
     cleanup() {
       local rc=$?
+      set +e
       find "$work" -type f \( -name 'vault-kv.json' -o -name 'env.json' -o -name 'db.dump' \) \
-        -exec shred -u {} + 2>/dev/null || true
-      rm -rf "$work" 2>/dev/null || true
+        -exec shred -u {} + 2>/dev/null
+      rm -rf "$work" 2>/dev/null
+      case "$state" in
+        untouched) echo "Nothing was changed." >&2 ;;
+        stopped) echo "Nothing was changed; starting the dashboard again." >&2; snapctl start "${services[@]}" ;;
+        half) echo "The import stopped half way, and the dashboard stays off. Run the same command again with --force." >&2 ;;
+      esac
+      [ "$state" = finished ] || sql -c "DROP DATABASE IF EXISTS \"$incoming\"" 2>/dev/null
+      carried_on
       exit "$rc"
     }
+    carry_on "$RUN_DIR/import.log"
     trap cleanup EXIT
-    tar -xzf "$bundle" -C "$work" --no-same-owner
-    for f in manifest.json db.dump vault-kv.json env.json; do
-      [ -f "$work/$f" ] || { echo "Not an Orcastra export: $f missing" >&2; exit 1; }
+    echo "Reading the bundle. This goes on when the connection drops; its lines are also in $RUN_DIR/import.log"
+    count="$("$PYTHON" "$SNAP/bin/import-docker.py" unpack "$bundle" "$work")"
+    for place in "$PG_SOCKET" "$BAO_PORT"; do
+      wait_open "$place" 60 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
     done
-    echo "Importing $(grep -o '"kv_secrets": [0-9]*' "$work/manifest.json" | grep -o '[0-9]*$') Vault secrets and the database ..."
+
+    # Next to the one in use, which stays as it is until the new one is complete.
+    echo "Restoring the database ..."
+    sql -c "DROP DATABASE IF EXISTS \"$incoming\"" -c "CREATE DATABASE \"$incoming\" OWNER \"$POSTGRES_USER\""
+    PGPASSWORD="$POSTGRES_PASSWORD" "$PG_BIN/pg_restore" "${pgc[@]}" -d "$incoming" --no-owner --no-acl --exit-on-error "$work/db.dump"
 
     # The dashboard must not write while its database and secrets are replaced.
-    snapctl stop orcastra.watchdog orcastra.nginx orcastra.frontend orcastra.backend
-    wait_tcp "$BAO_PORT" 60 || { echo "OpenBao is not running" >&2; exit 1; }
-    "$SNAP/bin/python3" "$SNAP/bin/bao_bootstrap.py" >/dev/null
-    BAO_PORT="$BAO_PORT" "$SNAP/bin/python3" "$SNAP/bin/import-docker.py" "$work"
+    state=stopped
+    snapctl stop "${services[@]}"
+    "$PYTHON" "$SNAP/bin/bao_bootstrap.py" >/dev/null
+    "$PYTHON" "$SNAP/bin/import-docker.py" ready
 
-    export PGPASSWORD="$POSTGRES_PASSWORD"
-    pgc=(-h 127.0.0.1 -p "$PG_PORT" -U "$POSTGRES_USER")
-    "$PG_BIN/psql" "${pgc[@]}" -d postgres -v ON_ERROR_STOP=1 -q \
-      -c "DROP DATABASE IF EXISTS \"$POSTGRES_DB\" WITH (FORCE)" \
-      -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""
-    "$PG_BIN/pg_restore" "${pgc[@]}" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error "$work/db.dump"
-    echo "[orcastra:import] database restored"
-
-    mkdir -p "$D/config" "$D/uploads"
-    cp -a "$work/config/." "$D/config/" 2>/dev/null || true
-    cp -a "$work/uploads/." "$D/uploads/" 2>/dev/null || true
+    echo "Taking in $count Vault secrets, the settings and the files ..."
+    state=half
+    "$PYTHON" "$SNAP/bin/import-docker.py" apply "$work"
+    sql -c "DROP DATABASE IF EXISTS \"$replaced\" WITH (FORCE)" \
+      -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB'" \
+      -c "BEGIN; ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"$replaced\"; ALTER DATABASE \"$incoming\" RENAME TO \"$POSTGRES_DB\"; COMMIT;"
     date -u +%FT%TZ >"$D/.imported"
+    state=finished
+    sql -c "DROP DATABASE \"$replaced\" WITH (FORCE)" || echo "The database from before is still there as $replaced." >&2
 
     # The backend upgrades the schema (Alembic) to this snap's version as it starts.
-    snapctl start orcastra.backend orcastra.frontend orcastra.nginx orcastra.watchdog
+    snapctl start "${services[@]}"
     cat <<EOF
 Import finished. The backend now migrates the schema; give it a minute, then:
   sudo orcastra status
@@ -289,10 +305,10 @@ EOF
     fi
     read -r -a units <<<"$SERVICES"
     units=("${units[@]/#/orcastra.}")
-    # A connection that drops ends what it started, and this must not stop half way with the services
-    # down. The commands below inherit it, except snapctl, whose request snapd finishes without it.
-    trap '' HUP INT TERM
-    echo "Stopping the dashboard. This goes on when the connection drops."
+    # Not to stop half way with the services down. snapd finishes what snapctl asked for in any case.
+    carry_on "$RUN_DIR/restore.log"
+    trap 'rc=$?; carried_on; exit $rc' EXIT
+    echo "Stopping the dashboard. This goes on when the connection drops; its lines are also in $RUN_DIR/restore.log"
     snapctl stop "${units[@]}" || true
     for place in "$PG_SOCKET" "$REDIS_SOCKET" "$BAO_PORT"; do
       wait_closed "$place" 90 || { echo "The services did not stop, so nothing was changed." >&2; exit 1; }

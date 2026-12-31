@@ -188,6 +188,22 @@ wait_open() {
   return 1
 }
 
+# From here on a connection that drops stops nothing. What a lost session started gets a signal, and
+# every line written to a terminal that is gone fails: the signals are ignored, also by what runs from
+# here, and tee goes on without the terminal. The lines are in $1 too.
+carry_on() {
+  trap '' HUP INT TERM
+  (umask 077; : >"$1")
+  exec > >(exec /usr/bin/tee -p "$1") 2>&1
+  CARRY_ON=$!
+}
+
+# Everything said is on the screen before the prompt is.
+carried_on() {
+  exec >&- 2>&-
+  wait "$CARRY_ON" || true
+}
+
 # The folders nginx needs. Its workers run as snap_daemon.
 nginx_folders() {
   mkdir -p "$D/certs" "$D/nginx"/{tmp,logs}
