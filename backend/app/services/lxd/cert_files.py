@@ -164,17 +164,20 @@ def _write_atomic(path: str, content: str) -> None:
 
 
 def discard(*paths: str) -> None:
-    """Overwrite then remove materialized certificate files. Best effort, never raises."""
+    """Overwrite then remove materialized certificate files. Best effort, never raises.
+
+    A link in one of these places is taken away; the file it points to is not touched.
+    """
     for path in paths:
         try:
-            if not os.path.exists(path):
+            if not os.path.lexists(path):
                 continue
             try:
-                size = os.path.getsize(path)
-                with open(path, "wb") as handle:
-                    handle.write(b"\x00" * size)
+                fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(b"\x00" * os.fstat(fd).st_size)
                     handle.flush()
-                    os.fsync(handle.fileno())
+                    os.fsync(fd)
             except OSError:
                 pass  # shredding is best effort; the unlink below is what matters
             os.unlink(path)

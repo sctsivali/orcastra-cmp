@@ -327,3 +327,11 @@ def test_so_do_the_standalone_client_and_the_event_stream(names, monkeypatch) ->
     hub = events_hub.__dict__[next(n for n, v in vars(events_hub).items() if isinstance(v, type) and hasattr(v, "_build_ws_url"))]
     with pytest.raises(cluster_endpoints.ClusterEndpointRefused):
         hub._build_ws_url(object.__new__(hub), "c1")
+
+
+def test_a_service_behind_a_unix_socket_holds_no_port(deployment, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deployment, "redis_url", "unix://:secret@/run/orcastra/redis.sock?db=0")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://orcastra:p%40ss@/orcastra?host=/run/orcastra&port=5432")
+    for port in (6379, 5432, 8443):
+        assert cluster_endpoints.endpoint_risk(f"https://127.0.0.1:{port}") is None
+    assert cluster_endpoints.endpoint_risk("https://127.0.0.1:18200") is not None
