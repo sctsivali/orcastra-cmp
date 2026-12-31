@@ -53,6 +53,7 @@ class ConnectivityMixin:
             cert_data = self.get_cluster_certificate(cluster_id)
 
             endpoint = normalize_endpoint(metadata["endpoint"])
+            require_cluster_endpoint(endpoint)
             cert_content = cert_data["client.crt"]
             key_content = cert_data["client.key"]
 
@@ -192,7 +193,9 @@ class ConnectivityMixin:
                             test_url,
                             cert=(cert_path, key_path),
                             verify=False,
-                            timeout=(3, 8)
+                            timeout=(3, 8),
+                            # The rule judged this endpoint, not where its answer points.
+                            allow_redirects=False,
                         )
                         break  # got an HTTP response, exit retry loop
                     except requests.exceptions.SSLError:

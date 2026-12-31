@@ -40,6 +40,7 @@ class TrustMixin:
             current_cert = self.get_cluster_certificate(cluster_id)
             
             endpoint = normalize_endpoint(metadata["endpoint"])
+            require_cluster_endpoint(endpoint)
             
             # important: dir= is load-bearing (see cert_files.staging_dir). Without it
             # tempfile falls through to /var/tmp when /tmp is full and the private key
@@ -75,7 +76,8 @@ class TrustMixin:
                 json=payload,
                 cert=(cert_path, key_path),
                 verify=False,
-                timeout=15
+                timeout=15,
+                allow_redirects=False,
             )
             
             if response.status_code in [200, 201]:
@@ -119,6 +121,7 @@ class TrustMixin:
         try:
             metadata = self.vault.vault_read(f"{self.clusters_path}/{cluster_id}/metadata")
             endpoint = normalize_endpoint(metadata["endpoint"])
+            require_cluster_endpoint(endpoint)
             
             cert_base64 = extract_cert_base64(new_cert_pem)
             
@@ -139,7 +142,8 @@ class TrustMixin:
                 url,
                 json=payload,
                 verify=False,
-                timeout=15
+                timeout=15,
+                allow_redirects=False,
             )
             
             if response.status_code in [200, 201]:
@@ -194,7 +198,8 @@ class TrustMixin:
                 test_url,
                 cert=(cert_path, key_path),
                 verify=False,
-                timeout=10
+                timeout=10,
+                allow_redirects=False,
             )
             
             if response.status_code == 200:

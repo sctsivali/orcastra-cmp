@@ -127,8 +127,8 @@ def test_a_service_beside_the_backend_is_known_by_its_address(names, deployment,
     monkeypatch.setattr(deployment, "vault_addr", "http://vault:8200")
     names.update({"vault": ["10.0.0.4"], "lxd.example": ["10.0.0.4"], "other.example": ["10.0.0.9"]})
     for host in ("vault", "10.0.0.4", "lxd.example"):
-        assert "Orcastra's own services" in (cluster_endpoints.endpoint_risk(f"http://{host}:8200") or ""), host
-    assert cluster_endpoints.endpoint_risk("http://other.example:8200") is None
+        assert "Orcastra's own services" in (cluster_endpoints.endpoint_risk(f"https://{host}:8200") or ""), host
+    assert cluster_endpoints.endpoint_risk("https://other.example:8200") is None
     assert cluster_endpoints.endpoint_risk("https://10.0.0.4:8443") is None
 
 
@@ -136,7 +136,7 @@ def test_the_port_a_scheme_implies_is_the_port_that_is_judged(names, deployment,
     monkeypatch.setattr(deployment, "vault_addr", "https://vault.example")
     names["vault.example"] = [LAN]
     assert cluster_endpoints.endpoint_risk(f"https://{LAN}") is not None
-    assert cluster_endpoints.endpoint_risk(f"http://{LAN}") is None
+    assert cluster_endpoints.endpoint_risk(f"https://{LAN}:80") is None
 
 
 @pytest.mark.parametrize("url, port", [
@@ -235,3 +235,95 @@ def test_the_type_probe_does_not_dial_it_either(names, monkeypatch) -> None:
     names["lxd.example"] = [DOTTED]
     monkeypatch.setattr(type_utils.httpx, "AsyncClient", lambda **_: pytest.fail("dialled"))
     assert asyncio.run(type_utils.detect_hypervisor_type_from_endpoint("https://lxd.example:8443")) == (None, None)
+
+
+@pytest.mark.parametrize("endpoint", [f"http://{LAN}:8443", "http://lxd.example:8443", "HTTP://lxd.example"])
+def test_a_cluster_is_reached_over_tls_only(names, endpoint: str) -> None:
+    """LXD and Incus serve their network API over TLS only, and without it nothing holds the
+    connection to the server that was registered."""
+    names["lxd.example"] = [LAN]
+    with pytest.raises(ValidationError, match="https://"):
+        registers(endpoint)
+    assert cluster_endpoints.endpoint_risk(endpoint) == cluster_endpoints.NOT_TLS
+
+
+class _Moved:
+    """A server that answers with a redirect; following it is the failure."""
+
+    status_code, text, headers = 302, "", {"Location": "https://127.0.0.1:14050/"}
+
+
+def _certificates(endpoint: str):
+    from app.services.lxd_cert_manager import LXDCertificateManager
+
+    manager = LXDCertificateManager.__new__(LXDCertificateManager)
+    manager.clusters_path = "secret/data/clusters"
+    manager.vault = type("V", (), {"vault_read": lambda self, path: {"endpoint": endpoint}})()
+    manager.get_cluster_certificate = lambda _cluster_id: {"client.crt": "CERT", "client.key": "KEY"}
+    return manager
+
+
+CALLS = {
+    "add_trust_with_existing_cert": lambda m, e: m.add_trust_with_existing_cert("c1", "PEM", "name"),
+    "add_trust_with_password": lambda m, e: m.add_trust_with_password("c1", "PEM", "name", "secret"),
+    "verify_connection_with_cert": lambda m, e: m.verify_connection_with_cert(e, "CERT", "KEY"),
+    "probe_connection": lambda m, e: m.probe_connection("c1", use_breaker=False),
+}
+
+
+@pytest.fixture
+def dialled(monkeypatch, tmp_path):
+    from app.services.lxd_certs import connectivity, trust
+
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append(kwargs)
+        return _Moved()
+
+    for module in (connectivity, trust):
+        monkeypatch.setattr(module.requests, "get", answer)
+        monkeypatch.setattr(module.requests, "post", answer)
+        monkeypatch.setattr(module.cert_files, "staging_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(connectivity.cert_files, "materialize", lambda *_: ("/c", "/k"))
+    monkeypatch.setattr(connectivity.PinState, "from_metadata", staticmethod(lambda _metadata: None))
+    monkeypatch.setattr(trust, "extract_cert_base64", lambda _pem: "PEM")
+    return calls
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_certificate_call_follows_no_redirect(names, dialled, call: str) -> None:
+    names["lxd.example"] = [LAN]
+    endpoint = "https://lxd.example:8443"
+    CALLS[call](_certificates(endpoint), endpoint)
+    assert [kwargs.get("allow_redirects") for kwargs in dialled] == [False]
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_certificate_call_judges_the_name_again(names, dialled, call: str) -> None:
+    names["lxd.example"] = [DOTTED]
+    endpoint = "https://lxd.example:8443"
+    try:
+        CALLS[call](_certificates(endpoint), endpoint)
+    except Exception as refused:
+        assert "link-local" in str(refused)
+    assert dialled == []
+
+
+def test_so_do_the_standalone_client_and_the_event_stream(names, monkeypatch) -> None:
+    from app.services.lxd import events_hub
+    from app.services.lxd_cert_manager import LXDCertManagerError
+    from app.services.lxd_certs import connectivity
+
+    names["lxd.example"] = [DOTTED]
+    manager = _certificates("https://lxd.example:8443")
+    monkeypatch.setattr(connectivity.cert_files, "materialize", lambda *_: ("/c", "/k"))
+    monkeypatch.setattr(connectivity, "Client", lambda **_: pytest.fail("dialled"))
+    with pytest.raises(LXDCertManagerError, match="link-local"):
+        manager.connect_with_vault_cert("c1", force=True)
+
+    manager.get_cluster_info = lambda _host: {"metadata": {"endpoint": "https://lxd.example:8443"}}
+    monkeypatch.setattr(events_hub, "get_terminal_service", lambda: type("T", (), {"cert_manager": manager})())
+    hub = events_hub.__dict__[next(n for n, v in vars(events_hub).items() if isinstance(v, type) and hasattr(v, "_build_ws_url"))]
+    with pytest.raises(cluster_endpoints.ClusterEndpointRefused):
+        hub._build_ws_url(object.__new__(hub), "c1")
