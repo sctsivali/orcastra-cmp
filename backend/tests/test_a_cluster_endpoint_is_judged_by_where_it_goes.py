@@ -125,11 +125,11 @@ def test_a_name_for_one_of_our_services_is_refused(names, answer) -> None:
 def test_a_service_beside_the_backend_is_known_by_its_address(names, deployment, monkeypatch) -> None:
     """Docker: Vault is a container, and its name and its address both lead to it."""
     monkeypatch.setattr(deployment, "vault_addr", "http://vault:8200")
-    names.update({"vault": ["172.18.0.4"], "lxd.example": ["172.18.0.4"], "other.example": ["172.18.0.9"]})
-    for host in ("vault", "172.18.0.4", "lxd.example"):
+    names.update({"vault": ["10.0.0.4"], "lxd.example": ["10.0.0.4"], "other.example": ["10.0.0.9"]})
+    for host in ("vault", "10.0.0.4", "lxd.example"):
         assert "Orcastra's own services" in (cluster_endpoints.endpoint_risk(f"http://{host}:8200") or ""), host
     assert cluster_endpoints.endpoint_risk("http://other.example:8200") is None
-    assert cluster_endpoints.endpoint_risk("https://172.18.0.4:8443") is None
+    assert cluster_endpoints.endpoint_risk("https://10.0.0.4:8443") is None
 
 
 def test_the_port_a_scheme_implies_is_the_port_that_is_judged(names, deployment, monkeypatch) -> None:
@@ -137,6 +137,45 @@ def test_the_port_a_scheme_implies_is_the_port_that_is_judged(names, deployment,
     names["vault.example"] = [LAN]
     assert cluster_endpoints.endpoint_risk(f"https://{LAN}") is not None
     assert cluster_endpoints.endpoint_risk(f"http://{LAN}") is None
+
+
+@pytest.mark.parametrize("url, port", [
+    ("http://127.0.0.1", 80), ("https://127.0.0.1", 443), ("redis://127.0.0.1/0", 6379), ("rediss://127.0.0.1/0", 6379),
+])
+def test_a_service_url_without_a_port_still_names_one(deployment, monkeypatch, url: str, port: int) -> None:
+    monkeypatch.setattr(deployment, "vault_addr", url)
+    monkeypatch.setattr(deployment, "redis_url", url)
+    assert cluster_endpoints.endpoint_risk(f"https://127.0.0.1:{port}") == cluster_endpoints.OWN_SERVICE
+
+
+def test_so_does_the_database_url(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://orcastra@127.0.0.1/orcastra")
+    assert cluster_endpoints.endpoint_risk("https://127.0.0.1:5432") == cluster_endpoints.OWN_SERVICE
+
+
+def test_another_server_may_use_a_port_that_is_ours_here(deployment, monkeypatch) -> None:
+    assert cluster_endpoints.endpoint_risk(f"https://{LAN}:14050") is None
+    # A service on another address leaves the same port of this host free for its LXD.
+    monkeypatch.setattr(deployment, "vault_addr", "http://10.0.0.9:8443")
+    assert cluster_endpoints.endpoint_risk("https://127.0.0.1:8443") is None
+
+
+def test_the_name_of_a_metadata_service_is_refused_unresolved(names) -> None:
+    names["metadata.google.internal"] = [LAN]
+    assert cluster_endpoints.typed_endpoint_risk("https://metadata.google.internal") == cluster_endpoints.METADATA_SERVICE
+    assert cluster_endpoints.endpoint_risk("https://metadata.google.internal") == cluster_endpoints.METADATA_SERVICE
+
+
+@pytest.mark.parametrize("bad", ["ff02::1", DOTTED])
+def test_one_bad_answer_among_many_good_ones_is_enough(names, bad: str) -> None:
+    names["many.example"] = [f"10.0.0.{n}" for n in range(1, 17)] + [bad]
+    assert cluster_endpoints.endpoint_risk("https://many.example:8443") == cluster_endpoints.NO_CLUSTER_THERE
+
+
+@pytest.mark.parametrize("endpoint", ["", "https://", "nonsense", "https://name:port"])
+def test_what_is_no_url_is_left_to_the_url_check(endpoint: str) -> None:
+    assert cluster_endpoints.typed_endpoint_risk(endpoint) is None
+    assert cluster_endpoints.endpoint_risk(endpoint) is None
 
 
 def test_a_name_that_does_not_answer_reaches_nothing(names) -> None:
