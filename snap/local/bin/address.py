@@ -98,12 +98,15 @@ def current(configured, data, *, save, settled=False):
     return chosen
 
 
-def ipv6_needed(host):
-    """nginx listens on IPv6 too when people open an IPv6 address, or when the host has nothing else."""
-    if ":" in host:
-        return True
-    live4, live6 = lookup()
-    return bool(live6 and not live4)
+def has_ipv6():
+    """nginx listens on IPv6 wherever the host has it, as Docker does. A name can lead there, and another
+    user of the host could listen on the side that is left free."""
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::", 0))
+    except OSError:
+        return False
+    return True
 
 
 def url_of(host, port):

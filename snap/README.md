@@ -5,13 +5,22 @@
 
 | Compose service | Snap service | Listens on |
 | --- | --- | --- |
-| postgres (17) | `orcastra.postgres` (PGDG 17, runs as `snap_daemon`) | 127.0.0.1:54329 |
-| redis | `orcastra.redis` (Ubuntu 24.04 redis, `snap_daemon`, asks for a password) | 127.0.0.1:63799 |
-| vault | `orcastra.openbao` (OpenBao, the open-source fork with the same API) | 127.0.0.1:18200, 18201 |
-| backend | `orcastra.backend` | 127.0.0.1:14050 |
-| frontend | `orcastra.frontend` | 127.0.0.1:12025 |
-| nginx | `orcastra.nginx` (TLS and client-certificate sign-in) | 0.0.0.0:6969, and [::] for an IPv6 `host` |
+| postgres (17) | `orcastra.postgres` (PGDG 17, runs as `snap_daemon`) | a Unix socket in `run/sock` |
+| redis | `orcastra.redis` (Ubuntu 24.04 redis, `snap_daemon`, asks for a password) | a Unix socket in `run/sock` |
+| vault | `orcastra.openbao` (OpenBao, the open-source fork with the same API) | 127.0.0.1:334, 335 |
+| backend | `orcastra.backend` | 127.0.0.1:336 |
+| frontend | `orcastra.frontend` | 127.0.0.1:337 |
+| nginx | `orcastra.nginx` (TLS and client-certificate sign-in) | 0.0.0.0:6969, and [::]:6969 where the host has IPv6 |
 | autoheal | `orcastra.watchdog` | none |
+
+Only root can listen on ports below 1024, so another user of the host cannot take the place of a service.
+Only root and the two services can enter `run/sock`. The loopback ports answer every user of the host, and
+ask for the same credentials as the dashboard does. On a host with other users, set `https-port` to a port
+below 1024 as well, such as 443: 6969 is free for anybody while nginx is down. `status` warns when the host
+has lowered that limit (`net.ipv4.ip_unprivileged_port_start`). An install or update stops, and says why,
+when another program holds one of these ports. To look into the database:
+`sudo psql -h /var/snap/orcastra/common/run/sock -p 54329 -U orcastra`, with `POSTGRES_PASSWORD` from
+`orcastra.env`. Version 1.0.0 used the loopback ports 54329, 63799, 18200, 18201, 14050 and 12025.
 
 ## Install
 
@@ -42,6 +51,8 @@ sudo snap set orcastra host=dashboard.example.com https-port=443
 sudo snap unset orcastra host
 ```
 
+`http://` on the dashboard's port leads to `https://`.
+
 A value that cannot work is refused with the reason, and the dashboard goes on with the old one. That
 covers names and addresses that are not valid, the ports Orcastra uses itself, a port another program
 holds, and a certificate nginx does not accept.
@@ -64,8 +75,9 @@ Everything lives in `/var/snap/orcastra/common` (root only):
   a reboot or a crash. To harden, move the file off the host; OpenBao then stays sealed until an
   Administrator unseals it from Host Health.
 - `postgres/17`, `redis`, `openbao/data`: data
-- `certs/server.{crt,key}`: self-signed; to use your own, put it there, `sudo touch certs/custom` in the
-  same folder, and `sudo snap restart orcastra.nginx`
+- `certs/server.{crt,key}`: self-signed, valid for 825 days and renewed in the last 30, after which a
+  browser asks once more to accept it. To use your own, which the snap never changes, put it there,
+  `sudo touch certs/custom` in the same folder, and `sudo snap restart orcastra.nginx`
 - `uploads`, `config`: what the image keeps in `/app/uploads` and `/app/config`
 - `backups`: copies made before an update (below)
 - `nginx/logs`: the access log, cut at 50 MB with five older files kept
@@ -151,7 +163,9 @@ Carried over: the database, all Vault `secret/` entries (including the encryptio
 keys and Authentik settings from `.env`, `config/` and uploads. Existing client certificates keep
 working. Not carried over: the Vault PKI CA key (new certificates come from the snap's CA, which
 browsers must trust), other Vault mounts, Redis (cache only) and the TLS certificate. The import
-refuses to run twice unless `--force` is given. CI tests this on every push.
+refuses to run twice unless `--force` is given. The database in a bundle decides who the Administrators
+are, so take in only one you exported yourself. Links in `config/` and uploads are left out. A bundle that cannot be read changes nothing, and a
+connection that drops does not stop it: its lines are also in `run/import.log`. CI tests this on every push.
 
 ## Build and release
 

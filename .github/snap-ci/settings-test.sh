@@ -58,6 +58,7 @@ works 6969 https://dashboard.example.com:6969 host=dashboard.example.com
 has "its certificate names it" 'DNS:dashboard.example.com' "$(san 6969)"
 long="$(printf 'a%.0s' {1..61}).$(printf 'b%.0s' {1..61}).$(printf 'c%.0s' {1..61}).example.com"
 works 6969 "https://$long:6969" "host=$long"
+ss -ltnp 'sport = :443' | tail -n +2  # nothing, or what makes the next one fail
 works 443 https://203.0.113.7 host=203.0.113.7 https-port=443
 has "its certificate names it" 'IP Address:203.0.113.7' "$(san 443)"
 works 443 'https://[fd00:1::5]' host=fd00:1::5

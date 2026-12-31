@@ -103,10 +103,19 @@ case "$cmd" in
       *'"sealed":true'*)  row openbao "SEALED (unseal it from Host Health)" ;;
       *)                  row openbao "DOWN (see: sudo snap logs -n 50 orcastra.openbao)" ;;
     esac
+    if [ -z "${VAULT_TOKEN:-}" ] && [ -n "$seal" ]; then
+      row openbao "NOT SET UP by this snap (see: sudo snap logs -n 50 orcastra.openbao)"
+    fi
+    if [ -e "$HALF_IMPORT" ]; then
+      row import "STOPPED HALF WAY (run it again: sudo orcastra import-docker --force FILE)"
+    fi
     backend=ok
     probe backend "http://127.0.0.1:$BACKEND_PORT/health" || backend=down
     probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz" || true
     probe nginx -k "https://127.0.0.1:$(https_port)/healthz" || true
+    if as_daemon "$PYTHON" "$SNAP/bin/internal.py" exposed; then
+      row ports "OPEN to every user of this host (set net.ipv4.ip_unprivileged_port_start back to 1024)"
+    fi
     read -r free total block < <(stat -f -c '%a %b %S' "$D")
     free_mb=$((free * block / 1048576)) used=$((100 - free * 100 / total))
     # PostgreSQL stops writing when the disk is full, and the dashboard with it.
@@ -217,9 +226,11 @@ EOF
       find "$work" -type f \( -name 'vault-kv.json' -o -name 'env.json' -o -name 'db.dump' \) \
         -exec shred -u {} + 2>/dev/null
       rm -rf "$work" 2>/dev/null
+      # Also when an earlier import did, and this one did not get as far.
+      [ ! -e "$HALF_IMPORT" ] || state=half
       case "$state" in
         untouched) echo "Nothing was changed." >&2 ;;
-        stopped) echo "Nothing was changed; starting the dashboard again." >&2; snapctl start "${services[@]}" ;;
+        stopped) echo "Nothing was changed; starting the dashboard again." >&2; ask_snapd start "${services[@]}" ;;
         half) echo "The import stopped half way, and the dashboard stays off. Run the same command again with --force." >&2 ;;
       esac
       [ "$state" = finished ] || sql -c "DROP DATABASE IF EXISTS \"$incoming\"" 2>/dev/null
@@ -241,22 +252,24 @@ EOF
 
     # The dashboard must not write while its database and secrets are replaced.
     state=stopped
-    snapctl stop "${services[@]}"
+    ask_snapd stop "${services[@]}" || true
+    wait_closed "$BACKEND_PORT" 90 || { echo "The dashboard did not stop." >&2; exit 1; }
     "$PYTHON" "$SNAP/bin/bao_bootstrap.py" >/dev/null
     "$PYTHON" "$SNAP/bin/import-docker.py" ready
 
     echo "Taking in $count Vault secrets, the settings and the files ..."
-    state=half
+    : >"$HALF_IMPORT"
     "$PYTHON" "$SNAP/bin/import-docker.py" apply "$work"
     sql -c "DROP DATABASE IF EXISTS \"$replaced\" WITH (FORCE)" \
       -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$POSTGRES_DB'" \
       -c "BEGIN; ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"$replaced\"; ALTER DATABASE \"$incoming\" RENAME TO \"$POSTGRES_DB\"; COMMIT;"
     date -u +%FT%TZ >"$D/.imported"
+    rm -f "$HALF_IMPORT"
     state=finished
     sql -c "DROP DATABASE \"$replaced\" WITH (FORCE)" || echo "The database from before is still there as $replaced." >&2
 
     # The backend upgrades the schema (Alembic) to this snap's version as it starts.
-    snapctl start "${services[@]}"
+    ask_snapd start "${services[@]}" || echo "Start it with: sudo snap start orcastra" >&2
     cat <<EOF
 Import finished. The backend now migrates the schema; give it a minute, then:
   sudo orcastra status
@@ -329,17 +342,17 @@ EOF
     fi
     read -r -a units <<<"$SERVICES"
     units=("${units[@]/#/orcastra.}")
-    # Not to stop half way with the services down. snapd finishes what snapctl asked for in any case.
+    # Not to stop half way with the services down.
     carry_on "$RUN_DIR/restore.log"
     trap 'rc=$?; carried_on; exit $rc' EXIT
     echo "Stopping the dashboard. This goes on when the connection drops; its lines are also in $RUN_DIR/restore.log"
-    snapctl stop "${units[@]}" || true
+    ask_snapd stop "${units[@]}" || true
     for place in "$PG_SOCKET" "$REDIS_SOCKET" "$BAO_PORT"; do
-      wait_closed "$place" 90 || { echo "The services did not stop, so nothing was changed." >&2; exit 1; }
+      wait_closed "$place" 90 || { echo "The services did not stop, so nothing was changed." >&2; ask_snapd start "${units[@]}" || true; exit 1; }
     done
     if ! done="$("$PYTHON" "$SNAP/bin/backups.py" restore "${picked%%|*}")"; then
       echo "Nothing was changed; starting the dashboard again." >&2
-      snapctl start "${units[@]}"
+      ask_snapd start "${units[@]}" || true
       exit 1
     fi
     IFS='|' read -r used version aside <<<"$done"

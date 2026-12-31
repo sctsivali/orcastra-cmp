@@ -10,6 +10,8 @@ if [ ! -d "$D/redis" ]; then mkdir -m 700 "$D/redis"; chown snap_daemon:snap_dae
 # The password travels in a file only Redis can read: a command line is visible to everybody.
 conf="$RUN_DIR/redis.conf"
 umask 077
+# A start that was cut off leaves one that belongs to snap_daemon, which root in a snap cannot write.
+rm -f "$conf.new"
 cat >"$conf.new" <<EOF
 port 0
 unixsocket $REDIS_SOCKET

@@ -19,6 +19,8 @@ SOCKETS="$RUN_DIR/sock"
 PG_PORT=54329
 PG_SOCKET="$SOCKETS/.s.PGSQL.$PG_PORT"
 REDIS_SOCKET="$SOCKETS/redis.sock"
+# There while `import-docker` replaces data. When it stays, the keys and the database do not belong together.
+HALF_IMPORT="$D/.import-half"
 
 PG_BIN="$SNAP/usr/lib/postgresql/17/bin"
 PYTHON="$SNAP/bin/python3"
@@ -76,6 +78,14 @@ ensure_settings() {
   if ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE"; then
     locked_env add_env_value REDIS_PASSWORD "$(random_secret)"
   fi
+}
+
+# An install without a Redis password comes from a version whose internal services every user of the host
+# could reach. The cache they could write to and the secret they could be sent are replaced.
+close_old_doors() {
+  ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE" || return 0
+  as_daemon /bin/rm -f "$D/redis/dump.rdb"
+  set_env_value AUTH_PROXY_SECRET "$(random_secret)"
 }
 
 load_env() {
@@ -198,6 +208,16 @@ carry_on() {
   (umask 077; : >"$1")
   exec > >(exec /usr/bin/tee -p "$1") 2>&1
   CARRY_ON=$!
+}
+
+# snapctl ends at a TERM whatever carry_on says, and snapd may not have heard it by then: ask again.
+ask_snapd() {
+  local try
+  for try in 1 2 3 4 5; do
+    snapctl "$@" && return 0
+    [ "$try" = 5 ] || sleep 1
+  done
+  return 1
 }
 
 # Everything said is on the screen before the prompt is.

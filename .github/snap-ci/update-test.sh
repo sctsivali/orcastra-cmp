@@ -35,6 +35,17 @@ has "it says why" 'port 336 is used by another program' "$said"
 is "the old version is still the one" "$old" "$(version)"
 kept "with all its data"
 
+echo "== another program has the IPv6 side of the dashboard's port, which 1.0.0 leaves free"
+if [ -e /proc/net/if_inet6 ]; then
+  python3 -m http.server 6969 --bind ::1 >/dev/null 2>&1 & holder=$!
+  sleep 1
+  said="$(update 2>&1)"; code=$?
+  kill "$holder"; wait "$holder" 2>/dev/null
+  is "snapd refuses it" 1 "$code"
+  has "it says why" 'port 6969 is used by another program' "$said"
+  is "the old version is still the one" "$old" "$(version)"
+fi
+
 echo "== a migration that fails"
 schema 'create table cluster_access_requests (id int)' >/dev/null
 update
@@ -46,7 +57,14 @@ schema 'drop table cluster_access_requests' >/dev/null
 kept "with all its data"
 
 echo "== the update"
+# On the open port of 1.0.0, which has no password.
+cache_1_0_0() { python3 -c 'import socket,sys; s=socket.create_connection(("127.0.0.1", 63799), 5); s.sendall(sys.argv[1].encode()+b"\r\n"); print(s.recv(200).decode())' "$1"; }
+has "an entry in the cache of 1.0.0" 'OK' "$(cache_1_0_0 'SET ci:from-before 1')"
+passed_on="$(env_value AUTH_PROXY_SECRET)"
 update; up
+has "it does not carry over" '^0$' "$(REDISCLI_AUTH="$(env_value REDIS_PASSWORD)" redis-cli -s "$SOCK/redis.sock" exists ci:from-before)"
+[ "$(env_value AUTH_PROXY_SECRET)" != "$passed_on" ] && pass "nor does the secret between its services" || fail "nor does the secret between its services"
+[ -e "$C/openbao/.initialised" ] && pass "its OpenBao is known as its own" || fail "its OpenBao is known as its own"
 [ "$(version)" != "$old" ] && pass "a new version runs" || fail "a new version runs"
 kept "with all its data"
 [ "$(env_value REDIS_PASSWORD | wc -c)" -ge 32 ] && pass "a setting 1.0.0 did not have is there" || fail "a setting 1.0.0 did not have is there"
@@ -55,10 +73,7 @@ has "a backup of the old data is kept" "data of ${old%%+*} " "$(orcastra backups
 is "closed to others" 700 "$(stat -c %a "$C/backups")"
 
 echo "== the way back, by an operator whose connection drops while it runs"
-# systemd ends what a lost session started with a TERM, a terminal with a HUP.
-(sleep 1; for _ in 1 2 3 4 5 6; do pkill -TERM -f 'orcastra restore-backup|backups.py|snapctl stop'; pkill -HUP -f 'orcastra restore-backup|backups.py'; sleep 0.4; done) &
 python3 "$here/hangup.py" 'goes on when the connection drops' orcastra restore-backup --yes; is "restore-backup finishes" 0 $?
-wait
 has "what it said is kept" 'sudo snap revert orcastra' "$(cat "$C/run/restore.log")"
 snap revert orcastra; up
 is "the version from before runs" "$old" "$(version)"

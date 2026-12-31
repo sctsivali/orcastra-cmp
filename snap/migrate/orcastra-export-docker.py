@@ -94,6 +94,17 @@ def read_env(path):
     return env
 
 
+def copy_files(src, dst):
+    """Files and folders. The import refuses links: what they point to is not in the bundle."""
+    def links(folder, names):
+        found = [n for n in names if os.path.islink(os.path.join(folder, n))]
+        for n in found:
+            print(f"  left out, a link: {os.path.join(folder, n)}")
+        return found
+
+    shutil.copytree(src, dst, ignore=links)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--compose-dir", default="/opt/orcastra-mini")
@@ -145,7 +156,7 @@ def main():
                           ("uploads", None if a.no_uploads else env.get("UPLOADS_DIR") or "/var/orcastra/uploads")):
             dst = os.path.join(work, name)
             if src and os.path.isdir(src):
-                shutil.copytree(src, dst, symlinks=True)
+                copy_files(src, dst)
             else:
                 os.mkdir(dst)
 

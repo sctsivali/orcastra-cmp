@@ -24,6 +24,21 @@ is "the log says it once" 1 "$(journalctl -u snap.orcastra.watchdog --since -60s
 mv /root/kept-init.json "$C/secrets/openbao-init.json"
 within 60 unsealed && pass "and opens when the key is back" || fail "and opens when the key is back"
 
+echo "== a store that is not this snap's own"
+mv "$C/openbao/.initialised" /root/kept-mark; mv "$C/secrets/openbao-init.json" /root/kept-init.json
+token="$(env_value VAULT_TOKEN)"; sed -i 's/^VAULT_TOKEN=.*/VAULT_TOKEN=/' "$C/orcastra.env"
+snap restart orcastra.openbao; within 60 test -n "$(sealed)"
+has "status says so" 'openbao +NOT SET UP' "$(orcastra status 2>&1)"
+[ ! -e "$C/openbao/.initialised" ] && pass "and it is looked at again at the next start" || fail "and it is looked at again at the next start"
+sed -i "s/^VAULT_TOKEN=.*/VAULT_TOKEN=$token/" "$C/orcastra.env"; mv /root/kept-init.json "$C/secrets/openbao-init.json"
+snap restart orcastra.openbao; within 90 unsealed; up
+hasnot "with the key back it is its own" 'NOT SET UP' "$(orcastra status 2>&1)"
+echo "== an import that stopped half way (a reboot, a power cut)"
+touch "$C/.import-half"; snap restart orcastra.backend; sleep 5
+has "status says so" 'import +STOPPED HALF WAY' "$(orcastra status 2>&1)"
+has "and the backend does not use keys and a database that do not belong together" 'backend +DOWN' "$(orcastra status 2>&1)"
+rm "$C/.import-half"; snap restart orcastra.backend; up
+
 echo "== the database and Redis are for the dashboard only (B7)"
 redis() { redis-cli -s "$SOCK/redis.sock" "$@" 2>&1; }
 password="$(env_value REDIS_PASSWORD)"
@@ -35,7 +50,7 @@ is "the dashboard uses it" yes "$([ "$(REDISCLI_AUTH="$password" redis client li
 hasnot "no process shows it" "$password" "$(as_user ps -eo args)"
 has "its file is closed to others" 'denied' "$(as_user cat "$C/run/redis.conf")"
 hasnot "it is not in a log" "$password" "$(journalctl -u 'snap.orcastra.*' --no-pager -o cat)"
-for name in postgres redis-server; do
+for name in postgres redis-server nginx; do
   given="$(tr '\0' '\n' <"/proc/$(pgrep -o -u snap_daemon -x "$name")/environ" | cut -d= -f2-)"
   [ -n "$given" ] && is "$name was given no secret" 0 \
     "$(grep -E '^(SECRET_KEY|LOCAL_JWT_SECRET|NEXTAUTH_SECRET|AUTH_PROXY_SECRET|VAULT_TOKEN|POSTGRES_PASSWORD|REDIS_PASSWORD)=.' "$C/orcastra.env" | cut -d= -f2- | grep -cFxf - <(echo "$given"))"
@@ -45,17 +60,27 @@ for port in 334 335 336 337; do
   has "port $port" 'Permission denied' "$(as_user python3 -c "import socket; socket.socket().bind(('127.0.0.1', $port))")"
 done
 is "the snap listens nowhere else but on the https port" "334 335 336 337 6969" \
-  "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
+  "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|next-server[^"]*|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
+for side in 0.0.0.0 ::; do
+  has "nor on the dashboard's port, at $side" 'Address already in use' \
+    "$(as_user python3 -c "import socket; socket.socket(socket.AF_INET6 if ':' in '$side' else socket.AF_INET).bind(('$side', 6969))")"
+done
+is "which answers on IPv6 too" 200 "$(curl -gsk -o /dev/null -w '%{http_code}' 'https://[::1]:6969/healthz')"
+limit="$(sysctl -n net.ipv4.ip_unprivileged_port_start)"
+hasnot "status has nothing to say about it" 'ports +OPEN' "$(orcastra status 2>&1)"
+sysctl -qw net.ipv4.ip_unprivileged_port_start=80
+has "until the host lets everybody listen there" 'ports +OPEN' "$(orcastra status 2>&1)"
+sysctl -qw net.ipv4.ip_unprivileged_port_start="$limit"
 echo "== the client keys in memory"
 shm=/dev/shm/snap.orcastra.lxd-certs
-as_user mkdir -m 777 "$shm"
+as_user mkdir "$shm"; as_user touch "$shm/theirs"
 snap restart orcastra.backend; sleep 3; up
 folder="$(tr '\0' '\n' <"/proc/$(pgrep -of 'uvicorn app.main:app')/environ" | sed -n 's/^ORCASTRA_LXD_CERT_DIR=//p')"
 has "a folder with a name of its own" "^$shm\\.[A-Za-z0-9]{10}$" "$folder"
 is "closed to others" "root 700" "$(stat -c '%U %a' "$folder")"
 is "the one from before is gone" 1 "$(find /dev/shm -maxdepth 1 -name 'snap.orcastra.lxd-certs.*' | wc -l)"
-is "a folder somebody else made is not used" 0 "$(find "$shm" -mindepth 1 | wc -l)"
-as_user rmdir "$shm"
+is "a folder somebody else made is not used" theirs "$(ls "$shm")"
+as_user rm -r "$shm"
 echo "== other users of the host"
 for file in orcastra.env secrets/openbao-init.json nginx/conf/nginx.conf nginx/conf/dashboard.conf certs/server.key backups .settings config nginx/logs/access.log; do
   [ ! -e "$C/$file" ] || has "$file is closed to them" 'denied' "$(as_user ls "$C/$file/." "$C/$file"; as_user cat "$C/$file")"

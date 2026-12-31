@@ -215,6 +215,7 @@ def restore(data, backup, *, stamp):
             if _has_database(data):
                 move(data / DATABASE, old_db, as_daemon=True)
             move(fresh_db / "17", data / DATABASE, as_daemon=True)
+        (data / ".import-half").unlink(missing_ok=True)
         # A cache the other version filled.
         _run([*AS_DAEMON, "/bin/rm", "-f", str(data / "redis" / "dump.rdb")])
     except BaseException:

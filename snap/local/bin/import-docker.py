@@ -15,6 +15,7 @@ import shlex
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -38,8 +39,9 @@ def log(msg):
 
 
 def read_env_lines():
-    with open(ENV_FILE) as fh:
-        return fh.read().splitlines()
+    # Not splitlines(), which ends a line at more characters than the shell that reads this file does.
+    with open(ENV_FILE, encoding="utf-8") as fh:
+        return fh.read().removesuffix("\n").split("\n")
 
 
 def env_value(lines, key):
@@ -62,13 +64,9 @@ def merge_env(bundle):
 
 
 def _merge_env(bundle):
-    with open(os.path.join(bundle, "env.json")) as fh:
-        incoming = {k: v for k, v in json.load(fh).items() if k in ALLOWED}
+    incoming = settings(bundle)
     lines = read_env_lines()
     for key, value in incoming.items():
-        if "\n" in value or "\r" in value:
-            log(f"skipping {key}: value spans lines")
-            continue
         new = f"{key}={shlex.quote(value)}"
         for i, line in enumerate(lines):
             if line.startswith(key + "="):
@@ -80,7 +78,7 @@ def _merge_env(bundle):
     lines = [l for l in lines if not l.startswith("BOOTSTRAP_ADMIN_TOKEN=")] + ["BOOTSTRAP_ADMIN_TOKEN="]
     tmp = ENV_FILE + ".import"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     os.replace(tmp, ENV_FILE)
     log(f"merged {len(incoming)} settings into {ENV_FILE}")
@@ -97,9 +95,14 @@ def bao(method, path, token, body=None):
 
 def unpack(bundle, folder):
     """Python and not tar, which opens the files of a subfolder in a way the sandbox refuses. The `data`
-    filter keeps every entry inside the folder."""
+    filter keeps every entry inside the folder. A link would point somewhere else once `place` moved it.
+
+    Everything that can be wrong with a bundle is found here, while the install is still as it was."""
     try:
         with tarfile.open(bundle) as archive:
+            for entry in archive:
+                if not (entry.isreg() or entry.isdir()):
+                    sys.exit(f"refusing the bundle: {entry.name!r} is not a file or a folder")
             archive.extractall(folder, filter="data")
     except tarfile.FilterError as exc:
         sys.exit(f"refusing the bundle: {exc}")
@@ -110,14 +113,36 @@ def unpack(bundle, folder):
     for name in ("manifest.json", "db.dump", "vault-kv.json", "env.json"):
         if not (Path(folder) / name).is_file():
             sys.exit(f"this is not an Orcastra export: {name} is missing")
+    settings(folder)
     return len(secrets(folder))
 
 
+def _entries(folder, name):
+    try:
+        found = json.loads((Path(folder) / name).read_text(encoding="utf-8"))
+    except ValueError as exc:
+        sys.exit(f"{name} in the bundle cannot be read: {exc}")
+    if not isinstance(found, dict):
+        sys.exit(f"{name} in the bundle does not hold what an export writes there")
+    return found
+
+
+def settings(folder):
+    found = {key: value for key, value in _entries(folder, "env.json").items() if key in ALLOWED}
+    for key, value in found.items():
+        # The settings file is read by a shell, line by line.
+        if not isinstance(value, str) or not value.isprintable():
+            sys.exit(f"refusing {key} in env.json: it is not one line of text")
+    return found
+
+
 def secrets(folder):
-    kv = json.loads((Path(folder) / "vault-kv.json").read_text())
-    for path in kv:
-        if path.startswith("/") or ".." in path.split("/"):
+    kv = _entries(folder, "vault-kv.json")
+    for path, data in kv.items():
+        if not path.isprintable() or any(part in ("", ".", "..") for part in path.split("/")):
             sys.exit(f"refusing odd secret path in the bundle: {path!r}")
+        if not isinstance(data, dict):
+            sys.exit(f"vault-kv.json in the bundle has no fields for {path!r}")
     return kv
 
 
@@ -136,7 +161,7 @@ def ready():
 def import_kv(folder):
     token, kv = vault_token(), secrets(folder)
     for path, data in kv.items():
-        bao("POST", f"secret/data/{path}", token, {"data": data})
+        bao("POST", f"secret/data/{urllib.parse.quote(path)}", token, {"data": data})
     log(f"wrote {len(kv)} secrets to OpenBao secret/")
 
 
@@ -147,7 +172,7 @@ def place(folder):
         start = Path(folder) / name
         for source in sorted(start.rglob("*")):
             target = Path(D) / name / source.relative_to(start)
-            if source.is_dir() and not source.is_symlink():
+            if source.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -9,9 +9,12 @@ from tests._snap_scripts import REPO
 
 def test_what_the_build_downloads_is_checked_against_a_number_kept_here() -> None:
     recipe = (REPO / "snap" / "snapcraft.yaml").read_text()
-    part = recipe[recipe.index("\n  openbao:\n    plugin"):recipe.index("\n  runtime:")]
-    assert len(set(re.findall(r"\b[0-9a-f]{64}\b", part))) == 2 and "sha256sum -c" in part
-    assert "|| true" not in part
+    parts = [part for part in re.split(r"\n  (?=[\w-]+:\n    plugin)", recipe) if "releases/download" in part or "nodejs.org/dist" in part]
+    assert len(parts) == 2
+    for part in parts:
+        assert len(set(re.findall(r"\b[0-9a-f]{64}\b", part))) == 2 and part.count("sha256sum -c") == 1
+        assert "|| true" not in part
+        assert not re.search(r"curl .*sums", part, re.I), "a list from the same server proves nothing about the file"
 
 
 @pytest.mark.parametrize("workflow", ["snap.yml", "snap-publish.yml"])

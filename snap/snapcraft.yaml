@@ -51,7 +51,8 @@ hooks:
 apps:
   orcastra:
     command: bin/orcastra
-    plugs: [network]
+    # network-bind: `status` tries whether other users could listen on the internal ports.
+    plugs: [network, network-bind]
 
   url:
     command: bin/orcastra url
@@ -140,10 +141,14 @@ parts:
       - NODE_VERSION: "24.24.0"
     override-build: |
       set -eu
-      case "$CRAFT_ARCH_BUILD_FOR" in amd64) narch=x64 ;; arm64) narch=arm64 ;; *) echo "unsupported $CRAFT_ARCH_BUILD_FOR"; exit 1 ;; esac
+      # Of the release's SHASUMS256.txt, whose signature was checked. A new version needs new ones.
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64) narch=x64 want=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
+        arm64) narch=arm64 want=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 ;;
+        *) echo "unsupported $CRAFT_ARCH_BUILD_FOR"; exit 1 ;;
+      esac
       curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.xz" -o /tmp/node.tar.xz
-      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o /tmp/node.sums
-      (cd /tmp && grep " node-v${NODE_VERSION}-linux-${narch}.tar.xz\$" node.sums | sed "s| node-v.*| node.tar.xz|" | sha256sum -c -)
+      echo "$want  /tmp/node.tar.xz" | sha256sum -c -
       mkdir -p /tmp/node && tar -xJf /tmp/node.tar.xz -C /tmp/node --strip-components=1
       export PATH="/tmp/node/bin:$PATH"
       export NEXT_TELEMETRY_DISABLED=1
