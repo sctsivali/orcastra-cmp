@@ -21,10 +21,11 @@ from pathlib import Path
 
 import address
 import bao_bootstrap
+import internal
 
 UNITS = ("postgres", "redis", "openbao", "backend", "frontend", "nginx")
 WITH_ADDRESS = ("backend", "frontend", "nginx")
-HEALTH = {"backend": "http://127.0.0.1:14050/health", "frontend": "http://127.0.0.1:12025/healthz"}
+HEALTH = {"backend": f"{internal.BACKEND_URL}/health", "frontend": f"{internal.FRONTEND_URL}/healthz"}
 INTERVAL = 15
 SETTLED = 3  # passes an address has to stay the same
 FAILURES = 5

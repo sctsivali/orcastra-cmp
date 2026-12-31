@@ -28,5 +28,5 @@ export PORT="$FRONTEND_PORT" HOSTNAME=127.0.0.1
 export INTERNAL_BACKEND_URL="http://127.0.0.1:$BACKEND_PORT"
 export AUTH_TRUST_HOST=true CSP_SCRIPT_POLICY="${CSP_SCRIPT_POLICY:-enforce}"
 export AUTH_PROXY_SECRET NEXTAUTH_SECRET
-wait_tcp "$BACKEND_PORT" 300 || log "backend not answering yet; starting anyway"
+wait_open "$BACKEND_PORT" 300 || log "backend not answering yet; starting anyway"
 exec "$SNAP/node/bin/node" server.js

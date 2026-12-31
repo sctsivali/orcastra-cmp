@@ -6,6 +6,11 @@ ORCASTRA_UNIT=post-refresh
 . "$SNAP/bin/common.sh"
 umask 077
 
+if ! said="$("$PYTHON" "$SNAP/bin/internal.py" 2>&1)"; then
+  echo "This version could not start, so it was not installed: $said" >&2
+  exit 1
+fi
+
 if ! said="$("$PYTHON" "$SNAP/bin/backups.py" create 2>&1)"; then
   echo "The data could not be backed up, so this update was not installed: $said" >&2
   exit 1

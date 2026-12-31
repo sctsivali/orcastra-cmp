@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 import address
+import internal
 
-BACKEND, FRONTEND = "http://127.0.0.1:14050", "http://127.0.0.1:12025"
 UNUSED_NAME = "console.invalid"
 # nginx answers these by itself: nothing upstream, or a certificate TLS turned down.
 PAGES = """\
@@ -52,8 +52,8 @@ def server(text, *, port, data, secret, ipv6, console=UNUSED_NAME, certs=None, p
     text = _swap(text, r"^ *resolver 127\.0\.0\.11 [^;]*;\n", "", "resolver")
     text = _swap(text, r"/etc/nginx/certs/", f"{certs or f'{data}/certs'}/", "certificate")
     text = _swap(text, r"/var/log/nginx/", f"{data}/nginx/logs/", "access_log")
-    text = _swap(text, r"http://frontend:2025", FRONTEND, "frontend")
-    text = _swap(text, r"http://backend:4050", BACKEND, "backend")
+    text = _swap(text, r"http://frontend:2025", internal.FRONTEND_URL, "frontend")
+    text = _swap(text, r"http://backend:4050", internal.BACKEND_URL, "backend")
     lines = []
     for line in text.splitlines():
         if not line.lstrip().startswith("#"):

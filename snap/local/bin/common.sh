@@ -8,14 +8,17 @@ ENV_FILE="$D/orcastra.env"
 SECRETS_DIR="$D/secrets"
 RUN_DIR="$D/run"
 
-# Loopback ports. Picked away from the usual defaults so a host already running PostgreSQL,
-# Redis or Vault keeps them. snap_settings.py refuses them for https-port.
+# Loopback ports of the services that run as root: internal.py says why these.
+BAO_PORT=334
+BAO_CLUSTER_PORT=335
+BACKEND_PORT=336
+FRONTEND_PORT=337
+# PostgreSQL and Redis run as snap_daemon and listen on sockets only, in a folder that nobody but root
+# and they themselves can enter. The port is part of the name of PostgreSQL's socket.
+SOCKETS="$RUN_DIR/sock"
 PG_PORT=54329
-REDIS_PORT=63799
-BAO_PORT=18200
-BAO_CLUSTER_PORT=18201
-BACKEND_PORT=14050
-FRONTEND_PORT=12025
+PG_SOCKET="$SOCKETS/.s.PGSQL.$PG_PORT"
+REDIS_SOCKET="$SOCKETS/redis.sock"
 
 PG_BIN="$SNAP/usr/lib/postgresql/17/bin"
 PYTHON="$SNAP/bin/python3"
@@ -26,6 +29,12 @@ log() { echo "[orcastra:${ORCASTRA_UNIT:-cli}] $*" >&2; }
 # Run a command as the unprivileged snap_daemon user (PostgreSQL refuses root).
 as_daemon() {
   "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- "$@"
+}
+
+socket_folder() {
+  # Both services start at the same time, and either may be the one that makes it.
+  [ -d "$SOCKETS" ] || mkdir -m 710 "$SOCKETS" 2>/dev/null || [ -d "$SOCKETS" ]
+  chown snap_daemon:root "$SOCKETS"
 }
 
 random_secret() { "$SNAP/usr/bin/openssl" rand -hex 32; }
@@ -83,6 +92,16 @@ load_env() {
   set +a
 }
 
+# For the services that are not root: the named settings as shell variables. Not in the environment,
+# which other programs of the same user may read.
+pick_env() {
+  local name
+  for name in "$@"; do
+    printf -v "$name" '%s' "$(load_env && printf '%s' "${!name-}")"
+    [ -n "${!name}" ] || { log "$name is missing from $ENV_FILE"; exit 1; }
+  done
+}
+
 # --- addresses -----------------------------------------------------------------------------------
 
 setting() { snapctl get "$1" 2>/dev/null || true; }
@@ -128,33 +147,42 @@ backend_env() {
   export ORCASTRA_CONFIG_DIR="$D/config"
   export IMAGE_UPLOAD_DIR="$D/uploads" ISO_UPLOAD_DIR="$D/uploads"
   export TMPDIR="$D/tmp"
-  # TLS client keys for LXD nodes stay in memory, as with the Docker tmpfs. Snap confinement
-  # allows /dev/shm only under snap.<name>.*.
-  export ORCASTRA_LXD_CERT_DIR="/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"
   # Host Health cannot read the mount table under confinement; measure the data disk instead.
   export ORCASTRA_HOST_DISK_PATHS="$SNAP_COMMON"
   export AUTH_ENABLED=true RUN_MIGRATIONS=true
+  # The env file names the address version 1.0.0 listens on, and keeps it for a revert.
+  if [ "$DATABASE_URL" = "postgresql+asyncpg://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$PG_PORT/$POSTGRES_DB" ]; then
+    DATABASE_URL="postgresql+asyncpg://$POSTGRES_USER:$POSTGRES_PASSWORD@/$POSTGRES_DB?host=$SOCKETS&port=$PG_PORT"
+  fi
+  export DATABASE_URL
   export VAULT_ENABLED=true VAULT_ADDR="http://127.0.0.1:$BAO_PORT" VAULT_UNSEAL_UI_ENABLED=true
-  export REDIS_ENABLED=true REDIS_URL="redis://:$REDIS_PASSWORD@127.0.0.1:$REDIS_PORT/0"
+  export REDIS_ENABLED=true REDIS_URL="unix://:$REDIS_PASSWORD@$REDIS_SOCKET?db=0"
   export WEB_CONCURRENCY="${WEB_CONCURRENCY:-2}"
   export ALLOW_PRIVATE_FORWARDED_IPS=true
   export ORCASTRA_DOMAIN="${ORCASTRA_DOMAIN:-orcastra.io}"
   export PYTHONPATH="$SNAP/backend" PYTHONUNBUFFERED=1
 }
 
+# Something listens at $1: a port on loopback, or the path of a socket. Python connects to the socket,
+# because a file of that name also stays behind when its service is killed.
+listens() {
+  case "$1" in
+    /*) "$PYTHON" -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1])' "$1" 2>/dev/null ;;
+    *) (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null ;;
+  esac
+}
+
 wait_closed() {
-  local port="$1" tries="${2:-60}"
-  for _ in $(seq 1 "$tries"); do
-    if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
+  for _ in $(seq 1 "${2:-60}"); do
+    listens "$1" || return 0
     sleep 1
   done
   return 1
 }
 
-wait_tcp() {
-  local port="$1" tries="${2:-120}"
-  for _ in $(seq 1 "$tries"); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
+wait_open() {
+  for _ in $(seq 1 "${2:-120}"); do
+    ! listens "$1" || return 0
     sleep 1
   done
   return 1

@@ -16,8 +16,10 @@ import time
 import urllib.error
 import urllib.request
 
+import internal
+
 D = os.environ.get("SNAP_COMMON", "")
-ADDR = "http://127.0.0.1:18200"
+ADDR = internal.BAO_URL
 INIT_FILE = os.path.join(D, "secrets", "openbao-init.json")
 ENV_FILE = os.path.join(D, "orcastra.env")
 CA_TTL = "87600h"

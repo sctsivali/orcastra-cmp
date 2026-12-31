@@ -3,13 +3,14 @@ set -euo pipefail
 ORCASTRA_UNIT=postgres
 . "$SNAP/bin/common.sh"
 started_with -
-load_env
+pick_env POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
 
 PGDATA="$D/postgres/17"
-SOCK="$RUN_DIR/pg"
-for dir in "$SOCK" "$D/postgres"; do
-  if [ ! -d "$dir" ]; then mkdir -m 700 "$dir"; chown snap_daemon:snap_daemon "$dir"; fi
-done
+socket_folder
+if [ ! -d "$D/postgres" ]; then mkdir -m 700 "$D/postgres"; chown snap_daemon:snap_daemon "$D/postgres"; fi
+# Given on every start, over what postgresql.conf says: that file is as old as the install, and version
+# 1.0.0 wrote a loopback port into it.
+listen=(-c "listen_addresses=" -c "unix_socket_directories=$SOCKETS" -c "port=$PG_PORT")
 
 # Root in the snap cannot look inside snap_daemon's 0700 directories, so every check on
 # PGDATA runs as its owner. Never delete PGDATA automatically: an unreadable or partial
@@ -37,18 +38,15 @@ if ! as_daemon /usr/bin/test -s "$PGDATA/PG_VERSION"; then
   # PGDATA belongs to snap_daemon; root in a snap may not write there, so append as its owner.
   as_daemon /usr/bin/tee -a "$new/postgresql.conf" >/dev/null <<EOF
 
-# Orcastra snap
-listen_addresses = '127.0.0.1'
-port = $PG_PORT
-unix_socket_directories = '$SOCK'
+# Orcastra snap. run-postgres gives the address on the command line.
 # Snap confinement only allows its own /dev/shm names; keep dynamic shared memory in files.
 dynamic_shared_memory_type = mmap
 shared_buffers = 128MB
 max_connections = 200
 EOF
   # Create the application database on a private, temporary start.
-  as_daemon "$PG_BIN/pg_ctl" -D "$new" -w -o "-c listen_addresses=''" start
-  PGPASSWORD="$POSTGRES_PASSWORD" as_daemon "$PG_BIN/psql" -h "$SOCK" -p "$PG_PORT" \
+  as_daemon "$PG_BIN/pg_ctl" -D "$new" -w -o "${listen[*]}" start
+  PGPASSWORD="$POSTGRES_PASSWORD" as_daemon "$PG_BIN/psql" -h "$SOCKETS" -p "$PG_PORT" \
     -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
     -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""
   as_daemon "$PG_BIN/pg_ctl" -D "$new" -w stop
@@ -58,4 +56,4 @@ fi
 # note: terse, as in docker-compose.mini.yml. PostgreSQL otherwise writes the values of a refused
 # statement to its log.
 exec "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- \
-  "$PG_BIN/postgres" -D "$PGDATA" -c log_error_verbosity=terse
+  "$PG_BIN/postgres" -D "$PGDATA" "${listen[@]}" -c log_error_verbosity=terse

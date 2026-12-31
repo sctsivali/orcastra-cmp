@@ -4,9 +4,9 @@ ORCASTRA_UNIT=backend
 . "$SNAP/bin/common.sh"
 started_with -
 
-wait_tcp "$PG_PORT" 180 || { log "PostgreSQL did not come up on $PG_PORT"; exit 1; }
-wait_tcp "$REDIS_PORT" 60 || { log "Redis did not come up on $REDIS_PORT"; exit 1; }
-wait_tcp "$BAO_PORT" 60 || { log "OpenBao did not come up on $BAO_PORT"; exit 1; }
+wait_open "$PG_SOCKET" 180 || { log "PostgreSQL did not come up"; exit 1; }
+wait_open "$REDIS_SOCKET" 60 || { log "Redis did not come up"; exit 1; }
+wait_open "$BAO_PORT" 60 || { log "OpenBao did not come up on $BAO_PORT"; exit 1; }
 
 # Init, unseal (with the stored key) and PKI; writes VAULT_TOKEN into the env file once.
 "$PYTHON" "$SNAP/bin/bao_bootstrap.py" || log "OpenBao bootstrap did not finish; Host Health shows why"
@@ -15,7 +15,13 @@ load_env
 export_urls
 backend_env
 mkdir -p "$D/config" "$D/uploads" "$D/tmp"
-mkdir -p -m 700 "$ORCASTRA_LXD_CERT_DIR"
+
+# TLS client keys for LXD nodes stay in memory, as with the Docker tmpfs. Every user of the host can
+# write to /dev/shm, so the folder is made here under a name nobody can know before. What an earlier
+# start left goes, except what another user put there, which this may not delete and does not use.
+rm -rf "/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"* 2>/dev/null || true
+ORCASTRA_LXD_CERT_DIR="$(mktemp -d "/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs.XXXXXXXXXX")"
+export ORCASTRA_LXD_CERT_DIR
 
 # From here on the data is this version's; backups.py reads it before the next update.
 printf '%s\n' "$SNAP_VERSION" >"$D/.version"

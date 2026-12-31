@@ -39,14 +39,14 @@ environment:
   LC_ALL: C.UTF-8
 
 hooks:
+  # All three look whether a port is free. configure also tries the new settings with nginx before
+  # anything restarts.
   install:
-    plugs: [network]
-  # Tries the new settings before anything restarts: a port has to be free, and nginx has to accept
-  # its configuration.
+    plugs: [network, network-bind]
   configure:
     plugs: [network, network-bind]
   post-refresh:
-    plugs: [network]
+    plugs: [network, network-bind]
 
 apps:
   orcastra:

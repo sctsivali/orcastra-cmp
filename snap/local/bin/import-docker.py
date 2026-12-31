@@ -13,9 +13,10 @@ import sys
 import urllib.error
 import urllib.request
 
+import internal
+
 D = os.environ["SNAP_COMMON"]
 ENV_FILE = os.path.join(D, "orcastra.env")
-BAO = "http://127.0.0.1:%s" % os.environ.get("BAO_PORT", "18200")
 
 # Must match KEEP_ENV of orcastra-export-docker.py; anything else in env.json is ignored.
 ALLOWED = {
@@ -82,7 +83,7 @@ def _merge_env(bundle):
 
 def bao(method, path, token, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"{BAO}/v1/{path}", data=data, method=method,
+    req = urllib.request.Request(f"{internal.BAO_URL}/v1/{path}", data=data, method=method,
                                  headers={"X-Vault-Token": token, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         raw = r.read()

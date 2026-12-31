@@ -76,9 +76,9 @@ case "$cmd" in
       fi
     }
     echo "Orcastra Mini $SNAP_VERSION at $(public_url)"
-    if "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT" -U "$POSTGRES_USER"; then
+    if "$PG_BIN/pg_isready" -q -h "$SOCKETS" -p "$PG_PORT" -U "$POSTGRES_USER"; then
       row postgres ok; else row postgres "DOWN (see: sudo snap logs -n 50 orcastra.postgres)"; fi
-    if [ "$(REDISCLI_AUTH="$REDIS_PASSWORD" "$SNAP/usr/bin/redis-cli" -p "$REDIS_PORT" ping 2>/dev/null)" = PONG ]; then
+    if [ "$(REDISCLI_AUTH="$REDIS_PASSWORD" "$SNAP/usr/bin/redis-cli" -s "$REDIS_SOCKET" ping 2>/dev/null)" = PONG ]; then
       row redis ok; else row redis "DOWN (see: sudo snap logs -n 50 orcastra.redis)"; fi
     seal="$("$SNAP/usr/bin/curl" -fs --max-time 5 "http://127.0.0.1:$BAO_PORT/v1/sys/seal-status" || true)"
     case "$seal" in
@@ -126,10 +126,13 @@ case "$cmd" in
     "$SNAP/usr/bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 825 \
       -keyout "$tmp/admin.key" -out "$tmp/admin.crt" -subj "/CN=$cn" 2>"$tmp/openssl.err" \
       || { cat "$tmp/openssl.err" >&2; exit 1; }
-    "$SNAP/usr/bin/openssl" pkcs12 -export -passout "pass:$p12pass" \
+    printf '%s\n' "$p12pass" | "$SNAP/usr/bin/openssl" pkcs12 -export -passout stdin \
       -inkey "$tmp/admin.key" -in "$tmp/admin.crt" -out "$tmp/admin.p12"
     printf '{"bootstrap_token":"%s"}' "$BOOTSTRAP_ADMIN_TOKEN" >"$tmp/body.json"
-    code="$("$SNAP/usr/bin/curl" -sk -o "$tmp/resp" -w '%{http_code}' --max-time 60 \
+    # The token goes only to the server that holds our key, whatever its certificate says.
+    server_key="$("$SNAP/usr/bin/openssl" x509 -in "$D/certs/server.crt" -noout -pubkey \
+      | "$SNAP/usr/bin/openssl" pkey -pubin -outform der | "$SNAP/usr/bin/openssl" dgst -sha256 -binary | "$SNAP/usr/bin/openssl" base64 -A)"
+    code="$("$SNAP/usr/bin/curl" -sk --pinnedpubkey "sha256//$server_key" -o "$tmp/resp" -w '%{http_code}' --max-time 60 \
       "https://127.0.0.1:$port/api/v1/auth/cert-bootstrap" \
       --cert "$tmp/admin.crt" --key "$tmp/admin.key" \
       -H 'Content-Type: application/json' --data-binary "@$tmp/body.json")"
@@ -250,8 +253,8 @@ EOF
       exit 1
     fi
     load_env
-    for port in "$PG_PORT" "$BAO_PORT"; do
-      wait_tcp "$port" 30 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
+    for place in "$PG_SOCKET" "$BAO_PORT"; do
+      wait_open "$place" 30 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
     done
     find_address
     backend_env
@@ -291,8 +294,8 @@ EOF
     trap '' HUP INT TERM
     echo "Stopping the dashboard. This goes on when the connection drops."
     snapctl stop "${units[@]}" || true
-    for port in "$PG_PORT" "$REDIS_PORT" "$BAO_PORT"; do
-      wait_closed "$port" 90 || { echo "The services did not stop, so nothing was changed." >&2; exit 1; }
+    for place in "$PG_SOCKET" "$REDIS_SOCKET" "$BAO_PORT"; do
+      wait_closed "$place" 90 || { echo "The services did not stop, so nothing was changed." >&2; exit 1; }
     done
     if ! done="$("$PYTHON" "$SNAP/bin/backups.py" restore "${picked%%|*}")"; then
       echo "Nothing was changed; starting the dashboard again." >&2
