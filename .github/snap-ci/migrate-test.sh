@@ -98,18 +98,28 @@ sudo tar -tzf /tmp/export.tar.gz
 
 echo "--- fresh snap"
 sudo snap remove --purge orcastra
+# Another user of the host asks OpenBao for its key all through the first start.
+echo 'while :; do curl -s -o /dev/null --max-time 2 -w "%{http_code}\n" -d "{\"secret_shares\":1,\"secret_threshold\":1}" http://127.0.0.1:334/v1/sys/init; sleep 0.02; done' >/tmp/ask.sh
+sudo -u nobody bash /tmp/ask.sh >/tmp/asked 2>/dev/null & asking=$!
 sudo snap install --dangerous "$SNAPFILE"
 for i in $(seq 1 120); do curl -fsSk -o /dev/null --max-time 3 https://127.0.0.1:6969/healthz && break; sleep 3; done
 for i in $(seq 1 60); do sudo test -s "$C/secrets/openbao-init.json" && break; sleep 2; done
 code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert /tmp/admin.pem)
+sudo pkill -u nobody -f /tmp/ask.sh; wait "$asking" 2>/dev/null || true
+echo "another user asked OpenBao for its key: $(sort /tmp/asked | uniq -c | xargs)"
+grep -q 400 /tmp/asked && ! grep -q 200 /tmp/asked && echo "and never got it"
 echo "old Administrator on the fresh snap before import: HTTP $code (expected 403)"
 test "$code" = 403
 
 echo "--- import"
 sudo mkdir -p "$C/import" && sudo cp /tmp/export.tar.gz "$C/import/"
-head -c 200000 /tmp/export.tar.gz | sudo tee "$C/import/half.tar.gz" >/dev/null
+sudo head -c 200000 /tmp/export.tar.gz | sudo tee "$C/import/half.tar.gz" >/dev/null
 said="$(sudo orcastra import-docker "$C/import/half.tar.gz" 2>&1)" && { echo "half a bundle was taken"; exit 1; }
 grep -q 'Nothing was changed' <<<"$said" && curl -fsSk -o /dev/null https://127.0.0.1:6969/healthz && echo "half a bundle changes nothing"
+mkdir -p /tmp/odd && sudo tar -xzf /tmp/export.tar.gz -C /tmp/odd && sudo ln -s ../orcastra.env /tmp/odd/config/link
+sudo tar -czf "$C/import/link.tar.gz" -C /tmp/odd . && sudo rm -rf /tmp/odd
+said="$(sudo orcastra import-docker "$C/import/link.tar.gz" 2>&1)" && { echo "a link was taken"; exit 1; }
+grep -q 'is not a file or a folder' <<<"$said" && grep -q 'Nothing was changed' <<<"$said" && echo "a bundle with a link changes nothing"
 # The operator's connection drops while it runs.
 sudo python3 "$GITHUB_WORKSPACE/.github/snap-ci/hangup.py" 'goes on when the connection drops' orcastra import-docker "$C/import/export.tar.gz"
 sudo grep -q 'Import finished' "$C/run/import.log" && echo "the import finished without its terminal"
