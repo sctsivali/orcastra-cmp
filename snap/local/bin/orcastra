@@ -95,6 +95,10 @@ case "$cmd" in
     probe backend "http://127.0.0.1:$BACKEND_PORT/health"
     probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz"
     probe nginx -k "https://127.0.0.1:$(https_port)/healthz"
+    if [ -e "$D/nginx/conf/dashboard.conf" ] && ! grep -q 'listen \[::\]:' "$D/nginx/conf/dashboard.conf" \
+      && "$PYTHON" "$SNAP/bin/address.py" ipv6; then
+      row ipv6 "ANOTHER PROGRAM has port $(https_port) there (sudo ss -ltnp 'sport = :$(https_port)'); then: sudo snap restart orcastra.nginx"
+    fi
     if as_daemon "$PYTHON" "$SNAP/bin/internal.py" exposed; then
       row ports "OPEN to every user of this host (set net.ipv4.ip_unprivileged_port_start back to 1024)"
     fi

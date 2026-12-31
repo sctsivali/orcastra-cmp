@@ -120,7 +120,7 @@ def unpack(bundle, folder):
 def _entries(folder, name):
     try:
         found = json.loads((Path(folder) / name).read_text(encoding="utf-8"))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         sys.exit(f"{name} in the bundle cannot be read: {exc}")
     if not isinstance(found, dict):
         sys.exit(f"{name} in the bundle does not hold what an export writes there")

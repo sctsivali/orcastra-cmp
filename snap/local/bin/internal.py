@@ -1,7 +1,6 @@
 """Where the snap's services listen, for its Python scripts. common.sh has the same numbers.
 
     internal.py            exit 1 and name every one of these ports that another program holds
-    internal.py PORT       the same, also for the IPv6 side of this port, which 1.0.0 did not use
     internal.py exposed    exit 0 when the user that runs this may listen on them
 
 Only root can listen below 1024, so no other user of the host can take the place of a service while it
@@ -46,8 +45,6 @@ def main(asked=""):
     if asked == "exposed":
         return 0 if exposed() else 1
     held = [port for port in PORTS if taken(port)]
-    if asked and taken(int(asked), (socket.AF_INET6,)):
-        held.append(int(asked))
     for port in held:
         print(f"port {port} is used by another program on this host, and Orcastra needs it "
               f"(see: sudo ss -ltnp 'sport = :{port}')", file=sys.stderr)

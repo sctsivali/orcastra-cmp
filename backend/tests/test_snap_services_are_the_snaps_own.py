@@ -120,40 +120,62 @@ def test_a_host_that_lets_everybody_listen_there_is_noticed(monkeypatch, answer,
     assert internal.main("exposed") == (0 if exposed else 1)
 
 
-def test_the_ipv6_side_of_the_https_port_is_looked_at_before_an_update(monkeypatch, capsys) -> None:
-    """Version 1.0.0 listens on IPv4 only, so another program can have the other side."""
-    internal = load("internal")
-    monkeypatch.setattr(internal, "PORTS", ())
+def test_an_update_waits_for_no_port_every_user_can_take(monkeypatch) -> None:
+    """Somebody who listens on the dashboard's own port must not be able to keep a security update away."""
+    hook = (REPO / "snap" / "hooks" / "post-refresh").read_text()
+    assert re.search(r'internal\.py" 2>&1', hook)
+    address, internal = load("address"), load("internal")
     with socket.socket(socket.AF_INET6) as other:
         other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         other.bind(("::1", 0))
         other.listen()
-        held = str(other.getsockname()[1])
-        assert internal.main(held) == 1
-        assert f"port {held}" in capsys.readouterr().err
-    assert internal.main(held) == 0
-    with socket.socket() as own:  # held on IPv4, the version from before does not run either
-        own.bind(("127.0.0.1", 0))
-        own.listen()
-        assert internal.main(str(own.getsockname()[1])) == 0
-    assert 'internal.py" "$(https_port)"' in (REPO / "snap" / "hooks" / "post-refresh").read_text()
+        held = other.getsockname()[1]
+        assert address.listens_on_ipv6(str(held)) is False, "nginx starts on IPv4, and status says why"
+        assert not internal.taken(held, (socket.AF_INET,))
+    assert address.listens_on_ipv6(str(held)) is True
 
 
-def test_what_the_open_services_of_1_0_0_held_does_not_carry_over(shell) -> None:
-    """A Redis without a password was open to every user of the host, and so was the backend's port."""
+ROOT = "" if os.geteuid() == 0 else "id() { echo 0; }; "
+FRESH = ROOT + 'as_daemon() { "$@"; }; random_secret() { echo "fresh$RANDOM"; }; '
+
+
+def value(text: str, name: str) -> str:
+    return next(line.partition("=")[2] for line in text.splitlines() if line.startswith(f"{name}="))
+
+
+def test_every_update_replaces_the_cache_and_the_secret_between_the_services(shell) -> None:
+    """The version before can be 1.0.0, or have been it for a while after a revert."""
     env, dump = shell.data / "orcastra.env", shell.data / "redis" / "dump.rdb"
+    env.write_text(env.read_text() + "AUTH_PROXY_SECRET=known\n")
     dump.parent.mkdir()
-    dump.write_text("cache")
+    for _ in range(2):
+        dump.write_text("cache")
+        before = value(env.read_text(), "AUTH_PROXY_SECRET")
+        after = shell(FRESH + 'replace_internals; cat "$ENV_FILE"')
+        assert value(after, "AUTH_PROXY_SECRET") not in ("", before) and not dump.exists()
+        assert value(after, "SECRET_KEY") == "app-secret" and value(after, "REDIS_PASSWORD") == "redis-secret"
+    assert "\nreplace_internals\n" in (REPO / "snap" / "hooks" / "post-refresh").read_text()
+
+
+def test_a_restored_snapshot_of_1_0_0_gets_a_secret_of_its_own(shell) -> None:
+    env = shell.data / "orcastra.env"
     env.write_text(env.read_text().replace("REDIS_PASSWORD=redis-secret\n", "AUTH_PROXY_SECRET=known\n"))
-    line = 'as_daemon() { "$@"; }; random_secret() { echo fresh; }; close_old_doors; ensure_settings; cat "$ENV_FILE"'
-    if os.geteuid() != 0:
-        line = "id() { echo 0; }; " + line
-    first = shell(line)
-    assert "AUTH_PROXY_SECRET=fresh\n" in first and "SECRET_KEY=app-secret\n" in first
-    assert not dump.exists()
-    dump.write_text("cache")
-    env.write_text(env.read_text().replace("AUTH_PROXY_SECRET=fresh", "AUTH_PROXY_SECRET=kept"))
-    assert "AUTH_PROXY_SECRET=kept\n" in shell(line) and dump.exists(), "a later update has nothing to replace"
+    first = shell(FRESH + 'ensure_settings; cat "$ENV_FILE"')
+    assert value(first, "AUTH_PROXY_SECRET") != "known" and value(first, "REDIS_PASSWORD").startswith("fresh")
+    assert first.index("AUTH_PROXY_SECRET=") < first.index("REDIS_PASSWORD="), "whoever sees the second has the first"
+    assert shell(FRESH + 'ensure_settings; cat "$ENV_FILE"') == first
+
+
+def test_a_value_that_is_stored_is_on_no_command_line(shell, tmp_path) -> None:
+    """Every user of the host can read the command line of every process."""
+    seen, real = tmp_path / "seen", shutil.which("awk")
+    fake = tmp_path / "snap" / "bin" / "awk"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >>"{seen}"\nexec {real} "$@"\n')
+    fake.chmod(0o755)
+    odd = r"s3cret\n&\\x"
+    out = shell(f"""PATH="$SNAP/bin:$PATH"; set_env_value SECRET_KEY '{odd}'; cat "$ENV_FILE\"""")
+    assert value(out, "SECRET_KEY") == odd
+    assert seen.exists() and "s3cret" not in seen.read_text()
 
 
 def test_redis_starts_after_a_start_that_was_cut_off() -> None:

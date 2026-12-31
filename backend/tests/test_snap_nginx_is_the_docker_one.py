@@ -62,7 +62,7 @@ def test_both_sides_of_the_port_are_taken_wherever_the_host_has_them(monkeypatch
 
     monkeypatch.setattr(address.socket, "socket", without)
     assert address.has_ipv6() is False
-    assert "ipv6=address.has_ipv6()" in (BIN / "edge.py").read_text()
+    assert "ipv6=address.listens_on_ipv6(port)" in (BIN / "edge.py").read_text()
 
 
 def test_a_change_in_the_docker_file_that_this_cannot_follow_is_loud() -> None:

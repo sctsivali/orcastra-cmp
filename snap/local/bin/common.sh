@@ -50,12 +50,13 @@ locked_env() (
   "$@"
 )
 
+# The value travels in the environment: a command line is visible to every user of the host.
 write_env_value() {
   local key="$1" value="$2" tmp
   tmp="$(mktemp "$D/.env.XXXXXX")"
   chmod 600 "$tmp"
   if grep -q "^${key}=" "$ENV_FILE"; then
-    awk -v k="$key" -v v="$value" 'BEGIN{FS=OFS="="} $1==k{print k"="v; next} {print}' "$ENV_FILE" >"$tmp"
+    V="$value" awk -v k="$key" 'BEGIN{FS=OFS="="} $1==k{print k"="ENVIRON["V"]; next} {print}' "$ENV_FILE" >"$tmp"
   else
     cat "$ENV_FILE" >"$tmp"
     printf '%s=%s\n' "$key" "$value" >>"$tmp"
@@ -63,27 +64,28 @@ write_env_value() {
   mv "$tmp" "$ENV_FILE"
 }
 
-add_env_value() {
-  grep -q "^$1=." "$ENV_FILE" || write_env_value "$1" "$2"
-}
-
 # Replace KEY=... in the env file atomically (value may be empty).
 set_env_value() { locked_env write_env_value "$1" "$2"; }
 
-# Secrets that came after an install was made. Only a missing one is added; a value that is there is
-# never changed. The other settings need no entry: the launchers give each one its default, so an
-# older install gets a new setting with the version that brings it.
-ensure_settings() {
-  [ "$(id -u)" = 0 ] && [ -f "$ENV_FILE" ] || return 0
-  if ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE"; then
-    locked_env add_env_value REDIS_PASSWORD "$(random_secret)"
-  fi
+# Data without a Redis password is of version 1.0.0, whose internal services every user of the host could
+# reach. The secret nginx proves itself with is replaced along with it, and first: a service that finds the
+# password has the new secret as well.
+leave_1_0_0() {
+  ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE" || return 0
+  write_env_value AUTH_PROXY_SECRET "$(random_secret)"
+  write_env_value REDIS_PASSWORD "$(random_secret)"
 }
 
-# An install without a Redis password comes from a version whose internal services every user of the host
-# could reach. The cache they could write to and the secret they could be sent are replaced.
-close_old_doors() {
-  ! grep -q '^REDIS_PASSWORD=.' "$ENV_FILE" || return 0
+# The other settings need no entry: the launchers give each one its default, so an older install gets a
+# new setting with the version that brings it.
+ensure_settings() {
+  [ "$(id -u)" = 0 ] && [ -f "$ENV_FILE" ] || return 0
+  grep -q '^REDIS_PASSWORD=.' "$ENV_FILE" || locked_env leave_1_0_0
+}
+
+# On every update, while the services are stopped: the version before can have been 1.0.0, also for a while
+# after a revert.
+replace_internals() {
   as_daemon /bin/rm -f "$D/redis/dump.rdb"
   set_env_value AUTH_PROXY_SECRET "$(random_secret)"
 }
@@ -208,7 +210,7 @@ carry_on() {
   CARRY_ON=$!
 }
 
-# snapctl ends at a TERM whatever carry_on says, and snapd may not have heard it by then: ask again.
+# snapd refuses while it is busy with another change of this snap, so a request that fails is made again.
 ask_snapd() {
   local try
   for try in 1 2 3 4 5; do

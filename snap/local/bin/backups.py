@@ -24,7 +24,7 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-STATE = ("orcastra.env", "secrets", "openbao", "certs", "config", ".imported")
+STATE = ("orcastra.env", "secrets", "openbao", "certs", "config", ".imported", ".import-half")
 DATABASE = "postgres/17"
 AS_DAEMON = [f"{os.environ.get('SNAP', '')}/usr/bin/setpriv", "--clear-groups", "--reuid", "snap_daemon", "--regid", "snap_daemon", "--"]
 PACK, UNPACK = ([sys.executable, os.path.abspath(__file__), step] for step in ("_pack", "_unpack"))
@@ -215,7 +215,6 @@ def restore(data, backup, *, stamp):
             if _has_database(data):
                 move(data / DATABASE, old_db, as_daemon=True)
             move(fresh_db / "17", data / DATABASE, as_daemon=True)
-        (data / ".import-half").unlink(missing_ok=True)
         # A cache the other version filled.
         _run([*AS_DAEMON, "/bin/rm", "-f", str(data / "redis" / "dump.rdb")])
     except BaseException:

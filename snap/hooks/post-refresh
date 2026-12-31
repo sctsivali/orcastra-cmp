@@ -6,7 +6,7 @@ ORCASTRA_UNIT=post-refresh
 . "$SNAP/bin/common.sh"
 umask 077
 
-if ! said="$("$PYTHON" "$SNAP/bin/internal.py" "$(https_port)" 2>&1)"; then
+if ! said="$("$PYTHON" "$SNAP/bin/internal.py" 2>&1)"; then
   echo "This version could not start, so it was not installed: $said" >&2
   exit 1
 fi
@@ -17,7 +17,7 @@ if ! said="$("$PYTHON" "$SNAP/bin/backups.py" create 2>&1)"; then
 fi
 log "$said"
 
-close_old_doors
+replace_internals
 ensure_settings
 
 # 1.0.0 stored values its nginx could not start with.
