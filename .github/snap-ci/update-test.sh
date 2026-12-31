@@ -65,4 +65,17 @@ kept "with the data from before the update"
 
 echo "== and forward again, to stay"
 update; up; kept "with all its data"
+
+echo "== what an Administrator revoked by the old version left working"
+key() { (cd "$here" && python3 -c 'import world; print(world.leaver_key())'); }
+is "the update ends nothing by itself" 200 "$(key)"
+has "status names it" '1 API key of 1 revoked operator still works' "$(orcastra status)"
+listed="$(orcastra revoked-access)"
+has "the list says whose" 'leaver@.*revoked' "$listed"; has "and which" 'leaver-key' "$listed"
+orcastra revoked-access --end-all; is "ending it" 0 $?
+for _ in $(seq 1 40); do [ "$(key)" = 401 ] && break; sleep 3; done
+is "the key is refused" 401 "$(key)"
+hasnot "status is quiet again" 'revoked operator' "$(orcastra status)"
+has "nothing is listed" 'Nothing is left' "$(orcastra revoked-access)"
+kept "with everything of the others"
 finish

@@ -15,6 +15,7 @@ Usage:
   sudo orcastra bootstrap-admin [CN] Enroll the first Administrator and write admin.p12
   sudo orcastra close-bootstrap     Close the first-Administrator window by hand
   sudo orcastra recover-admin EMAIL New Administrator certificate when nobody can sign in as one
+  sudo orcastra revoked-access      What revoked operators left working, and how to end it
   sudo orcastra backups             The copies made before each update
   sudo orcastra restore-backup      Put one back, for example before: sudo snap revert orcastra
   sudo orcastra logs [service]      How to read the logs (snap logs)
@@ -36,6 +37,21 @@ need_root() {
 SERVICES="postgres redis openbao backend frontend nginx watchdog"
 
 row() { printf '  %-10s %s\n' "$1" "$2"; }
+
+# A command of the backend's own code, with what the backend itself runs with.
+backend_cli() {
+  find_address
+  backend_env
+  cd "$SNAP/backend"
+  "$PYTHON" -m app.editions.mini.cli "$@"
+}
+
+need_services() {
+  local port
+  for port in "$PG_PORT" "$BAO_PORT"; do
+    wait_tcp "$port" 30 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
+  done
+}
 
 # nginx, and the backend behind it, answer.
 dashboard_answers() {
@@ -73,6 +89,7 @@ case "$cmd" in
         row "$name" ok
       else
         row "$name" "DOWN (see: sudo snap logs -n 50 orcastra.$name)"
+        return 1
       fi
     }
     echo "Orcastra Mini $SNAP_VERSION at $(public_url)"
@@ -86,9 +103,10 @@ case "$cmd" in
       *'"sealed":true'*)  row openbao "SEALED (unseal it from Host Health)" ;;
       *)                  row openbao "DOWN (see: sudo snap logs -n 50 orcastra.openbao)" ;;
     esac
-    probe backend "http://127.0.0.1:$BACKEND_PORT/health"
-    probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz"
-    probe nginx -k "https://127.0.0.1:$(https_port)/healthz"
+    backend=ok
+    probe backend "http://127.0.0.1:$BACKEND_PORT/health" || backend=down
+    probe frontend "http://127.0.0.1:$FRONTEND_PORT/healthz" || true
+    probe nginx -k "https://127.0.0.1:$(https_port)/healthz" || true
     read -r free total block < <(stat -f -c '%a %b %S' "$D")
     free_mb=$((free * block / 1048576)) used=$((100 - free * 100 / total))
     # PostgreSQL stops writing when the disk is full, and the dashboard with it.
@@ -96,6 +114,9 @@ case "$cmd" in
       row disk "LOW ($free_mb MB free in $D, $used% used)"
     else
       row disk "ok ($((free_mb / 1024)) GB free)"
+    fi
+    if [ "$backend" = ok ] && left="$(backend_cli revoked-access --summary 2>/dev/null)" && [ -n "$left" ]; then
+      echo "  $left. See: sudo orcastra revoked-access"
     fi
     if grep -q '^BOOTSTRAP_ADMIN_TOKEN=.\+' "$ENV_FILE"; then
       echo "  First Administrator not enrolled yet: sudo orcastra bootstrap-admin"
@@ -250,14 +271,17 @@ EOF
       exit 1
     fi
     load_env
-    for port in "$PG_PORT" "$BAO_PORT"; do
-      wait_tcp "$port" 30 || { echo "The dashboard's services are not running. See: sudo orcastra status" >&2; exit 1; }
-    done
-    find_address
-    backend_env
-    cd "$SNAP/backend"
+    need_services
     trap - ERR
-    exec "$PYTHON" -m app.editions.mini.cli recover-admin --email "$email" --out-dir "$D" "${force[@]}"
+    backend_cli recover-admin --email "$email" --out-dir "$D" "${force[@]}" || exit $?
+    ;;
+
+  revoked-access)
+    need_root
+    load_env
+    need_services
+    trap - ERR
+    backend_cli revoked-access "$@" || exit $?
     ;;
 
   backups)

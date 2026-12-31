@@ -122,6 +122,7 @@ To hold updates until it suits you: `sudo snap refresh --hold=72h orcastra`.
 | Problem | What to do |
 | --- | --- |
 | No Administrator can sign in: every certificate is lost, revoked or expired | `sudo orcastra recover-admin you@example.com`. It prints where the new certificate is and its password. When another Administrator can still sign in, it refuses unless you add `--force` |
+| An operator lost their access before 1.1.0, and API keys they made may still work | `sudo orcastra revoked-access` lists them. An integration may use one, so rotate a key you still need on the **API Keys** page first, then run it again with `--end you@example.com` or `--end-all` |
 | A service is down | `sudo orcastra status`, then `sudo orcastra logs <service>` |
 | OpenBao is sealed | It unseals itself within half a minute when `secrets/openbao-init.json` is there. Otherwise unseal it in Host Health |
 | The browser says the certificate has expired or is not valid yet | The page shows the server's clock. Correct the clock, or issue a new certificate |

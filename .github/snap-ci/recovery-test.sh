@@ -71,6 +71,9 @@ free="$(df --output=avail -B1M "$C" | tail -1 | tr -d ' ')"
 fallocate -l "$((free - 500))M" "$C/tmp/filler" && has "status warns" 'disk +LOW' "$(orcastra status 2>&1)"; rm -f "$C/tmp/filler"
 hasnot "and stops when there is room" 'disk +LOW' "$(orcastra status 2>&1)"
 
+echo "== pages and rules inside the snap"
+python3 "$here/world.py" features; is "all of them" 0 $?
+
 echo "== pages of its own (B10)"
 page() { curl -sk --max-time 5 "$@"; }
 snap stop orcastra.frontend >/dev/null

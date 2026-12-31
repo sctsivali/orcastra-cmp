@@ -274,10 +274,37 @@ def check_all():
     check("the audit chain verifies", valid, detail)
 
 
+def leaver_key():
+    return with_key(load("leaver-key.json"))[0]
+
+
+def features():
+    """Pages and rules that behave differently inside the snap."""
+    host = call("admin", "GET", "/system/resource-usage")
+    check("Dashboard Host reads this host", bool(host.get("disks")) and host["disks"][0]["total"] > 0, host.get("disks"))
+    operator("newcomer@example.test", "partner", "newcomer")
+    for url in ("/my-keys", "/my-keys/activity", "/my-keys/last-used"):
+        status, session = sign_in("newcomer")
+        status, body, _ = request("GET", url, None, {"Authorization": f"Bearer {session['access_token']}"}, cert="newcomer")
+        check(f"{url} answers a Partner without a cluster", status == 200 and not any(
+            isinstance(value, list) and value for value in (body.values() if isinstance(body, dict) else [body])), body)
+    for port in (54329, 63799, 18200, 18201, 14050, 12025):
+        status, session = sign_in("newcomer")
+        status, body, _ = request("POST", "/clusters/register", {
+            "cluster_id": f"own-{port}", "display_name": "own", "endpoint": f"https://127.0.0.1:{port}",
+        }, {"Authorization": f"Bearer {session['access_token']}"}, cert="newcomer")
+        check(f"port {port} of the dashboard is no cluster", status == 422, body)
+    ends = time.time() + 150
+    while leaver_key() != 401 and time.time() < ends:
+        time.sleep(3)
+    check("the API key of a revoked Administrator ends", leaver_key() == 401)
+    check("and nobody else's", with_key(load("partner-key.json"))[0] == 200)
+
+
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if os.geteuid() != 0 or command not in ("seed", "record", "check"):
+    if os.geteuid() != 0 or command not in ("seed", "record", "check", "features"):
         raise SystemExit(__doc__)
-    {"seed": seed, "record": record, "check": check_all}[command]()
+    {"seed": seed, "record": record, "check": check_all, "features": features}[command]()
     if FAILED:
         raise SystemExit(f"{len(FAILED)} failed")

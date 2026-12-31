@@ -133,6 +133,8 @@ backend_env() {
   export ORCASTRA_LXD_CERT_DIR="/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"
   # Host Health cannot read the mount table under confinement; measure the data disk instead.
   export ORCASTRA_HOST_DISK_PATHS="$SNAP_COMMON"
+  # Nobody registers one of these as a cluster.
+  export ORCASTRA_INTERNAL_PORTS="$PG_PORT $REDIS_PORT $BAO_PORT $BAO_CLUSTER_PORT $BACKEND_PORT $FRONTEND_PORT"
   export AUTH_ENABLED=true RUN_MIGRATIONS=true
   export VAULT_ENABLED=true VAULT_ADDR="http://127.0.0.1:$BAO_PORT" VAULT_UNSEAL_UI_ENABLED=true
   export REDIS_ENABLED=true REDIS_URL="redis://:$REDIS_PASSWORD@127.0.0.1:$REDIS_PORT/0"
