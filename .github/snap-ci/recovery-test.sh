@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 WORLD="${WORLD:-/root/world}"
 up
-sealed() { curl -s http://127.0.0.1:18200/v1/sys/seal-status | grep -o '"sealed":[a-z]*'; }
+sealed() { curl -s "$(bao_url)/v1/sys/seal-status" | grep -o '"sealed":[a-z]*'; }
 unsealed() { [ "$(sealed)" = '"sealed":false' ]; }
 sign_in() { curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert "$1"; }
 as_user() { runuser -u nobody -- "$@" 2>&1; }
@@ -24,15 +24,38 @@ is "the log says it once" 1 "$(journalctl -u snap.orcastra.watchdog --since -60s
 mv /root/kept-init.json "$C/secrets/openbao-init.json"
 within 60 unsealed && pass "and opens when the key is back" || fail "and opens when the key is back"
 
-echo "== Redis asks for a password (B7)"
+echo "== the database and Redis are for the dashboard only (B7)"
+redis() { redis-cli -s "$SOCK/redis.sock" "$@" 2>&1; }
 password="$(env_value REDIS_PASSWORD)"
-[ "${#password}" -ge 32 ] && pass "the install has one" || fail "the install has one" "${#password} characters"
-has "without it nothing is read" 'NOAUTH' "$(as_user redis-cli -p 63799 keys '*')"
-has "nor written" 'NOAUTH' "$(as_user redis-cli -p 63799 set qa 1)"
-is "the dashboard uses it" yes "$([ "$(REDISCLI_AUTH="$password" redis-cli -p 63799 client list | grep -c 'name\|addr')" -gt 1 ] && echo yes)"
+[ "${#password}" -ge 32 ] && pass "Redis has a password" || fail "Redis has a password" "${#password} characters"
+has "without it not even root reads" 'NOAUTH' "$(redis keys '*')"
+has "another user does not reach Redis" 'denied' "$(as_user redis-cli -s "$SOCK/redis.sock" ping)"
+has "nor PostgreSQL" 'denied' "$(as_user psql -h "$SOCK" -p 54329 -U orcastra -d orcastra -c 'select 1')"
+is "the dashboard uses it" yes "$([ "$(REDISCLI_AUTH="$password" redis client list | grep -c 'addr')" -gt 1 ] && echo yes)"
 hasnot "no process shows it" "$password" "$(as_user ps -eo args)"
 has "its file is closed to others" 'denied' "$(as_user cat "$C/run/redis.conf")"
 hasnot "it is not in a log" "$password" "$(journalctl -u 'snap.orcastra.*' --no-pager -o cat)"
+for name in postgres redis-server; do
+  given="$(tr '\0' '\n' <"/proc/$(pgrep -o -u snap_daemon -x "$name")/environ" | cut -d= -f2-)"
+  [ -n "$given" ] && is "$name was given no secret" 0 \
+    "$(grep -E '^(SECRET_KEY|LOCAL_JWT_SECRET|NEXTAUTH_SECRET|AUTH_PROXY_SECRET|VAULT_TOKEN|POSTGRES_PASSWORD|REDIS_PASSWORD)=.' "$C/orcastra.env" | cut -d= -f2- | grep -cFxf - <(echo "$given"))"
+done
+echo "== nobody else can listen where a service of the snap does"
+for port in 334 335 336 337; do
+  has "port $port" 'Permission denied' "$(as_user python3 -c "import socket; socket.socket().bind(('127.0.0.1', $port))")"
+done
+is "the snap listens nowhere else but on the https port" "334 335 336 337 6969" \
+  "$(ss -ltnpH | grep -E '"(postgres|redis-server|bao|python3|node|nginx)"' | awk '{print $4}' | sed 's/.*://' | sort -nu | xargs)"
+echo "== the client keys in memory"
+shm=/dev/shm/snap.orcastra.lxd-certs
+as_user mkdir -m 777 "$shm"
+snap restart orcastra.backend; sleep 3; up
+folder="$(tr '\0' '\n' <"/proc/$(pgrep -of 'uvicorn app.main:app')/environ" | sed -n 's/^ORCASTRA_LXD_CERT_DIR=//p')"
+has "a folder with a name of its own" "^$shm\\.[A-Za-z0-9]{10}$" "$folder"
+is "closed to others" "root 700" "$(stat -c '%U %a' "$folder")"
+is "the one from before is gone" 1 "$(find /dev/shm -maxdepth 1 -name 'snap.orcastra.lxd-certs.*' | wc -l)"
+is "a folder somebody else made is not used" 0 "$(find "$shm" -mindepth 1 | wc -l)"
+as_user rmdir "$shm"
 echo "== other users of the host"
 for file in orcastra.env secrets/openbao-init.json nginx/conf/nginx.conf nginx/conf/dashboard.conf certs/server.key backups .settings config nginx/logs/access.log; do
   [ ! -e "$C/$file" ] || has "$file is closed to them" 'denied' "$(as_user ls "$C/$file/." "$C/$file"; as_user cat "$C/$file")"
@@ -70,6 +93,27 @@ echo "== a disk that is nearly full (B11)"
 free="$(df --output=avail -B1M "$C" | tail -1 | tr -d ' ')"
 fallocate -l "$((free - 500))M" "$C/tmp/filler" && has "status warns" 'disk +LOW' "$(orcastra status 2>&1)"; rm -f "$C/tmp/filler"
 hasnot "and stops when there is room" 'disk +LOW' "$(orcastra status 2>&1)"
+
+echo "== the server certificate in its last month"
+served() { openssl s_client -connect 127.0.0.1:6969 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256; }
+days() { echo $((($(date -d "$(openssl s_client -connect 127.0.0.1:6969 </dev/null 2>/dev/null | openssl x509 -noout -enddate | cut -d= -f2)" +%s) - $(date +%s)) / 86400)); }
+short() { # a pair that ends in ten days, read by the running nginx
+  openssl req -x509 -newkey rsa:2048 -nodes -days 10 -subj /CN=old -keyout "$C/certs/server.key" -out "$C/certs/server.crt" 2>/dev/null
+  kill -HUP "$(cat "$C/run/nginx.pid")"; sleep 2
+}
+nginx="$(cat "$C/run/nginx.pid")"
+short; is "nginx serves the old one" 9 "$(days)"
+snap restart orcastra.watchdog
+ends=$((SECONDS + 60)); while [ "$(days)" -lt 800 ] && [ "$SECONDS" -lt "$ends" ]; do sleep 1; done
+is "it is renewed" yes "$([ "$(days)" -ge 823 ] && echo yes || days)"
+is "without a restart of nginx" "$nginx" "$(cat "$C/run/nginx.pid")"
+has "for the same names" "$(cut -d' ' -f1 "$C/certs/.host" | sed 's/\./\\./g')" "$(openssl x509 -in "$C/certs/server.crt" -noout -ext subjectAltName)"
+is "its key is closed to others" 600 "$(stat -c %a "$C/certs/server.key")"
+touch "$C/certs/custom"; short; mine="$(served)"
+snap restart orcastra.watchdog; sleep 25
+is "one of the operator's own is left alone" "$mine" "$(served)"
+rm "$C/certs/custom"; snap restart orcastra.nginx; up
+is "and http:// leads to https://" "307 https://127.0.0.1:6969/clusters?a=1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://127.0.0.1:6969/clusters?a=1')"
 
 echo "== pages of its own (B10)"
 page() { curl -sk --max-time 5 "$@"; }

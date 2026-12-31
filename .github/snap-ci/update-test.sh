@@ -10,9 +10,7 @@ version() { snap list orcastra | awk 'NR==2{print $2}'; }
 world() { python3 "$here/world.py" "$@"; }
 kept() { world check && pass "$1" || fail "$1"; }
 update() { snap install --dangerous "$new" >/dev/null; }
-schema() { # as the dashboard's own database user
-  PGPASSWORD="$(env_value POSTGRES_PASSWORD)" psql -h 127.0.0.1 -p 54329 -U orcastra -d orcastra -Atc "$1"
-}
+schema() { db -Atc "$1"; }
 up; old="$(version)"; old_revision="$(revision)"; echo "the store serves $old (revision $old_revision)"
 world record
 
@@ -24,6 +22,16 @@ said="$(update 2>&1)"; code=$?
 rm -f /var/snap/orcastra-ci-filler
 is "snapd refuses it" 1 "$code"
 has "it says why" 'could not be backed up' "$said"
+is "the old version is still the one" "$old" "$(version)"
+kept "with all its data"
+
+echo "== another program holds a port this version needs: the update does not happen"
+python3 -m http.server 336 --bind 127.0.0.1 >/dev/null 2>&1 & holder=$!
+sleep 1
+said="$(update 2>&1)"; code=$?
+kill "$holder"; wait "$holder" 2>/dev/null
+is "snapd refuses it" 1 "$code"
+has "it says why" 'port 336 is used by another program' "$said"
 is "the old version is still the one" "$old" "$(version)"
 kept "with all its data"
 
@@ -49,8 +57,9 @@ is "closed to others" 700 "$(stat -c %a "$C/backups")"
 echo "== the way back, by an operator whose connection drops while it runs"
 # systemd ends what a lost session started with a TERM, a terminal with a HUP.
 (sleep 1; for _ in 1 2 3 4 5 6; do pkill -TERM -f 'orcastra restore-backup|backups.py|snapctl stop'; pkill -HUP -f 'orcastra restore-backup|backups.py'; sleep 0.4; done) &
-orcastra restore-backup --yes; is "restore-backup finishes" 0 $?
+python3 "$here/hangup.py" 'goes on when the connection drops' orcastra restore-backup --yes; is "restore-backup finishes" 0 $?
 wait
+has "what it said is kept" 'sudo snap revert orcastra' "$(cat "$C/run/restore.log")"
 snap revert orcastra; up
 is "the version from before runs" "$old" "$(version)"
 kept "with the data from before the update"

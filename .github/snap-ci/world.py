@@ -131,7 +131,10 @@ def setting(name):
 
 def sql(statement):
     env = {**os.environ, "PGPASSWORD": setting("POSTGRES_PASSWORD")}
-    done = subprocess.run(["psql", "-h", "127.0.0.1", "-p", "54329", "-U", "orcastra", "-d", "orcastra", "-At", "-v",
+    # 1.0.0 listens on loopback, later versions on a socket.
+    sock = f"{COMMON}/run/sock"
+    at = sock if os.path.exists(f"{sock}/.s.PGSQL.54329") else "127.0.0.1"
+    done = subprocess.run(["psql", "-h", at, "-p", "54329", "-U", "orcastra", "-d", "orcastra", "-At", "-v",
                            "ON_ERROR_STOP=1", "-c", statement], capture_output=True, text=True, env=env, timeout=60)
     if done.returncode != 0:
         raise SystemExit(f"psql: {done.stderr[-300:]}")
@@ -141,7 +144,8 @@ def sql(statement):
 def bao(what):
     with open(f"{COMMON}/secrets/openbao-init.json") as fh:
         token = json.load(fh)["root_token"]
-    req = urllib.request.Request(f"http://127.0.0.1:18200/v1/{what}", headers={"X-Vault-Token": token})
+    port = 334 if subprocess.run(["ss", "-ltnH", "sport = :334"], capture_output=True).stdout else 18200
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/{what}", headers={"X-Vault-Token": token})
     try:
         with urllib.request.urlopen(req, timeout=15) as res:
             return json.load(res)
