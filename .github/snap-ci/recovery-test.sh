@@ -1,0 +1,100 @@
+#!/bin/bash
+# What the snap repairs by itself, what an operator repairs with one command, and what other users of
+# the host cannot reach. Needs the world of world.py in it.
+# usage: recovery-test.sh   (root; the snap is installed, seeded and up)
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/lib.sh"
+WORLD="${WORLD:-/root/world}"
+up
+sealed() { curl -s http://127.0.0.1:18200/v1/sys/seal-status | grep -o '"sealed":[a-z]*'; }
+unsealed() { [ "$(sealed)" = '"sealed":false' ]; }
+sign_in() { curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert "$1"; }
+as_user() { runuser -u nobody -- "$@" 2>&1; }
+
+echo "== OpenBao is killed (B5)"
+pkill -9 -f 'bin/bao server'; sleep 2
+within 90 unsealed && pass "unsealed again by itself" || fail "unsealed again by itself" "$(sealed)"
+within 60 all_ok && pass "everything is up" || fail "everything is up"
+echo "== with the key moved off the host it stays sealed"
+mv "$C/secrets/openbao-init.json" /root/kept-init.json
+pkill -9 -f 'bin/bao server'; sleep 40
+is "it stays sealed" '"sealed":true' "$(sealed)"
+has "status says so" 'openbao +SEALED' "$(orcastra status 2>&1)"
+is "the log says it once" 1 "$(journalctl -u snap.orcastra.watchdog --since -60s --no-pager -o cat | grep -c 'is sealed')"
+mv /root/kept-init.json "$C/secrets/openbao-init.json"
+within 60 unsealed && pass "and opens when the key is back" || fail "and opens when the key is back"
+
+echo "== Redis asks for a password (B7)"
+password="$(env_value REDIS_PASSWORD)"
+[ "${#password}" -ge 32 ] && pass "the install has one" || fail "the install has one" "${#password} characters"
+has "without it nothing is read" 'NOAUTH' "$(as_user redis-cli -p 63799 keys '*')"
+has "nor written" 'NOAUTH' "$(as_user redis-cli -p 63799 set qa 1)"
+is "the dashboard uses it" yes "$([ "$(REDISCLI_AUTH="$password" redis-cli -p 63799 client list | grep -c 'name\|addr')" -gt 1 ] && echo yes)"
+hasnot "no process shows it" "$password" "$(as_user ps -eo args)"
+has "its file is closed to others" 'denied' "$(as_user cat "$C/run/redis.conf")"
+hasnot "it is not in a log" "$password" "$(journalctl -u 'snap.orcastra.*' --no-pager -o cat)"
+echo "== other users of the host"
+for file in orcastra.env secrets/openbao-init.json nginx/conf/nginx.conf nginx/conf/dashboard.conf certs/server.key backups .settings config nginx/logs/access.log; do
+  [ ! -e "$C/$file" ] || has "$file is closed to them" 'denied' "$(as_user ls "$C/$file/." "$C/$file"; as_user cat "$C/$file")"
+done
+
+echo "== the access log is bounded (B6)"
+head -c 60M /dev/zero | tr '\0' 'x' >>"$C/nginx/logs/access.log"
+within 40 test "$(stat -c %s "$C/nginx/logs/access.log")" -lt 1000000 || true
+sleep 1; size="$(stat -c %s "$C/nginx/logs/access.log")"
+[ "$size" -lt 5000000 ] && pass "cut" || fail "cut" "$size bytes"
+curl -sk -o /dev/null https://127.0.0.1:6969/healthz?after-the-cut; sleep 1
+has "nginx writes on in it" 'after-the-cut' "$(cat "$C/nginx/logs/access.log")"
+is "one older file of 50 MB" 52428800 "$(stat -c %s "$C/nginx/logs/access.log.1")"
+
+echo "== the operator's command (B3, B8, B9, B11)"
+is "an unknown service is refused" 1 "$(orcastra logs nginxx >/dev/null 2>&1; echo $?)"
+is "a known one is not" 0 "$(orcastra logs nginx >/dev/null 2>&1; echo $?)"
+hasnot "orcastra.url is not loopback" '127\.0\.0\.1' "$(orcastra.url)"
+hasnot "status prints no curl errors" 'curl:' "$(snap stop orcastra.frontend >/dev/null 2>&1; orcastra status 2>&1; snap start orcastra.frontend)"
+up
+has "recover-admin wants an address" 'Usage' "$(orcastra recover-admin 2>&1)"
+has "and leaves working Administrators alone" 'can still sign in' "$(orcastra recover-admin ci-admin@example.org 2>&1)"
+out="$(orcastra recover-admin new-admin@example.org --force 2>&1)"
+file="$(grep -o "$C/recovered-admin-[0-9TZ]*\.p12" <<<"$out")"
+[ -n "$file" ] && [ -s "$file" ] && pass "it names the file it wrote" || fail "it names the file it wrote" "$out"
+hasnot "and nothing of Docker" 'config/backend|docker' "$out"
+openssl pkcs12 -in "$file" -passin "pass:$(sed -n 's/^Import password (shown once): //p' <<<"$out")" -nodes -out "$WORLD/recovered.pem" 2>/dev/null
+is "the new certificate signs in" 200 "$(sign_in "$WORLD/recovered.pem")"
+is "the file is closed to others" 600 "$(stat -c %a "$file")"
+if [ -f "$WORLD/before.json" ]; then
+  has "it is in the audit log, whose chain verifies" '"valid": true' "$(cd "$here" && python3 -c 'import json,world; print(json.dumps(world.call("admin","GET","/audit-log/verify")))')"
+fi
+
+echo "== a disk that is nearly full (B11)"
+free="$(df --output=avail -B1M "$C" | tail -1 | tr -d ' ')"
+fallocate -l "$((free - 500))M" "$C/tmp/filler" && has "status warns" 'disk +LOW' "$(orcastra status 2>&1)"; rm -f "$C/tmp/filler"
+hasnot "and stops when there is room" 'disk +LOW' "$(orcastra status 2>&1)"
+
+echo "== pages of its own (B10)"
+page() { curl -sk --max-time 5 "$@"; }
+snap stop orcastra.frontend >/dev/null
+has "a browser reads that it is starting" '<title>Orcastra is starting</title>' "$(page https://127.0.0.1:6969/)"
+hasnot "not nginx's page" '<center>nginx' "$(page https://127.0.0.1:6969/)"
+has "a program reads JSON" '^\{"detail":' "$(page https://127.0.0.1:6969/api/v1/clusters)"
+is "with the status it had" 502 "$(page -o /dev/null -w '%{http_code}' https://127.0.0.1:6969/)"
+snap start orcastra.frontend >/dev/null
+# TLS itself accepts these; the dates are judged by nginx.
+for when in "expired|20200101000000Z|20200201000000Z|has expired" "early|20990101000000Z|20990201000000Z|is not valid yet"; do
+  IFS='|' read -r name from until says <<<"$when"
+  dir="$(mktemp -d)"
+  : >"$dir/index"; echo 01 >"$dir/serial"
+  printf '[ca]\ndefault_ca=c\n[c]\nnew_certs_dir=%s\ndatabase=%s/index\nserial=%s/serial\ndefault_md=sha256\npolicy=p\n[p]\ncommonName=supplied\n' "$dir" "$dir" "$dir" >"$dir/ca.cnf"
+  openssl req -new -newkey rsa:2048 -nodes -keyout "$dir/key" -subj "/CN=<b>$name" -out "$dir/csr" 2>/dev/null
+  openssl ca -batch -config "$dir/ca.cnf" -selfsign -keyfile "$dir/key" -in "$dir/csr" -startdate "$from" -enddate "$until" -out "$dir/crt" >/dev/null 2>&1
+  mine=(--cert "$dir/crt" --key "$dir/key")
+  text="$(page "${mine[@]}" https://127.0.0.1:6969/)"
+  has "certificate $name: the page says it $says" "<h1>This certificate $says" "$text"
+  has "it shows the server's clock" "<dt>Server clock</dt><dd>$(date +%Y-)" "$text"
+  hasnot "a name in the certificate is text, not HTML" '<b>' "$text"
+  is "status 400" 400 "$(page -o /dev/null -w '%{http_code}' "${mine[@]}" https://127.0.0.1:6969/)"
+  has "a program reads JSON" 'client_certificate_not_valid' "$(page "${mine[@]}" https://127.0.0.1:6969/api/v1/clusters)"
+  rm -rf "$dir"
+done
+up
+finish

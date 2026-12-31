@@ -1,7 +1,7 @@
 name: snap
 
-# Builds the Orcastra Mini snap and installs it on a fresh runner: every service up, the first
-# Administrator enrolled through nginx with a client certificate, and OpenBao's PKI issuing.
+# Builds the Orcastra Mini snap and tests it on fresh runners: the install, the update from the version
+# the store serves and the way back, settings, a changing address, snapshots, and what repairs itself.
 # Nothing is published to the Snap Store.
 on:
   push:
@@ -159,3 +159,60 @@ jobs:
           echo "::group::backend (errors)"
           sudo journalctl -u snap.orcastra.backend --no-pager | grep -vE '"level": "(INFO|DEBUG)"|"log_type": "audit"' | tail -120 || true
           echo "::endgroup::"
+
+  behaviour-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [update, settings, recovery, snapshot]
+        arch: [amd64, arm64]
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: orcastra-snap-${{ matrix.arch }}
+          path: snapfile
+      - name: An LXD for the dashboard to manage
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client redis-tools >/dev/null
+          snap list lxd >/dev/null 2>&1 || sudo snap install lxd
+          sudo lxd init --auto --network-address 127.0.0.1 --network-port 8443
+          sudo mv snapfile/*.snap /root/new.snap
+      - name: Install the version the store serves
+        if: matrix.suite == 'update'
+        run: sudo snap install orcastra
+      - name: Install this build
+        if: matrix.suite != 'update'
+        run: sudo snap install --dangerous /root/new.snap
+      - name: Administrator, Partner, Tenant, cluster and API keys
+        if: matrix.suite != 'settings'
+        run: sudo python3 .github/snap-ci/world.py seed
+      - name: Update and the way back
+        if: matrix.suite == 'update'
+        run: sudo bash .github/snap-ci/update-test.sh /root/new.snap
+      - name: Settings
+        if: matrix.suite == 'settings'
+        run: sudo bash .github/snap-ci/settings-test.sh
+      - name: A changing address
+        if: matrix.suite == 'settings'
+        run: sudo bash .github/snap-ci/address-test.sh
+      - name: Repairs, recovery and other users of the host
+        if: matrix.suite == 'recovery'
+        run: sudo python3 .github/snap-ci/world.py record && sudo bash .github/snap-ci/recovery-test.sh
+      - name: Snapshots
+        if: matrix.suite == 'snapshot'
+        run: sudo bash .github/snap-ci/snapshot-test.sh /root/new.snap
+      - name: Logs
+        if: failure()
+        run: |
+          sudo snap changes | tail -20; sudo snap services orcastra || true; sudo orcastra status || true
+          for svc in postgres redis openbao nginx backend frontend watchdog; do
+            echo "::group::$svc"; sudo journalctl -u snap.orcastra.$svc -n 60 --no-pager | cut -c1-400 || true; echo "::endgroup::"
+          done
