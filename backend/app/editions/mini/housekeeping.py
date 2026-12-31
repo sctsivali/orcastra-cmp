@@ -31,6 +31,7 @@ _task: Optional[asyncio.Task] = None
 _last_prune = 0.0
 _last_maintenance = 0.0
 _names_seeded = False
+_leftovers_read = False
 
 
 def _seed_display_names() -> int:
@@ -94,8 +95,15 @@ async def collect() -> None:
     })
 
 
+async def look_for_leftovers() -> None:
+    """Raises when the key store does not answer; the last answer stays."""
+    from app.editions.mini import leftover_access
+
+    STATE["left_over"] = leftover_access.summary(await leftover_access.find())
+
+
 async def tick() -> None:
-    global _last_maintenance, _names_seeded
+    global _last_maintenance, _names_seeded, _leftovers_read
     ms = mini_settings()
     if not _names_seeded:
         try:
@@ -107,7 +115,14 @@ async def tick() -> None:
             logger.debug("Cluster display names not seeded yet: %s", type(exc).__name__)
     if time.time() - _last_maintenance >= TICK_SECONDS:
         _last_maintenance = time.time()
+        _leftovers_read = False
         await _maintain(ms)
+    if not _leftovers_read:
+        try:
+            await look_for_leftovers()
+            _leftovers_read = True
+        except Exception as exc:  # noqa: BLE001 - Vault sealed or unreachable: try again next tick
+            logger.debug("Access of revoked operators not read yet: %s", type(exc).__name__)
     try:
         await collect()
     except Exception as exc:  # noqa: BLE001

@@ -44,6 +44,14 @@ def identity_check(ctx: CheckContext) -> CheckResult:
             status, severity = "degraded", "warning"
             summary = "The bootstrap token is still set although an Administrator exists."
         remediation = remediation or "Clear BOOTSTRAP_ADMIN_TOKEN in the deployment's .env and restart the backend."
+    left_over = STATE.get("left_over")
+    if left_over and status == "ok":
+        status, severity, summary = "degraded", "warning", f"{left_over}."
+        remediation = ("Rotate a key that an integration still needs on the API Keys page, which makes it yours. End the "
+                       "rest on the host: sudo orcastra revoked-access for the snap, or the revoked-access command in "
+                       "the operations guide.")
+    elif left_over:
+        advisories.append(f"{left_over}. List them on the host with the revoked-access command.")
     if expiring and status == "ok":
         advisories.append(f"{expiring} operator certificate(s) expire within the warning window. "
                           "Operators can renew from their user menu; Administrators can reissue on the Operators page.")

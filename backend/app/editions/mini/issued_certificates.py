@@ -32,7 +32,9 @@ class Issued(NamedTuple):
     manageable: bool
 
 
-def _signed_in_with(user: AuthenticatedUser) -> str:
+def _signed_in_with(user: Optional[AuthenticatedUser]) -> Optional[str]:
+    if user is None:
+        return None
     thumbprint = ((user.raw_claims or {}).get("cnf") or {}).get("x5t#S256") or ""
     return base64.urlsafe_b64decode(thumbprint + "=" * (-len(thumbprint) % 4)).hex()
 
@@ -45,10 +47,11 @@ async def _could_issue(db: Any, holder: LocalIdentity, role: Optional[str], runs
             and not await foreign_footprint(db, holder.email, set(runs)))
 
 
-async def issued_beyond(db: Any, user: AuthenticatedUser, issuer: str, *, role: Optional[str],
+async def issued_beyond(db: Any, user: Optional[AuthenticatedUser], issuer: str, *, role: Optional[str],
                         runs: Collection[int] = ()) -> List[Issued]:
     """The active certificates this address issued for others and could not issue once it has `role` and
-    runs `runs`. `role` None: it cannot sign in at all."""
+    runs `runs`. `role` None: it cannot sign in at all. `user` None: somebody with root on the host, who
+    manages everybody."""
     issuer = issuer.strip().lower()
     named = select(AuditLogEntry.target_id).where(
         AuditLogEntry.action.in_(ISSUES), func.lower(AuditLogEntry.actor_email) == issuer)
@@ -65,7 +68,7 @@ async def issued_beyond(db: Any, user: AuthenticatedUser, issuer: str, *, role: 
             continue
         theirs = [fingerprint for fingerprint, by in (await issuers(db, holder)).items() if by == issuer]
         if theirs:
-            manageable = await may_manage(db, user, holder)
+            manageable = user is None or await may_manage(db, user, holder)
             found += [Issued(row, holder, row.fingerprint == own, manageable) for row in (await db.execute(
                 select(LocalIdentityCertificate).where(LocalIdentityCertificate.fingerprint.in_(theirs))
                 .order_by(LocalIdentityCertificate.id))).scalars()]

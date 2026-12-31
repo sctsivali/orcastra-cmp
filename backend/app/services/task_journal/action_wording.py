@@ -211,6 +211,7 @@ AUDIT_ACTION_WORDING.update(
         "identity.certificate_revoke": "Revoking a certificate of operator",
         "identity.certificates_left": "Leaving active the certificates a former member issued in",
         "identity.delete": "Deleting operator",
+        "identity.end_access": "Ending what is left of the access of operator",
         "identity.issue": "Adding operator",
         "identity.recover_admin": "Recovering administrator access for",
         "identity.restore": "Restoring operator",
