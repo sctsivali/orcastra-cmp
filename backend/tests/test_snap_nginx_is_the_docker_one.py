@@ -83,3 +83,15 @@ def test_the_console_server_answers_only_to_its_own_name(tmp_path, console: str,
     assert main.index("dashboard.conf") < main.index("console.conf"), "the first server answers every other name"
     assert "@" not in main
     assert all((tmp_path / f).stat().st_mode & 0o077 == 0 for f in ("nginx.conf", "dashboard.conf", "console.conf"))
+
+
+def test_the_backend_can_tell_nginx_from_the_frontend() -> None:
+    """Docker gives each a network address. A sign-in is recorded only when the frontend asks for it."""
+    frame = (REPO / "snap" / "local" / "conf" / "nginx.conf.in").read_text()
+    common, backend = (BIN / "common.sh").read_text(), (BIN / "run-backend").read_text()
+    nginx = re.search(r"^ *proxy_bind (127\.0\.0\.\d+);$", frame, re.M)
+    frontend = re.search(r"FRONTEND_PROXY_HOSTS=(127\.0\.0\.\d+)\b", common)
+    assert nginx and frontend and nginx[1] != frontend[1]
+    assert "proxy_bind" not in MINI + CONSOLE, "a server of its own would leave the frame's address"
+    # Uvicorn takes a client's address from X-Forwarded-For when the caller is 127.0.0.1.
+    assert "--no-proxy-headers" in backend

@@ -171,7 +171,8 @@ backend_env() {
   export VAULT_ENABLED=true VAULT_ADDR="http://127.0.0.1:$BAO_PORT" VAULT_UNSEAL_UI_ENABLED=true
   export REDIS_ENABLED=true REDIS_URL="unix://:$REDIS_PASSWORD@$REDIS_SOCKET?db=0"
   export WEB_CONCURRENCY="${WEB_CONCURRENCY:-2}"
-  export ALLOW_PRIVATE_FORWARDED_IPS=true
+  # nginx comes from another loopback address (proxy_bind in nginx.conf.in).
+  export ALLOW_PRIVATE_FORWARDED_IPS=true FRONTEND_PROXY_HOSTS=127.0.0.1
   export ORCASTRA_DOMAIN="${ORCASTRA_DOMAIN:-orcastra.io}"
   export PYTHONPATH="$SNAP/backend" PYTHONUNBUFFERED=1
 }
