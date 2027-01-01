@@ -116,6 +116,22 @@ def test_a_key_that_is_there_by_then_is_never_replaced(store, monkeypatch) -> No
     assert [path.name for path in kept.parent.iterdir()] == [kept.name]
 
 
+def test_no_key_is_left_next_to_a_restored_store_whose_own_was_moved_off_the_host(store, monkeypatch) -> None:
+    bootstrap = load("bao_bootstrap")
+    real = bootstrap.call
+
+    def restored_meanwhile(method, path, **kwargs):
+        answer = real(method, path, **kwargs)
+        if path == "sys/init" and method == "POST":
+            (store.data / "orcastra.env").write_text("VAULT_TOKEN=of-the-restored-store\n")
+        return answer
+
+    monkeypatch.setattr(bootstrap, "call", restored_meanwhile)
+    with pytest.raises(SystemExit, match="restored"):
+        bootstrap.main(["first", str(store.data / "s")])
+    assert list((store.data / "secrets").iterdir()) == []
+
+
 def test_a_store_whose_key_was_moved_off_the_host_is_ours(store) -> None:
     store.initialized = True
     (store.data / "orcastra.env").write_text("VAULT_TOKEN=root\n")

@@ -163,6 +163,8 @@ touch "$C/certs/custom"; short; mine="$(served)"
 snap restart orcastra.watchdog; sleep 25
 is "one of the operator's own is left alone" "$mine" "$(served)"
 rm "$C/certs/custom"; snap restart orcastra.nginx; up
+# The backend answers one slash too many with a redirect, and a program sends its key again to where that leads.
+is "a redirect of the API stays on https" "307 https://127.0.0.1:6969/api/v1/mcp" "$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' https://127.0.0.1:6969/api/v1/mcp/)"
 is "and http:// leads to https://" "307 https://127.0.0.1:6969/clusters?a=1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://127.0.0.1:6969/clusters?a=1')"
 
 echo "== pages of its own (B10)"

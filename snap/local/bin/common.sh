@@ -33,6 +33,12 @@ as_daemon() {
   "$SNAP/usr/bin/setpriv" --clear-groups --reuid snap_daemon --regid snap_daemon -- "$@"
 }
 
+# A folder of PostgreSQL or Redis. Handed over once: root in the snap may not change another user's.
+daemon_folder() {
+  [ -d "$1" ] || mkdir -m 700 "$1"
+  [ "$(stat -c %U "$1")" = snap_daemon ] || chown snap_daemon:snap_daemon "$1"
+}
+
 socket_folder() {
   # Both services start at the same time, and either may be the one that makes it.
   [ -d "$SOCKETS" ] || mkdir -m 710 "$SOCKETS" 2>/dev/null || [ -d "$SOCKETS" ]

@@ -193,15 +193,17 @@ def test_the_hooks_look_before_they_change_anything() -> None:
         assert 0 < text.index("internal.py") < text.index(first_change), hook
 
 
-@pytest.mark.parametrize("restored", [False, True])
-def test_an_install_runs_its_hook_to_the_end(tmp_path, restored: bool) -> None:
+@pytest.mark.parametrize("before", ["nothing", "a restored snapshot", "an install the power cut off"])
+def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
     """Root in the snap may not change a folder of another user, nor that user one of root."""
     snap, data = tmp_path / "snap", tmp_path / "data"
     data.mkdir()
-    for folder in ("postgres", "redis") if restored else ():
-        (data / folder).mkdir()
-        (data / folder / ".daemon").touch()
-        (data / "orcastra.env").write_text("SECRET_KEY=of-the-snapshot\nREDIS_PASSWORD=kept\n")
+    restored = before == "a restored snapshot"
+    for folder in ("postgres", "redis") if before != "nothing" else ():
+        (data / folder).mkdir(mode=0o700)
+        if restored:
+            (data / folder / ".daemon").touch()
+            (data / "orcastra.env").write_text("SECRET_KEY=of-the-snapshot\nREDIS_PASSWORD=kept\n")
     shutil.copytree(BIN, snap / "bin")
     (snap / "usr" / "bin").mkdir(parents=True)
     for tool in ("openssl", "flock"):
@@ -211,6 +213,7 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, restored: bool) -> None:
         snap / "bin" / "snapctl": "exit 0",
         snap / "bin" / "id": "echo 0",
         # chown USER:GROUP FOLDER... leaves a mark, and only a marked folder is the daemon's.
+        snap / "bin" / "stat": 'for last; do :; done; [ -e "$last/.daemon" ] && echo snap_daemon || echo root',
         snap / "bin" / "chown": (
             'shift; for folder; do [ ! -e "$folder/.daemon" ] || { echo "Operation not permitted" >&2; exit 1; }; '
             'touch "$folder/.daemon"; done'
@@ -234,6 +237,12 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, restored: bool) -> None:
     env = (data / "orcastra.env").read_text()
     assert value(env, "REDIS_PASSWORD") and ("of-the-snapshot" in env) == restored
     assert (data / ".settings").read_text() == "|6969|", "the last thing the hook writes"
+    assert all((data / folder / ".daemon").exists() for folder in ("postgres", "redis"))
+
+
+def test_the_services_hand_their_folder_over_as_the_hook_does() -> None:
+    for script, folder in (("run-postgres", "postgres"), ("run-redis", "redis")):
+        assert f'daemon_folder "$D/{folder}"' in (BIN / script).read_text()
 
 
 def test_client_keys_go_to_a_folder_nobody_can_have_made_before() -> None:

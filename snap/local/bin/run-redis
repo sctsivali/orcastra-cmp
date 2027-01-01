@@ -5,7 +5,7 @@ ORCASTRA_UNIT=redis
 started_with -
 pick_env REDIS_PASSWORD
 socket_folder
-if [ ! -d "$D/redis" ]; then mkdir -m 700 "$D/redis"; chown snap_daemon:snap_daemon "$D/redis"; fi
+daemon_folder "$D/redis"
 
 # The password travels in a file only Redis can read: a command line is visible to everybody.
 conf="$RUN_DIR/redis.conf"

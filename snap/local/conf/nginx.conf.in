@@ -20,6 +20,9 @@ http {
     # The backend tells nginx from the frontend by the address a call comes from, as in Docker. The
     # frontend uses 127.0.0.1 (FRONTEND_PROXY_HOSTS in common.sh).
     proxy_bind 127.0.0.2;
+    # The backend does not know that its callers use https, and a redirect to http would send an API key
+    # in the clear.
+    proxy_redirect http://$http_host/ https://$http_host/;
     # A DNS name has up to 253 characters.
     server_names_hash_bucket_size 512;
 

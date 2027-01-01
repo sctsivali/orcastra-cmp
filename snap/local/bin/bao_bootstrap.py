@@ -121,8 +121,8 @@ def load_init():
 
 
 def keep(init):
-    """The only copy of the key: complete under its name, or not there. Never over another one: a snapshot
-    restored while the first start runs brings the key of its own store."""
+    """The only copy of the key: complete under its name, or not there. Never next to another store: a
+    snapshot restored while the first start runs brings its own, with its key or only with its token."""
     folder = os.path.dirname(INIT_FILE)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     fd = os.open(INIT_FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -131,6 +131,8 @@ def keep(init):
         fh.flush()
         os.fsync(fh.fileno())
     try:
+        if env_get("VAULT_TOKEN"):
+            raise FileExistsError
         os.link(INIT_FILE + ".new", INIT_FILE)
     except FileExistsError:
         raise SystemExit("the data was restored while OpenBao started for the first time; starting again on it") from None
