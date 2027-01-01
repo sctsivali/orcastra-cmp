@@ -7,12 +7,17 @@ ORCASTRA_UNIT=openbao
 started_with -
 STORE="$D/openbao/data"
 # Both are kept inside the store and go where it goes: a snapshot, a backup, a folder somebody deletes.
-OURS="$STORE/.ours" FIRST="$STORE/.first"
+OURS="$STORE/.ours" FIRST="$STORE/.first" CUT_OFF="$D/openbao/.cut-off"
 if [ -e "$FIRST" ]; then
   # The first start was cut off. Without its key nobody can ever open what it made.
-  [ -s "$SECRETS_DIR/openbao-init.json" ] || grep -q '^VAULT_TOKEN=.' "$ENV_FILE" || rm -rf "$STORE"
-  rm -f "$FIRST"
+  if [ -s "$SECRETS_DIR/openbao-init.json" ] || grep -q '^VAULT_TOKEN=.' "$ENV_FILE"; then
+    rm -f "$FIRST"
+  else
+    rm -rf "$CUT_OFF"
+    mv -T "$STORE" "$CUT_OFF"
+  fi
 fi
+rm -rf "$CUT_OFF"
 mkdir -p "$STORE"
 chmod 700 "$D/openbao"
 
@@ -33,6 +38,8 @@ HCL
 # Whoever initialises a store owns it, and the port is open to every user of the host. So a store that is
 # not known to be this snap's own is looked at, and a new one initialised, on a socket only root can reach.
 rm -rf "$RUN_DIR"/bao.*
+# The mark says nothing about a store that was emptied around it.
+[ -s "$STORE/vault.db" ] || rm -f "$OURS"
 if [ ! -e "$OURS" ]; then
   private="$(mktemp -d "$RUN_DIR/bao.XXXXXX")"
   config "listener \"unix\" {

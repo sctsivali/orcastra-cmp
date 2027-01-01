@@ -11,6 +11,21 @@ unsealed() { [ "$(sealed)" = '"sealed":false' ]; }
 sign_in() { curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:6969/api/v1/auth/cert-login --cert "$1"; }
 as_user() { runuser -u nobody -- "$@" 2>&1; }
 
+echo "== a sign-in in a browser is in the account's own history"
+browser_sign_in() { # as the pages of NextAuth do it
+  local jar url token; jar="$(mktemp)"; url="$(orcastra url)"
+  local ask=(curl -sk --cert "$WORLD/admin.pem" -b "$jar" -c "$jar" -A "$1")
+  token="$("${ask[@]}" "$url/api/auth/csrf" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrfToken"])')"
+  "${ask[@]}" -o /dev/null --data-urlencode "csrfToken=$token" -d json=true "$url/api/auth/callback/client-cert"
+  "${ask[@]}" "$url/api/auth/session"; rm -f "$jar"
+}
+history() { db -Atc "SELECT count(*) || ' ' || coalesce(max(user_agent), '') || ' ' || coalesce(max(client_ip), '') FROM account_sign_ins WHERE user_agent = '$1'"; }
+has "the browser is signed in" '"email"' "$(browser_sign_in snap-ci-browser)"
+has "one sign-in, with the browser and its address" '^1 snap-ci-browser [0-9a-f.:]+$' "$(history snap-ci-browser)"
+curl -sk -o /dev/null -A snap-ci-page -X POST -H 'Content-Type: application/json' -H 'X-Orcastra-Sign-In: initial' -d '{}' \
+  --cert "$WORLD/admin.pem" https://127.0.0.1:6969/api/v1/auth/cert-login
+is "a page cannot add to it by itself" 0 "$(history snap-ci-page | cut -d' ' -f1)"
+
 echo "== OpenBao is killed (B5)"
 pkill -9 -f 'bin/bao server'; sleep 2
 within 90 unsealed && pass "unsealed again by itself" || fail "unsealed again by itself" "$(sealed)"

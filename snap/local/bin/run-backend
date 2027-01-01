@@ -36,5 +36,7 @@ log "reconciling the database with Alembic"
 "$PYTHON" -m alembic upgrade head
 
 touch "$RUN_DIR/started"
-exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT" \
+# The backend reads the forwarding headers itself. Uvicorn would believe them from 127.0.0.1, which is
+# the frontend here and nobody in Docker.
+exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$BACKEND_PORT" --no-proxy-headers \
   --timeout-graceful-shutdown 20 --limit-concurrency 200 --ws-per-message-deflate false

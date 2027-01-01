@@ -17,6 +17,9 @@ http {
     sendfile on;
     tcp_nopush on;
     server_tokens off;
+    # The backend tells nginx from the frontend by the address a call comes from, as in Docker. The
+    # frontend uses 127.0.0.1 (FRONTEND_PROXY_HOSTS in common.sh).
+    proxy_bind 127.0.0.2;
     # A DNS name has up to 253 characters.
     server_names_hash_bucket_size 512;
 

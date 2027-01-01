@@ -160,7 +160,11 @@ def test_every_update_replaces_the_cache_and_the_secret_between_the_services(she
 def test_a_restored_snapshot_of_1_0_0_gets_a_secret_of_its_own(shell) -> None:
     env = shell.data / "orcastra.env"
     env.write_text(env.read_text().replace("REDIS_PASSWORD=redis-secret\n", "AUTH_PROXY_SECRET=known\n"))
+    dump = shell.data / "redis" / "dump.rdb"
+    dump.parent.mkdir()
+    dump.write_text("cache")
     first = shell(FRESH + 'ensure_settings; cat "$ENV_FILE"')
+    assert not dump.exists(), "and none of the cache every user of the host could write to"
     assert value(first, "AUTH_PROXY_SECRET") != "known" and value(first, "REDIS_PASSWORD").startswith("fresh")
     assert first.index("AUTH_PROXY_SECRET=") < first.index("REDIS_PASSWORD="), "whoever sees the second has the first"
     assert shell(FRESH + 'ensure_settings; cat "$ENV_FILE"') == first
@@ -187,6 +191,49 @@ def test_the_hooks_look_before_they_change_anything() -> None:
     for hook, first_change in (("post-refresh", "backups.py"), ("install", "mkdir")):
         text = (REPO / "snap" / "hooks" / hook).read_text()
         assert 0 < text.index("internal.py") < text.index(first_change), hook
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_an_install_runs_its_hook_to_the_end(tmp_path, restored: bool) -> None:
+    """Root in the snap may not change a folder of another user, nor that user one of root."""
+    snap, data = tmp_path / "snap", tmp_path / "data"
+    data.mkdir()
+    for folder in ("postgres", "redis") if restored else ():
+        (data / folder).mkdir()
+        (data / folder / ".daemon").touch()
+        (data / "orcastra.env").write_text("SECRET_KEY=of-the-snapshot\nREDIS_PASSWORD=kept\n")
+    shutil.copytree(BIN, snap / "bin")
+    (snap / "usr" / "bin").mkdir(parents=True)
+    for tool in ("openssl", "flock"):
+        (snap / "usr" / "bin" / tool).symlink_to(str(shutil.which(tool)))
+    fakes = {
+        snap / "bin" / "python3": "exit 0",
+        snap / "bin" / "snapctl": "exit 0",
+        snap / "bin" / "id": "echo 0",
+        # chown USER:GROUP FOLDER... leaves a mark, and only a marked folder is the daemon's.
+        snap / "bin" / "chown": (
+            'shift; for folder; do [ ! -e "$folder/.daemon" ] || { echo "Operation not permitted" >&2; exit 1; }; '
+            'touch "$folder/.daemon"; done'
+        ),
+        snap / "bin" / "chmod": (
+            'for last; do [ ! -e "$last/.daemon" ] || { echo "Operation not permitted" >&2; exit 1; }; done; '
+            f'exec {shutil.which("chmod")} "$@"'
+        ),
+        snap / "usr" / "bin" / "setpriv": (
+            'for last; do :; done; [ -e "$(dirname "$last")/.daemon" ] || { echo "$last: Permission denied" >&2; exit 1; }'
+        ),
+    }
+    for path, body in fakes.items():
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(REPO / "snap" / "hooks" / "install")], capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{snap}/bin:{os.environ['PATH']}", "SNAP": str(snap), "SNAP_COMMON": str(data)},
+    )
+    assert done.returncode == 0, done.stderr
+    env = (data / "orcastra.env").read_text()
+    assert value(env, "REDIS_PASSWORD") and ("of-the-snapshot" in env) == restored
+    assert (data / ".settings").read_text() == "|6969|", "the last thing the hook writes"
 
 
 def test_client_keys_go_to_a_folder_nobody_can_have_made_before() -> None:

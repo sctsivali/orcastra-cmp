@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -95,6 +96,26 @@ def test_a_start_that_was_cut_off_is_known_to_the_next(store, monkeypatch) -> No
     assert not (store.data / "secrets" / "openbao-init.json").exists()
 
 
+def test_a_key_that_is_there_by_then_is_never_replaced(store, monkeypatch) -> None:
+    """A snapshot restored while a first start runs brings the key of its own store."""
+    bootstrap = load("bao_bootstrap")
+    real, kept = bootstrap.call, store.data / "secrets" / "openbao-init.json"
+
+    def restored_meanwhile(method, path, **kwargs):
+        answer = real(method, path, **kwargs)
+        if path == "sys/init" and method == "POST":
+            shutil.rmtree(store.data / "openbao" / "data")
+            kept.parent.mkdir(exist_ok=True)
+            kept.write_text("the restored key")
+        return answer
+
+    monkeypatch.setattr(bootstrap, "call", restored_meanwhile)
+    with pytest.raises(SystemExit, match="restored"):
+        bootstrap.main(["first", str(store.data / "s")])
+    assert kept.read_text() == "the restored key"
+    assert [path.name for path in kept.parent.iterdir()] == [kept.name]
+
+
 def test_a_store_whose_key_was_moved_off_the_host_is_ours(store) -> None:
     store.initialized = True
     (store.data / "orcastra.env").write_text("VAULT_TOKEN=root\n")
@@ -174,7 +195,8 @@ text = open(sys.argv[3]).read()
 data = re.search(r'path += "(.*)"', text)[1]
 if 'listener "tcp"' in text:
     open(os.environ["LOG"], "a").write("port\\n"); sys.exit(0)
-made, half = os.path.join(data, "vault.db"), os.path.join(data, "half")
+made, half = os.path.join(data, "made"), os.path.join(data, "half")
+open(os.path.join(data, "vault.db"), "a").write("as OpenBao does before it is initialised")
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, code, body):
         raw = json.dumps(body).encode()
@@ -245,6 +267,15 @@ def test_a_first_start_the_power_cut_off_is_made_again(launcher, cut: str) -> No
     assert done.port and key(launcher), done.stderr
 
 
+def test_what_a_cut_off_start_left_is_gone_even_when_the_power_goes_again(launcher) -> None:
+    assert launcher(CUT="after").returncode < 0
+    text = (launcher.data.parent / "snap" / "bin" / "run-openbao").read_text()
+    assert re.search(r'mv [^\n]*"\$STORE" "\$CUT_OFF"', text), "out of the way in one step, before it is deleted"
+    leftover = launcher.data / "openbao" / ".cut-off"
+    (leftover / "raft").mkdir(parents=True)
+    assert launcher().port and not leftover.exists()
+
+
 def test_a_store_with_a_key_is_never_deleted(launcher) -> None:
     assert launcher().port
     store = launcher.data / "openbao" / "data"
@@ -257,12 +288,18 @@ def test_a_store_with_a_key_is_never_deleted(launcher) -> None:
     assert launcher().port and (store / "mine").exists()
 
 
-def test_the_port_stays_closed_over_an_empty_store_that_replaced_ours(launcher) -> None:
+@pytest.mark.parametrize("left", [[], [".ours"]])
+def test_the_port_stays_closed_over_an_empty_store_that_replaced_ours(launcher, left: list[str]) -> None:
     assert launcher().port
-    shutil.rmtree(launcher.data / "openbao" / "data")
-    done = launcher()
-    assert done.returncode == 1 and not done.port
-    assert "Restore a backup" in done.stderr
+    store = launcher.data / "openbao" / "data"
+    shutil.rmtree(store)
+    for name in left:  # rm -rf data/* leaves what is hidden
+        store.mkdir()
+        (store / name).touch()
+    for _ in range(3):
+        done = launcher()
+        assert done.returncode == 1 and not done.port
+        assert "Restore a backup" in done.stderr
 
 
 def test_the_socket_fits_where_the_snap_puts_it() -> None:

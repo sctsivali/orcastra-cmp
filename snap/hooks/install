@@ -6,7 +6,11 @@ ORCASTRA_UNIT=install
 
 umask 077
 "$PYTHON" "$SNAP/bin/internal.py"
-mkdir -p "$D"/{postgres,redis,openbao/data,certs,uploads,config,nginx,tmp}
+mkdir -p "$D"/{openbao/data,certs,uploads,config,nginx,tmp}
+for folder in postgres redis; do
+  # A snapshot restored before the install brings them, and root may not change another user's folder.
+  [ -d "$D/$folder" ] || { mkdir -m 700 "$D/$folder"; chown snap_daemon:snap_daemon "$D/$folder"; }
+done
 
 if [ ! -f "$ENV_FILE" ]; then
   pg_pw="$(random_secret)"
@@ -31,10 +35,8 @@ AUDIT_DB_RETENTION_DAYS=0
 EOF
   chmod 600 "$ENV_FILE"
 fi
+# Clears Redis's folder as snap_daemon, so after the chown above.
 ensure_settings
-
-chmod 700 "$D/postgres" "$D/redis"
-chown snap_daemon:snap_daemon "$D/postgres" "$D/redis"
 
 [ -n "$(setting https-port)" ] || snapctl set https-port=6969
 settings_line "" 6969 "" >"$SETTINGS_FILE"
