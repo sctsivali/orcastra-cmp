@@ -12,7 +12,7 @@ python3 "$here/world.py" record
 snap stop orcastra >/dev/null 2>&1
 id="$(snap save orcastra | tail -1 | awk '{print $1}')"
 snap start orcastra
-fresh() { snap remove --purge orcastra >/dev/null 2>&1; is "nothing is left in shared memory (B11)" "" "$(ls -d /dev/shm/snap.orcastra.* 2>/dev/null)"; snap install --dangerous "$file"; }
+fresh() { snap remove --purge orcastra >/dev/null 2>&1; is "nothing is left in shared memory (B11)" "" "$(ls -d /dev/shm/snap.orcastra.* 2>/dev/null)"; snap install --dangerous "$file" || { fail "a new install"; finish; }; }
 
 for moment in 0 2 8; do
   echo "== install, wait $moment s, restore, with everything running"
@@ -28,5 +28,9 @@ echo "== stop, restore, start"
 fresh; up
 snap stop orcastra >/dev/null 2>&1; snap restore "$id"; snap start orcastra; up
 python3 "$here/world.py" check && pass "restored" || fail "restored in the documented order"
+echo "== restore, then install, as on a new server"
+snap remove --purge orcastra >/dev/null 2>&1
+snap restore "$id"; snap install --dangerous "$file" || { fail "a new install"; finish; }; up
+python3 "$here/world.py" check && pass "restored" || fail "restored before the install"
 snap forget "$id" >/dev/null
 finish
