@@ -93,5 +93,7 @@ def test_the_backend_can_tell_nginx_from_the_frontend() -> None:
     frontend = re.search(r"FRONTEND_PROXY_HOSTS=(127\.0\.0\.\d+)\b", common)
     assert nginx and frontend and nginx[1] != frontend[1]
     assert "proxy_bind" not in MINI + CONSOLE, "a server of its own would leave the frame's address"
+    # The backend then sees http on every call, and a redirect it makes has to stay on https.
+    assert "proxy_redirect http://$http_host/ https://$http_host/;" in frame and "proxy_redirect" not in MINI + CONSOLE
     # Uvicorn takes a client's address from X-Forwarded-For when the caller is 127.0.0.1.
     assert "--no-proxy-headers" in backend

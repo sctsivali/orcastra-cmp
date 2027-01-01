@@ -7,7 +7,7 @@ pick_env POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
 
 PGDATA="$D/postgres/17"
 socket_folder
-if [ ! -d "$D/postgres" ]; then mkdir -m 700 "$D/postgres"; chown snap_daemon:snap_daemon "$D/postgres"; fi
+daemon_folder "$D/postgres"
 # Given on every start, over what postgresql.conf says: that file is as old as the install, and version
 # 1.0.0 wrote a loopback port into it.
 listen=(-c "listen_addresses=" -c "unix_socket_directories=$SOCKETS" -c "port=$PG_PORT")

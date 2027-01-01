@@ -104,6 +104,7 @@ sudo snap start orcastra
 The order matters. If a restore runs without the stop, the watchdog notices the replaced folder and
 starts every service on it within a minute, but changes made in between are lost.
 `snap export-snapshot <number> <file>` and `snap import-snapshot <file>` move a snapshot to another host.
+Keep the snapshot until the dashboard is up: when an install fails, snapd deletes the data restored before it.
 
 ## Updates, and the way back
 
