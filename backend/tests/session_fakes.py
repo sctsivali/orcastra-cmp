@@ -8,6 +8,8 @@ fake models only the hash operations the registry uses.
 import asyncio
 from typing import Any, Dict, List, Optional
 
+from redis.exceptions import ResponseError
+
 from app.services import session_registry as registry_module
 from app.services import session_tracker as tracker_module
 
@@ -43,12 +45,18 @@ class FakePipeline:
     def getdel(self, key: str) -> None:
         self._ops.append(("getdel", key))
 
-    async def execute(self) -> List[Any]:
+    async def execute(self, raise_on_error: bool = True) -> List[Any]:
         self._redis.raise_if_armed()
         results: List[Any] = []
         for op in self._ops:
             if op[0] == "hset":
                 self._redis.store.setdefault(op[1], {}).update(op[2])
+            elif op[0] in self._redis.refused:
+                error = ResponseError(self._redis.refused[op[0]])
+                if raise_on_error:
+                    raise error
+                results.append(error)
+                continue
             elif op[0] == "hexpire":
                 self._redis.field_ttls[op[1]] = {f: op[2] for f in op[3]}
             elif op[0] == "expire":
@@ -70,6 +78,7 @@ class FakeAsyncRedis:
         self.field_ttls: Dict[str, Dict[str, int]] = {}
         self.key_ttl: Dict[str, int] = {}
         self.fail_next = 0          # number of upcoming calls that should raise
+        self.refused: Dict[str, str] = {}   # pipelined command -> the error Redis answers it with
         self.publishes = 0          # round trips made, for idle assertions
 
     def raise_if_armed(self) -> None:
