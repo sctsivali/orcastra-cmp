@@ -23,6 +23,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from redis.exceptions import ResponseError
+
 logger = logging.getLogger(__name__)
 
 # One hash for every live session across every worker, named orcastra:<domain>:<thing>
@@ -62,6 +64,8 @@ class SessionRegistry:
         self._client: Any = None
         self._breaker_until: float = 0.0
         self._fault_logged: bool = False
+        # Until this Redis answers that it does not know HEXPIRE.
+        self._field_expiry: bool = True
         # Which worker published a snapshot; explains duplicate rows when the hash is
         # read by hand.
         self.worker_id: str = uuid.uuid4().hex[:8]
@@ -139,16 +143,17 @@ class SessionRegistry:
             pipe = self._client.pipeline(transaction=False)
             fields = {s["session_id"]: json.dumps(s) for s in snapshots}
             pipe.hset(SESSIONS_HASH_KEY, mapping=fields)
-            # Per-field expiry cleans up after a worker that dies without removing
-            # its rows. The guard covers a redis-py without hexpire (HEXPIRE needs
-            # Redis 7.4); the reader's staleness filter carries correctness.
-            try:
-                pipe.hexpire(SESSIONS_HASH_KEY, ttl_seconds, *fields.keys())
-            except AttributeError:
-                pass
             # keep the hash itself from outliving the backend that wrote it
             pipe.expire(SESSIONS_HASH_KEY, max(ttl_seconds * 6, 60))
-            await pipe.execute()
+            # Per-field expiry cleans up after a worker that dies without removing its rows. It
+            # needs Redis 7.4; the reader's staleness filter carries correctness without it.
+            if self._field_expiry:
+                pipe.hexpire(SESSIONS_HASH_KEY, ttl_seconds, *fields.keys())
+            for answer in await pipe.execute(raise_on_error=False):
+                if isinstance(answer, ResponseError) and str(answer).lower().startswith("unknown command 'hexpire'"):
+                    self._field_expiry = False
+                elif isinstance(answer, Exception):
+                    raise answer
             self._recovered()
         except Exception as exc:
             self._trip(exc)
