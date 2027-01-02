@@ -23,6 +23,8 @@ _TENANT_REASONS = (
     (re.compile(r"timed? ?out|deadline exceeded", re.IGNORECASE), "The cluster did not finish this in time."),
 )
 
+TENANT_SENTENCES = frozenset({TENANT_REFUSAL, *(sentence for _shape, sentence in _TENANT_REASONS)})
+
 
 def cluster_refusal_text(error: object, *, limit: int = 300) -> str:
     """The reason to put in an HTTP answer for the current caller."""

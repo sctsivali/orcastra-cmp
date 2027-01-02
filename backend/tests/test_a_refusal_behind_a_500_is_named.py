@@ -89,6 +89,28 @@ def test_a_refusal_is_answered_as_one(client, path, name) -> None:
         assert leak not in answer.text
 
 
+@pytest.mark.parametrize("status, text, said", [
+    (500, "no space left on device", "There is not enough storage space. Ask your provider to add some."),
+    (500, "open /var/lib/lxd/x: weird", "The cluster could not do this. Ask your provider for the cause."),
+    (403, "Project restrictions forbid it", "The cluster could not do this. Ask your provider for the cause."),
+])
+def test_a_tenant_reads_what_it_can_act_on(monkeypatch, status, text, said) -> None:
+    from app.core import tenant_errors
+    from app.core.refusals import refusal_behind
+
+    monkeypatch.setattr(tenant_errors, "caller_tier", lambda: "tenant")
+    answer = refusal_behind(_lxd(status, text))
+    assert answer.status_code == 502 and answer.detail == said
+
+
+def test_only_a_bare_refusal_points_at_the_certificate() -> None:
+    from app.core.refusals import refusal_behind
+
+    assert "certificate may be restricted" in refusal_behind(_lxd(403, "not authorized")).detail
+    told = refusal_behind(_lxd(403, "The default project cannot be renamed")).detail
+    assert "The default project cannot be renamed" in told and "certificate" not in told
+
+
 def test_a_name_that_is_taken_is_told_apart_from_a_resource_in_use(client) -> None:
     taken, in_use = (client.post(f"/__qa_bare/{name}").json()["detail"] for name in ("lxd-exists", "lxd-in-use"))
     assert taken == "The cluster already has a resource with this name."
