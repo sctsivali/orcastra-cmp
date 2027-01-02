@@ -17,7 +17,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RowActions, type RowAction } from "@/components/ui/row-actions";
 import { TableEmptyValue } from "@/components/ui/table-text";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -348,9 +348,9 @@ function MyKeysContent() {
 
       <KeyStats activeCount={activeCount} expiredCount={expiredCount} />
 
-      <Card>
-        <CardHeader className="space-y-4">
-          <Tabs value={activeTab} onValueChange={handleTabChange}>
+      <Tabs value={activeTab} onValueChange={handleTabChange} asChild>
+        <Card>
+          <CardHeader className="space-y-4">
             <TabsList className="grid w-full max-w-md grid-cols-3 h-auto p-1">
               <TabsTrigger value="active" className="text-xs sm:text-sm px-2 py-1.5">
                 Active ({activeCount})
@@ -360,128 +360,130 @@ function MyKeysContent() {
               </TabsTrigger>
               <TabsTrigger value="" className="text-xs sm:text-sm px-2 py-1.5">All ({keys.length})</TabsTrigger>
             </TabsList>
-          </Tabs>
-          <TableToolbar filters={filters} noun="keys" />
-        </CardHeader>
-        <CardContent>
-          {focus.hidden && (
-            <RowFocusNotice label={focus.hidden.label} onShow={focus.showHidden} className="mb-4" />
-          )}
-          {/* Gated on the rendered rows, not the whole key set: filters, search or the Expired
-              tab can empty the table while `keys` is still populated. The copy keys off the full
-              set, so it stays right whichever of the three emptied it. */}
-          {sortedKeys.length === 0 ? (
-            filters.activeFilterCount === 0 && keys.length === 0 ? (
-              <EmptyState
-                icon={Key}
-                illustration={KeyVaultIllustration}
-                title="No keys yet"
-                description="Generate your first key to get started"
-              />
-            ) : (
-              <EmptyState
-                icon={Key}
-                illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : KeyVaultIllustration}
-                title="No keys found"
-                description={
-                  filters.activeFilterCount > 0
-                    ? "Try adjusting your search or filters"
-                    : "No key on this tab. The other tabs may still have some."
-                }
-              />
-            )
-          ) : (
-            <>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead label="Name" field="name" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Cluster" field="node" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Project" field="project" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Access Level" field="auth_level" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Created" field="created" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Expires" field="expires" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Last Used" field="last_used" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <SortableTableHead label="Status" field="status" currentField={sortField} direction={sortDirection} onSort={handleSort} />
-                  <TableHead pinned="end" className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {pagedKeys.map((key) => (
-                  <TableRow key={key.id} {...focus.rowProps(key.id)}>
-                    <TableCell className="font-medium">{key.name}</TableCell>
-                    <TableCell><NodeLink clusterId={key.node} /></TableCell>
-                    <TableCell>
-                      {key.project}
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          key.auth_level === "admin"
-                            ? "default"
-                            : "outline"
-                        }
-                        className="gap-1"
-                      >
-                        <Shield className="h-3 w-3" />
-                        {key.auth_level === "admin"
-                          ? "Admin"
-                          : "Standard"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatDate(key.created_at)}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {key.expires_at
-                        ? formatDate(key.expires_at)
-                        : "Never"}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {key.last_used_at ? formatDateTime(key.last_used_at) : <TableEmptyValue label="Not recorded" />}
-                    </TableCell>
-                    <TableCell>
-                      {key.is_expired ? (
-                        <Badge variant="negative" className="gap-1">
-                          <AlertCircle className="h-3 w-3" />
-                          Expired
-                        </Badge>
-                      ) : (
-                        <Badge variant="positive" className="gap-1">
-                          <CheckCircle className="h-3 w-3" />
-                          Active
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell pinned="end" className="text-right">
-                      <RowActions triggerLabel={`Actions for key ${key.name} on ${key.node}`} actions={keyActions(key)} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            {/* Absent rather than disabled when everything fits on one page. Outside the
-                horizontal scroller, so the controls stay put when a wide table scrolls. */}
-            {totalPages > 1 && (
-              <div className="mt-4">
-                <DataTablePagination
-                  currentPage={currentPage}
-                  totalPages={totalPages}
-                  pageSize={pageSize}
-                  pageSizeOptions={[...TABLE_PAGE_SIZES]}
-                  totalItems={sortedKeys.length}
-                  onPageChange={setPage}
-                  onPageSizeChange={(size) => {
-                    setPageSize(size);
-                    setPage(1);
-                  }}
-                />
-              </div>
-            )}
-            </>
-          )}
-        </CardContent>
-      </Card>
+            <TableToolbar filters={filters} noun="keys" />
+          </CardHeader>
+          <TabsContent value={activeTab} className="mt-0" asChild>
+            <CardContent>
+              {focus.hidden && (
+                <RowFocusNotice label={focus.hidden.label} onShow={focus.showHidden} className="mb-4" />
+              )}
+              {/* Gated on the rendered rows, not the whole key set: filters, search or the Expired
+                  tab can empty the table while `keys` is still populated. The copy keys off the full
+                  set, so it stays right whichever of the three emptied it. */}
+              {sortedKeys.length === 0 ? (
+                filters.activeFilterCount === 0 && keys.length === 0 ? (
+                  <EmptyState
+                    icon={Key}
+                    illustration={KeyVaultIllustration}
+                    title="No keys yet"
+                    description="Generate your first key to get started"
+                  />
+                ) : (
+                  <EmptyState
+                    icon={Key}
+                    illustration={filters.activeFilterCount > 0 ? NoMatchIllustration : KeyVaultIllustration}
+                    title="No keys found"
+                    description={
+                      filters.activeFilterCount > 0
+                        ? "Try adjusting your search or filters"
+                        : "No key on this tab. The other tabs may still have some."
+                    }
+                  />
+                )
+              ) : (
+                <>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <SortableTableHead label="Name" field="name" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Cluster" field="node" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Project" field="project" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Access Level" field="auth_level" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Created" field="created" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Expires" field="expires" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Last Used" field="last_used" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <SortableTableHead label="Status" field="status" currentField={sortField} direction={sortDirection} onSort={handleSort} />
+                      <TableHead pinned="end" className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pagedKeys.map((key) => (
+                      <TableRow key={key.id} {...focus.rowProps(key.id)}>
+                        <TableCell className="font-medium">{key.name}</TableCell>
+                        <TableCell><NodeLink clusterId={key.node} /></TableCell>
+                        <TableCell>
+                          {key.project}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              key.auth_level === "admin"
+                                ? "default"
+                                : "outline"
+                            }
+                            className="gap-1"
+                          >
+                            <Shield className="h-3 w-3" />
+                            {key.auth_level === "admin"
+                              ? "Admin"
+                              : "Standard"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {formatDate(key.created_at)}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {key.expires_at
+                            ? formatDate(key.expires_at)
+                            : "Never"}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {key.last_used_at ? formatDateTime(key.last_used_at) : <TableEmptyValue label="Not recorded" />}
+                        </TableCell>
+                        <TableCell>
+                          {key.is_expired ? (
+                            <Badge variant="negative" className="gap-1">
+                              <AlertCircle className="h-3 w-3" />
+                              Expired
+                            </Badge>
+                          ) : (
+                            <Badge variant="positive" className="gap-1">
+                              <CheckCircle className="h-3 w-3" />
+                              Active
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell pinned="end" className="text-right">
+                          <RowActions triggerLabel={`Actions for key ${key.name} on ${key.node}`} actions={keyActions(key)} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+                {/* Absent rather than disabled when everything fits on one page. Outside the
+                    horizontal scroller, so the controls stay put when a wide table scrolls. */}
+                {totalPages > 1 && (
+                  <div className="mt-4">
+                    <DataTablePagination
+                      currentPage={currentPage}
+                      totalPages={totalPages}
+                      pageSize={pageSize}
+                      pageSizeOptions={[...TABLE_PAGE_SIZES]}
+                      totalItems={sortedKeys.length}
+                      onPageChange={setPage}
+                      onPageSizeChange={(size) => {
+                        setPageSize(size);
+                        setPage(1);
+                      }}
+                    />
+                  </div>
+                )}
+                </>
+              )}
+            </CardContent>
+          </TabsContent>
+        </Card>
+      </Tabs>
 
       <KeyActivityDialog keyRow={activityKey} onOpenChange={(open) => { if (!open) setActivityKey(null); }} />
 
