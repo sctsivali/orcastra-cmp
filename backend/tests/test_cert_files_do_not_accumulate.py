@@ -175,6 +175,26 @@ class ExitedWorkersDoNotStrandDirectories(CertFileIsolation):
             "unbounded growth in a slower form",
         )
 
+    def test_a_linked_directory_is_not_entered(self):
+        """Whoever can write beside ours could otherwise name any directory and have it emptied."""
+        elsewhere = os.path.join(self._scratch, "elsewhere")
+        os.makedirs(elsewhere)
+        kept = os.path.join(elsewhere, "kept")
+        with open(kept, "w") as handle:
+            handle.write("keep")
+        self.addCleanup(os.rmdir, elsewhere)
+        self.addCleanup(os.unlink, kept)
+        parent = os.path.dirname(cert_files.cert_root())
+        os.makedirs(parent, exist_ok=True)
+        link = os.path.join(parent, "999997")
+        os.symlink(elsewhere, link)
+
+        cert_files.materialize("nuc2", CERT_PEM, KEY_PEM)
+
+        with open(kept) as handle:
+            self.assertEqual(handle.read(), "keep")
+        self.assertFalse(os.path.lexists(link), "the link itself should be gone")
+
     def test_a_live_process_directory_is_left_alone(self):
         """Deleting a running sibling's certificates would break its open connections."""
         live = self._sibling("1")  # pid 1 is uvicorn itself, always alive in the container
