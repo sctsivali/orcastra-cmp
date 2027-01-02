@@ -200,3 +200,13 @@ async def test_read_only_mode_refuses_it_and_still_shows_the_preview(told, monke
     assert (await _call(db)).status_code == 403
     assert (await _call(db, "GET")).status_code == 200
     assert len(await _left(db, TenantPolicyRule)) == 1
+
+
+@pytest.mark.parametrize("term, answered", [(RUNNING, 409), (RETENTION, 409), (OVER, 204)], ids=["running", "retention", "ended"])
+async def test_only_an_ended_purchase_can_be_removed(told, term, answered) -> None:
+    """The page says "Purchase Ended" until it is read again, also after the cluster was sold anew."""
+    db = await _world(term)
+    answer = await _call(db, "DELETE", path=f"/organizations/{SOLD}/clusters/{CLUSTER}")
+    assert answer.status_code == answered, answer.text
+    left = (await db.execute(select(OrganizationCluster).where(OrganizationCluster.organization_id == SOLD))).scalars().all()
+    assert bool(left) is (answered == 409)
