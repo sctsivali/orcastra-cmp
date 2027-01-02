@@ -50,7 +50,8 @@ const nodeRegisterSchema = z.object({
         }
         try {
           const url = new URL(val);
-          if (url.protocol !== "https:" && url.protocol !== "http:") {
+          // A cluster is known by its certificate, which plain http has none of.
+          if (url.protocol !== "https:") {
             return false;
           }
           const ipMatch = url.hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -72,7 +73,7 @@ const nodeRegisterSchema = z.object({
         }
       },
       {
-        error: "Endpoint must be a valid URL (for example, https://192.0.2.10:8443). Only http/https allowed, no commas or invalid characters."
+        error: "Endpoint must be a valid URL (for example, https://192.0.2.10:8443). It starts with https:// and has no commas or other invalid characters."
       }
     ),
   region_id: z.string().min(1, "Region is required"),
