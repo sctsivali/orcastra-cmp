@@ -31,10 +31,11 @@ async function expectNamed(page, scope) {
   expect(nameless).toEqual([]);
 }
 
-// Controls that name a panel nobody can find. A closed combobox may name the list it will open.
+// Controls that name a panel nobody can find. A closed combobox or popup may name what it will
+// open: axe reads aria-controls the same way.
 async function pointsNowhere(scope) {
   return scope.evaluate((root) =>
-    [...root.querySelectorAll("[aria-controls]:not([role=combobox])")]
+    [...root.querySelectorAll("[aria-controls]:not([role=combobox], [aria-haspopup][aria-expanded=false])")]
       .filter((el) => !document.getElementById(el.getAttribute("aria-controls")))
       .map((el) => el.textContent.trim() || el.getAttribute("aria-label")));
 }
@@ -195,12 +196,20 @@ test("the task dock names a panel only while it shows one", async ({ page }) => 
   await expect(caret).toHaveAttribute("aria-expanded", "false");
   expect(await dangling()).toEqual([]);
 
-  for (const name of [/^Tasks/, /^Queue/, "Cluster Log"]) {
+  for (const [name, filtered] of [[/^Tasks/, true], [/^Queue/, false], ["Cluster Log", true]]) {
     const tab = dock.getByRole("tab", { name });
     await tab.click();
     await expect(caret).toHaveAttribute("aria-expanded", "true");
     await expect(dock.getByRole("tabpanel")).toHaveAttribute("id", (await tab.getAttribute("aria-controls")) ?? "none");
     expect(await dangling()).toEqual([]);
+    if (!filtered) continue;
+    // The filters arrive with the rows. An open one has to name a panel that is there.
+    const filter = dock.locator('[data-filter-field="Cluster"]');
+    await filter.click();
+    await expect(filter).toHaveAttribute("aria-expanded", "true");
+    expect(await dangling()).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveAttribute("aria-expanded", "false");
   }
 });
 
