@@ -27,7 +27,7 @@ from app.core.dependencies import (
 from app.core.rbac import Role, resolve_roles, get_highest_role
 from app.core import org_scope
 from app.core.org_scope import get_owned_clusters_ignoring_admin, verify_cluster_access
-from app.core.sale_term import binding_kind, reaches_only_by_purchase
+from app.core.sale_term import binding_kind, ended_purchases, reaches_only_by_purchase
 from app.core.whole_cluster_access import SHARED_CLUSTER_DETAIL, the_party_holds_it_whole
 from app.editions import current_edition
 from app.services import cluster_bind_preview, purchase_end
@@ -716,6 +716,13 @@ async def unbind_cluster(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No access to this organization")
 
         kind = await svc.binding_kind(org_id, cluster_id)
+        # important: judged here and not only on the page, where a row can still say that a purchase
+        # ended after the cluster was sold to the organization again.
+        if kind == "purchase" and (org_id, cluster_id) not in await ended_purchases(db, {cluster_id}):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This purchase still gives access, so its cluster cannot be removed. An Administrator can end the purchase first.",
+            )
         if kind is None or not await svc.unbind_cluster(org_id, cluster_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster binding not found")
     _binding_changed(cluster_id)

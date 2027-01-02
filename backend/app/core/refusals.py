@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.lxd_errors import first_behind, lxd_http_error
-from app.core.tenant_errors import caller_tier, cluster_error_text
+from app.core.tenant_errors import TENANT_SENTENCES, cluster_refusal_text
 
 KINDS = (LXDAPIException, DBAPIError, StaleDataError)
 
@@ -23,7 +23,7 @@ _SAVED_MEANWHILE = "This was already saved, or somebody else saved it just now. 
 _GONE_MEANWHILE = "Somebody else changed or removed this just now. Reload and try again."
 _UNKNOWN_REFERENCE = "This request names something that does not exist any more, or that is still in use."
 _FAILED_THERE = "The cluster could not do this because of an error of its own."
-_NOT_ALLOWED_THERE = "The cluster does not allow the dashboard to do this. Its certificate may be restricted there."
+_NOT_ALLOWED_THERE = "The cluster does not allow the dashboard to do this."
 _BAD_VALUE = "A value in this request is too long, too large, or holds a character that cannot be stored."
 
 # SQLSTATE. A missing value (23502) or a broken check is this service's own mistake and is not here.
@@ -46,12 +46,17 @@ def _database_refusal(exc: DBAPIError) -> Optional[HTTPException]:
 def _cluster_fault(exc: LXDAPIException) -> Optional[HTTPException]:
     """The daemon's own failure, which is neither this service's nor the caller's."""
     status = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
-    if status == 403:
-        return HTTPException(status_code=502, detail=_NOT_ALLOWED_THERE)
-    if status < 500:
+    if status != 403 and status < 500:
         return None
-    reason = "" if caller_tier() == "tenant" else cluster_error_text(exc, limit=240)
-    detail = f"{_FAILED_THERE} It answered: {reason}" if reason else _FAILED_THERE
+    said = cluster_refusal_text(exc, limit=240)
+    # A Tenant reads a sentence of ours that stands on its own, or that nothing is known.
+    if said in TENANT_SENTENCES:
+        detail = said
+    elif status == 403:
+        bare = said.strip(" .").lower() in ("", "forbidden", "not authorized", "certificate is restricted")
+        detail = f"{_NOT_ALLOWED_THERE} " + ("Its certificate may be restricted there." if bare else f"It answered: {said}")
+    else:
+        detail = f"{_FAILED_THERE} It answered: {said}" if said else _FAILED_THERE
     if status == 503:
         return HTTPException(status_code=503, detail=detail, headers={"Retry-After": "5"})
     return HTTPException(status_code=502, detail=detail)
