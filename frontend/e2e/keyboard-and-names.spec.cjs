@@ -86,6 +86,25 @@ test("Advanced Options on the create form opens from the keyboard", async ({ pag
   await expectCleanHarness(api);
 });
 
+test("the project form names every control", async ({ page }) => {
+  await authenticate(page.context(), "partner");
+  await installApiFixtures(page, "partner");
+  await page.goto("/create");
+  await expect(page.getByRole("combobox", { name: "Target Cluster" })).toBeVisible();
+  await expectNamed(page, page.locator("main"));
+});
+
+test("the ISO picker on the create form is named", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin", {
+    snapshotInstancePage: true, instanceCreatePage: true, instanceWritePolicyMode: "full",
+  });
+  await page.goto("/inventory/instances/create?node=cluster-a&type=vm&project=tenant-a");
+  await page.getByRole("button", { name: /^From ISO/ }).click();
+  await expect(page.getByRole("combobox", { name: "Boot ISO *" })).toBeVisible();
+  await expectNamed(page, page.locator("main"));
+});
+
 test("the chart controls and usage bars on Monitoring are named", async ({ page }) => {
   await authenticate(page.context(), "partner");
   await installApiFixtures(page, "partner", { monitoringInstanceList: true });

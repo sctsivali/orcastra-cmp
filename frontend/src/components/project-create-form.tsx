@@ -313,8 +313,9 @@ export function ProjectCreateForm() {
               </div>
 
               <div className="space-y-2">
-                <Label>Target Cluster</Label>
+                <Label htmlFor="project-cluster">Target Cluster</Label>
                 <SearchableSelect
+                  id="project-cluster"
                   value={selectedHost}
                   onValueChange={(value) => setValue("host", value)}
                   disabled={nodesLoading}
