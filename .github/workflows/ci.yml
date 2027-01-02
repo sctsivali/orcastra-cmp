@@ -158,6 +158,9 @@ jobs:
       # Mutation forms need a synchronous double-submit guard.
       - name: Submit guards
         run: node scripts/checks/check-submit-guards.mjs .
+      # A tag save or a cluster deletion that did only part of its work is not shown as done.
+      - name: Partial answers
+        run: node scripts/checks/check-partial-answers.mjs .
       - name: Table typography
         run: node scripts/checks/check-table-typography.mjs .
       # Counts, sizes, rates and durations use one face and size within a row.

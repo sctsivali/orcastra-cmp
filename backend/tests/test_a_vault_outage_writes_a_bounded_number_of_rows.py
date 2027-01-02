@@ -6,6 +6,8 @@ hour with Vault sealed wrote thousands of high severity rows and hid the ones a 
 
 from types import SimpleNamespace
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 import requests
 
@@ -210,5 +212,18 @@ def test_a_restart_during_an_outage_records_what_was_left_out(client, vault, row
     vault_client.flush_failed_reads()
     assert len(rows) == 2
     assert rows[-1]["details"]["left_out"] == 4 and rows[-1]["details"]["dashboard_stopped"] is True
+    assert "until the dashboard stopped" in rows[-1]["error_message"]
     vault_client.flush_failed_reads()
     assert len(rows) == 2, "nothing is left to report twice"
+
+
+def test_a_failure_that_ended_long_before_the_restart_is_not_called_lasting(client, vault, rows, clock):
+    """A removed cluster's record is read twice more and then never again."""
+    for _ in range(3):
+        _read(client, PATHS[0])
+    clock[0] += 30 * 24 * 3600
+    vault_client.flush_failed_reads()
+    assert rows[-1]["details"]["left_out"] == 2
+    assert "until the dashboard stopped" not in rows[-1]["error_message"]
+    ended = datetime.fromisoformat(rows[-1]["details"]["last_failure"])
+    assert datetime.now(timezone.utc) - ended > timedelta(days=29)

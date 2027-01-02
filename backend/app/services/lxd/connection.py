@@ -150,6 +150,18 @@ def _install_lxd_response_guards(session: requests.Session) -> None:
         hooks.append(_reject_lxd_redirect)
 
 
+def one_off_session(server_fingerprint: Optional[str]) -> requests.Session:
+    """A session for one errand outside the pool: held to the pin, and it follows no redirect."""
+    session = requests.Session()
+    adapter = FingerprintHTTPAdapter(
+        max_retries=0, server_fingerprint=normalize_server_fingerprint(server_fingerprint) or None,
+    )
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    _install_lxd_response_guards(session)
+    return session
+
+
 def require_https_session_fingerprint(
     session: requests.Session,
     endpoint: str,

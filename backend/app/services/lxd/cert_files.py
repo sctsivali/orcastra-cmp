@@ -136,6 +136,10 @@ def _maybe_sweep_dead_siblings() -> None:
             continue
         stale = os.path.join(parent, entry)
         try:
+            # important: a link is taken away, never entered. What it points to is not ours.
+            if os.path.islink(stale):
+                os.unlink(stale)
+                continue
             discard(*(os.path.join(stale, name) for name in os.listdir(stale)))
             os.rmdir(stale)
             logger.info("Reclaimed LXD certificate directory for exited process %s", entry)

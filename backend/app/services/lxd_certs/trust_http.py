@@ -24,9 +24,8 @@ from app.core.cert_fingerprint import is_lxd_fingerprint
 from app.core.url_safety import normalize_endpoint
 from app.services.lxd import cert_files
 from app.services.lxd.connection import (
-    FingerprintHTTPAdapter,
-    _install_lxd_response_guards,
     normalize_server_fingerprint,
+    one_off_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,15 +116,10 @@ def pinned_session(
     staging = cert_files.staging_dir()
     prefix = "lxd_trust_"
     cert_path = key_path = None
-    session = requests.Session()
+    session = one_off_session(server_fingerprint)
     try:
         cert_path = _write_private(staging, prefix, ".crt", cert_pem)
         key_path = _write_private(staging, prefix, ".key", key_pem)
-        pin = normalize_server_fingerprint(server_fingerprint) or None
-        adapter = FingerprintHTTPAdapter(max_retries=0, server_fingerprint=pin)
-        session.mount("https://", adapter)
-        session.mount("http://", adapter)
-        _install_lxd_response_guards(session)
         session.cert = (cert_path, key_path)
         session.verify = False
         yield session

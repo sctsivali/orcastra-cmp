@@ -654,6 +654,7 @@ class TagService:
         """
         assigned_tags: List[str] = []
         failed_tags: List[str] = []
+        unread = False
         wanted: Dict[str, int] = {}
         for tag_name in dict.fromkeys(name for name in (raw.lower().strip() for raw in request.tags) if name):
             try:
@@ -663,8 +664,10 @@ class TagService:
                 logger.error(f"Failed to assign tag '{tag_name}': {e}")
                 await self.db.rollback()
                 failed_tags.append(tag_name)
-        if replace and failed_tags and not wanted:
-            # None of the names can be a tag, so there is nothing to replace the present ones with.
+                # A ValueError is a name no tag can have; anything else says nothing about the name.
+                unread = unread or not isinstance(e, ValueError)
+        if replace and failed_tags and (unread or not wanted):
+            # important: a tag that could not be read may be one the resource has and is to keep.
             return BulkTagAssignResponse(
                 success=False,
                 message=f"No tag was changed: {len(failed_tags)} failed",

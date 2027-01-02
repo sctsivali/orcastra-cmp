@@ -219,7 +219,8 @@ export function OrganizationClustersDialog({ organization, onOpenChange }: Organ
                         End Purchase<span className="sr-only">: {binding.cluster_id}</span>
                       </Button>
                     )}
-                    {binding.kind !== "purchase" &&
+                    {/* An ended purchase may be an old bind by an Administrator: removed, it can be bound again as one. */}
+                    {(binding.kind !== "purchase" || (isAdmin && binding.purchase_phase === "ended")) &&
                       (confirmRemove === binding.cluster_id ? (
                         <>
                           <Button type="button" size="sm" variant="destructive" disabled={busy}

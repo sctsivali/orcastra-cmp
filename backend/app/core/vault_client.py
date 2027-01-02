@@ -114,7 +114,11 @@ def flush_failed_reads() -> None:
     for action, path, cause, details in vault_failures.stopping():
         _audit_vault_operation(
             action, path, result="failure", error_code="VaultReadError",
-            error_message=f"The read kept failing until the dashboard stopped ({cause})", details=details,
+            error_message=(
+                f"The read kept failing until the dashboard stopped ({cause})" if details["dashboard_stopped"]
+                else f"The read failed more often than was recorded ({cause})"
+            ),
+            details=details,
         )
 
 

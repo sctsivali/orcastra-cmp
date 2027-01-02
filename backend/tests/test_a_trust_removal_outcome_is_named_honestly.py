@@ -13,6 +13,7 @@ import pytest
 import requests
 
 from app.services.lxd import cert_files
+from app.services.lxd.connection import FingerprintHTTPAdapter
 from app.services.lxd_certs import trust_http
 from app.services.lxd_certs.trust_http import RemovalOutcome, pinned_session, probe_identity, remove_fingerprint
 
@@ -144,7 +145,7 @@ def test_the_session_uses_private_throwaway_files_and_the_server_pin(tmp_path, m
         assert stat.S_IMODE(os.stat(key_path).st_mode) == 0o600
         assert open(key_path).read() == "KEY-PEM"
         adapter = session.get_adapter(ENDPOINT)
-        assert isinstance(adapter, trust_http.FingerprintHTTPAdapter)
+        assert isinstance(adapter, FingerprintHTTPAdapter)
         assert adapter.server_fingerprint == "abcd" + "ef" * 30
     assert not os.path.exists(cert_path) and not os.path.exists(key_path)
 
