@@ -37,5 +37,5 @@ fi
 # Clears Redis's folder as snap_daemon, so only once that is handed over.
 ensure_settings
 
-[ -n "$(setting https-port)" ] || snapctl set https-port=6969
-settings_line "" 6969 "" >"$SETTINGS_FILE"
+# A snapshot brings its own settings, and nginx runs with those before the configure hook looks at them.
+keep_settings

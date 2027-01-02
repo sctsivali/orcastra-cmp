@@ -12,7 +12,13 @@ line="$(settings_line "$host" "$port" "$console")"
 # Also every install and update ends here, with the settings the services already run with.
 [ "$line" != "$(cat "$SETTINGS_FILE" 2>/dev/null)" ] || exit 0
 
-IFS='|' read -r _ port_now _ <<<"$(cat "$SETTINGS_FILE" 2>/dev/null || echo '|6969|')"
+# The port nginx holds is no other program's. After a `snap revert` the settings are the old ones again
+# and the file is not, so a running nginx says it itself.
+if [ -f "$RUN_DIR/started" ] && [ -s "$RUN_DIR/nginx.port" ]; then
+  port_now="$(cat "$RUN_DIR/nginx.port")"
+else
+  IFS='|' read -r _ port_now _ <<<"$(cat "$SETTINGS_FILE" 2>/dev/null || echo '|6969|')"
+fi
 "$PYTHON" "$SNAP/bin/snap_settings.py" check "$host" "$port" "$console" "$port_now"
 
 if [ -f "$RUN_DIR/started" ]; then

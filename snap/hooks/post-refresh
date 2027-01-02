@@ -20,10 +20,4 @@ log "$said"
 replace_internals
 ensure_settings
 
-# 1.0.0 stored values its nginx could not start with.
-IFS='|' read -r host port console <<<"$("$PYTHON" "$SNAP/bin/snap_settings.py" clean \
-  "$(setting host)" "$(setting https-port)" "$(setting console-host)")"
-[ "$host" = "$(setting host)" ] || snapctl unset host
-[ "$console" = "$(setting console-host)" ] || snapctl unset console-host
-[ "$port" = "$(setting https-port)" ] || snapctl set https-port="$port"
-settings_line "$host" "$port" "$console" >"$SETTINGS_FILE"
+keep_settings

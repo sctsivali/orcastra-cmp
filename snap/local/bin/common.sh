@@ -258,6 +258,18 @@ nginx_test() { "$SNAP/usr/sbin/nginx" -t -q -p "$D/nginx" -c "$1" -e stderr; }
 settings_line() { printf '%s|%s|%s' "$1" "$2" "$3"; }
 SETTINGS_FILE="$D/.settings"
 
+# What the services are about to start with. A value nginx could not start with, which 1.0.0 stored, goes
+# back to its default: refusing it here would undo the install or the update.
+keep_settings() {
+  local host port console
+  IFS='|' read -r host port console <<<"$("$PYTHON" "$SNAP/bin/snap_settings.py" clean \
+    "$(setting host)" "$(setting https-port)" "$(setting console-host)")"
+  [ "$host" = "$(setting host)" ] || snapctl unset host
+  [ "$console" = "$(setting console-host)" ] || snapctl unset console-host
+  [ "$port" = "$(setting https-port)" ] || snapctl set https-port="$port"
+  settings_line "$host" "$port" "$console" >"$SETTINGS_FILE"
+}
+
 if [ "$(id -u)" = 0 ]; then
   mkdir -p "$RUN_DIR" "$SECRETS_DIR"
   chmod 755 "$RUN_DIR"

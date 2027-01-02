@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -209,8 +210,10 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
     for tool in ("openssl", "flock"):
         (snap / "usr" / "bin" / tool).symlink_to(str(shutil.which(tool)))
     fakes = {
-        snap / "bin" / "python3": "exit 0",
-        snap / "bin" / "snapctl": "exit 0",
+        snap / "bin" / "python3": f'case "$1" in */snap_settings.py) exec {sys.executable} "$@";; esac',
+        snap / "bin" / "snapctl": (
+            'case "$*" in "get https-port") echo 8443;; "get host") echo dashboard.example.com;; esac' if restored else "exit 0"
+        ),
         snap / "bin" / "id": "echo 0",
         # chown USER:GROUP FOLDER... leaves a mark, and only a marked folder is the daemon's.
         snap / "bin" / "stat": 'for last; do :; done; [ -e "$last/.daemon" ] && echo snap_daemon || echo root',
@@ -236,8 +239,39 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
     assert done.returncode == 0, done.stderr
     env = (data / "orcastra.env").read_text()
     assert value(env, "REDIS_PASSWORD") and ("of-the-snapshot" in env) == restored
-    assert (data / ".settings").read_text() == "|6969|", "the last thing the hook writes"
+    # The last thing the hook writes: what nginx starts with, or the configure hook takes the port nginx
+    # holds for another program's and the install is undone.
+    assert (data / ".settings").read_text() == ("dashboard.example.com|8443|" if restored else "|6969|")
     assert all((data / folder / ".daemon").exists() for folder in ("postgres", "redis"))
+
+
+@pytest.mark.parametrize("running, compared", [(True, "8443"), (False, "6969")])
+def test_the_port_nginx_holds_is_not_taken_for_another_programs(tmp_path, running: bool, compared: str) -> None:
+    """After a revert snapd has the old settings again, and `.settings` still has the new ones."""
+    snap, data = tmp_path / "snap", tmp_path / "data"
+    shutil.copytree(BIN, snap / "bin")
+    (data / "run").mkdir(parents=True)
+    (data / ".settings").write_text("|6969|")
+    (data / "run" / "nginx.port").write_text("8443\n")
+    if running:
+        (data / "run" / "started").touch()
+    fakes = {"python3": f'printf "%s\\n" "$@" >"{tmp_path}/asked"; exit 9', "id": "echo 0",
+             "snapctl": '[ "$*" != "get https-port" ] || echo 9443'}
+    for name, body in fakes.items():
+        (snap / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
+        (snap / "bin" / name).chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(REPO / "snap" / "hooks" / "configure")], capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{snap}/bin:{os.environ['PATH']}", "SNAP": str(snap), "SNAP_COMMON": str(data)},
+    )
+    assert done.returncode == 9, done.stderr
+    assert (tmp_path / "asked").read_text().split("\n")[1:6] == ["check", "", "9443", "", compared]
+
+
+def test_a_database_of_a_later_version_is_refused_before_it_is_called_this_versions() -> None:
+    text = (BIN / "run-backend").read_text()
+    look, name, change = (text.index(part) for part in ("-m alembic current", '>"$D/.version"', "-m app.core.db_bootstrap"))
+    assert look < name < change
 
 
 def test_the_services_hand_their_folder_over_as_the_hook_does() -> None:

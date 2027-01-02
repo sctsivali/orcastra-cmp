@@ -80,6 +80,16 @@ def test_the_backup_of_the_old_version_outlives_later_ones(data) -> None:
     assert backups.pick(data, None, NEW).name == "before-1.1.0-20270101T000000Z"
 
 
+def test_after_a_revert_the_data_of_the_version_reverted_to_is_taken(data) -> None:
+    """Not the newest of another version, which is older still."""
+    backups.create(data, to_version="1.1.1", stamp="20270101T000000Z")
+    (data / ".version").write_text("1.1.1")
+    backups.create(data, to_version="1.2.0", stamp="20270201T000000Z")
+    for runs in ("1.2.0", "1.1.1"):
+        # Forward, then back: both times the data of 1.1.1 is what the operator is after.
+        assert backups.pick(data, None, runs).name == "before-1.2.0-20270201T000000Z"
+
+
 def test_two_backups_stay(data) -> None:
     for number in range(1, 5):
         (data / ".version").write_text(f"1.{number}.0")

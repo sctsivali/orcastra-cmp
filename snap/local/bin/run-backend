@@ -28,9 +28,13 @@ rm -rf "/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs"* 2>/dev/null || true
 ORCASTRA_LXD_CERT_DIR="$(mktemp -d "/dev/shm/snap.$SNAP_INSTANCE_NAME.lxd-certs.XXXXXXXXXX")"
 export ORCASTRA_LXD_CERT_DIR
 
+cd "$SNAP/backend"
+# A database of a later version stops the start here, as after a `snap revert`. It stays that version's:
+# the backup before the next update would otherwise take its data for this version's, and replace the
+# copy that is.
+"$PYTHON" -m alembic current >/dev/null
 # From here on the data is this version's; backups.py reads it before the next update.
 printf '%s\n' "$SNAP_VERSION" >"$D/.version"
-cd "$SNAP/backend"
 log "reconciling the database with Alembic"
 "$PYTHON" -m app.core.db_bootstrap
 "$PYTHON" -m alembic upgrade head
