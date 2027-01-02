@@ -360,8 +360,9 @@ export function ImageUploadDialog({ open, onOpenChange, onUploaded }: ImageUploa
         <div className="space-y-4 pt-2">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="grid gap-2">
-              <Label>Cluster *</Label>
+              <Label htmlFor="image-upload-cluster">Cluster *</Label>
               <SearchableSelect
+                id="image-upload-cluster"
                 value={node}
                 onValueChange={selectNode}
                 options={nodeOptions}
@@ -381,8 +382,9 @@ export function ImageUploadDialog({ open, onOpenChange, onUploaded }: ImageUploa
               />
             </div>
             <div className="grid gap-2">
-              <Label>Image Type *</Label>
+              <Label htmlFor="image-upload-type">Image Type *</Label>
               <SearchableSelect
+                id="image-upload-type"
                 value={imageType}
                 onValueChange={(v) => setImageType(v as ImageType)}
                 options={TYPE_OPTIONS}

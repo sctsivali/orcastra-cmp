@@ -52,7 +52,7 @@ test("a tenant with the Rebuild grant gets the item, a hard warning and no empty
 
   const submit = dialog.getByRole("button", { name: /^Rebuild$/ });
   await expect(submit).toBeDisabled();
-  await dialog.getByRole("combobox").first().click();
+  await dialog.getByRole("combobox", { name: /^Image/ }).click();
   await page.getByRole("option", { name: /ubuntu\/24\.04/ }).click();
   await dialog.getByLabel("Type tenant-owned-vm to confirm").fill("tenant-owned-vm");
   await expect(submit).toBeDisabled();

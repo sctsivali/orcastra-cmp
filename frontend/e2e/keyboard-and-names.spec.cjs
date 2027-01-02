@@ -31,6 +31,14 @@ async function expectNamed(page, scope) {
   expect(nameless).toEqual([]);
 }
 
+// Controls that name a panel nobody can find. A closed combobox may name the list it will open.
+async function pointsNowhere(scope) {
+  return scope.evaluate((root) =>
+    [...root.querySelectorAll("[aria-controls]:not([role=combobox])")]
+      .filter((el) => !document.getElementById(el.getAttribute("aria-controls")))
+      .map((el) => el.textContent.trim() || el.getAttribute("aria-label")));
+}
+
 async function tabTo(page, target) {
   for (let i = 0; i < 80; i += 1) {
     await page.keyboard.press("Tab");
@@ -105,6 +113,44 @@ test("the ISO picker on the create form is named", async ({ page }) => {
   await expectNamed(page, page.locator("main"));
 });
 
+test("the upload dialogs name every control", async ({ page }) => {
+  await authenticate(page.context(), "admin");
+  await installApiFixtures(page, "admin");
+  await page.route(/\/api\/v1\/images(\?.*)?$/, (route) => route.fulfill({ json: [{ host: "cluster-a", images: [], total: 0 }] }));
+  await page.route(/\/api\/v1\/storage\/volumes(\?.*)?$/, (route) => route.fulfill({ json: { volumes: [], total: 0, nodes: ["cluster-a"], unreachable_nodes: [] } }));
+  for (const [url, title, pickers] of [
+    ["/inventory/images", "Upload Image", ["Cluster *", "Image Type *"]],
+    ["/inventory/iso-images", "Upload ISO", ["Cluster *"]],
+  ]) {
+    await page.goto(url);
+    await page.getByRole("button", { name: title }).click();
+    const dialog = page.getByRole("dialog", { name: title });
+    for (const name of pickers) await expect(dialog.getByRole("combobox", { name })).toBeVisible();
+    await expectNamed(page, dialog);
+  }
+});
+
+test("each tab of My Keys points at the list it shows", async ({ page }) => {
+  await authenticate(page.context(), "partner");
+  await installApiFixtures(page, "partner");
+  const key = (id, is_expired) => ({
+    id, name: id, node: "cluster-a", project: "default", auth_level: "standard", is_expired,
+    created_at: "2026-01-01T00:00:00Z", expires_at: is_expired ? "2026-02-01T00:00:00Z" : null,
+  });
+  await page.route(/\/api\/v1\/my-keys(\?.*)?$/, (route) =>
+    route.fulfill({ json: { keys: [key("laptop", false), key("old-laptop", true)], total: 2 } }));
+  await page.goto("/my-keys");
+  for (const [name, shown, hidden] of [[/^Expired/, "old-laptop", "laptop"], [/^Active/, "laptop", "old-laptop"], [/^All/, "old-laptop", null]]) {
+    const tab = page.getByRole("tab", { name });
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const panel = page.getByRole("tabpanel", { name });
+    await expect(panel).toHaveAttribute("id", await tab.getAttribute("aria-controls"));
+    await expect(panel.getByRole("cell", { name: shown, exact: true })).toBeVisible();
+    if (hidden) await expect(panel.getByRole("cell", { name: hidden, exact: true })).toHaveCount(0);
+  }
+});
+
 test("the chart controls and usage bars on Monitoring are named", async ({ page }) => {
   await authenticate(page.context(), "partner");
   await installApiFixtures(page, "partner", { monitoringInstanceList: true });
@@ -142,11 +188,7 @@ test("the task dock names a panel only while it shows one", async ({ page }) => 
   await installTaskFixtures(page, "admin");
   await page.goto("/inventory/instances");
   const dock = page.getByTestId("task-dock");
-  // A closed combobox may name the list it will open.
-  const dangling = () => dock.evaluate((root) =>
-    [...root.querySelectorAll("[aria-controls]:not([role=combobox])")]
-      .filter((el) => !document.getElementById(el.getAttribute("aria-controls")))
-      .map((el) => el.textContent.trim() || el.getAttribute("aria-label")));
+  const dangling = () => pointsNowhere(dock);
   const caret = dock.getByRole("button", { name: /(Expand|Collapse) task panel/ });
   await expect(caret).toBeVisible();
   if ((await caret.getAttribute("aria-expanded")) === "true") await caret.click();

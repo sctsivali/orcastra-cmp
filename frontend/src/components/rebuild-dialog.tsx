@@ -481,10 +481,11 @@ export function RebuildDialog({ open, onOpenChange, instance, onDone }: RebuildD
 
             {needsImage && (
               <div className="space-y-2">
-                <Label>
+                <Label htmlFor="rebuild-image">
                   Image {wantType ? <span className="text-muted-foreground">({wantType})</span> : null}
                 </Label>
                 <SearchableSelect
+                  id="rebuild-image"
                   options={imageOptions}
                   value={selectedImageKey}
                   onValueChange={setSelectedImageKey}
