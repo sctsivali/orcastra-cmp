@@ -14,7 +14,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.request_context import get_request_context
@@ -100,14 +100,17 @@ def recovered(action: str, path: str) -> Dict[str, Any]:
 
 def stopping() -> List[Tuple[str, str, str, Dict[str, Any]]]:
     """(action, path, cause, details) for every failure left out so far. The next process starts
-    without this memory, so these are written before the dashboard stops."""
+    without this memory, so these are written before the dashboard stops. Most paths are read again
+    within seconds, so one not seen for an hour had stopped failing, or being read, before that."""
+    now, today = time.monotonic(), datetime.now(timezone.utc)
     with _lock:
         runs = [(action, path, cause, run) for (action, path), found in _runs.items() for (_who, cause), run in found.items()]
         _runs.clear()
     return [
         (action, path, cause, {
             "failures": run.failures, "left_out": run.left_out, "failing_since": run.since.isoformat(),
-            "dashboard_stopped": True,
+            "last_failure": (today - timedelta(seconds=now - run.seen_at)).isoformat(),
+            "dashboard_stopped": now - run.seen_at < REPEAT_ROW_SECONDS,
         })
         for action, path, cause, run in runs if run.left_out
     ]
