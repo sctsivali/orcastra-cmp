@@ -41,6 +41,12 @@ REFUSED = {
     "lxd-exists": (lambda: _lxd(409, "Instance already exists"), 409),
     "lxd-in-use": (lambda: _lxd(400, "Network is in use"), 409),
     "lxd-400": (lambda: _lxd(400, "Invalid devices"), 400),
+    # The cluster's own fault is not the caller's mistake, and it may pass by itself.
+    "lxd-500": (lambda: _lxd(500, "database is locked"), 502),
+    "lxd-bare-500": (lambda: _lxd(500, "Internal Server Error"), 502),
+    "lxd-503": (lambda: _lxd(503, "LXD daemon is shutting down"), 503),
+    "lxd-500-named": (lambda: _lxd(500, "Instance not found"), 404),
+    "lxd-403": (lambda: _lxd(403, "not authorized"), 502),
 }
 FAULTS = {
     "bug": lambda: ValueError("a bug"),
