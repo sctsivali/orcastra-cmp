@@ -85,9 +85,21 @@ def test_after_a_revert_the_data_of_the_version_reverted_to_is_taken(data) -> No
     backups.create(data, to_version="1.1.1", stamp="20270101T000000Z")
     (data / ".version").write_text("1.1.1")
     backups.create(data, to_version="1.2.0", stamp="20270201T000000Z")
+    (data / ".version").write_text("1.2.0")
     for runs in ("1.2.0", "1.1.1"):
         # Forward, then back: both times the data of 1.1.1 is what the operator is after.
         assert backups.pick(data, None, runs).name == "before-1.2.0-20270201T000000Z"
+
+
+def test_once_the_data_is_back_the_next_one_further_back_is_offered(data) -> None:
+    """1.1.1, 1.2.0, 1.3.0 and restored to 1.2.0. Going on to 1.1.1 from there needs its own data."""
+    for old, new, stamp in (("1.1.1", "1.2.0", "20270101T000000Z"), ("1.2.0", "1.3.0", "20270201T000000Z")):
+        (data / ".version").write_text(old)
+        backups.create(data, to_version=new, stamp=stamp)
+    (data / ".version").write_text("1.3.0")
+    backups.restore(data, backups.pick(data, None, "1.2.0"), stamp="20270202T000000Z")
+    assert backups.installed_version(data) == "1.2.0"
+    assert backups.pick(data, None, "1.2.0").name == "before-1.2.0-20270101T000000Z"
 
 
 def test_two_backups_stay(data) -> None:

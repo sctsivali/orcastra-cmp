@@ -126,9 +126,16 @@ sudo snap revert orcastra
 What was changed after the update is not in that copy. It is not deleted either: `restore-backup` keeps
 the current data in `backups/replaced-...`.
 
-If you reverted first and the backend does not start, run `sudo orcastra restore-backup` in the old
-version: it takes the copy made when that version was updated. Version 1.0.0 has no `restore-backup`, so
-there run `sudo snap refresh orcastra` to return to the new version, then the commands above.
+If you reverted first and the backend does not start, restore in the old version: `restore-backup` takes
+the copy made when that version was updated. Then start it. Do not revert a second time.
+
+```bash
+sudo orcastra restore-backup
+sudo snap start orcastra
+```
+
+Version 1.0.0 has no `restore-backup`. There run `sudo snap refresh orcastra` to return to the new
+version, then the commands above.
 
 To hold updates until it suits you: `sudo snap refresh --hold=72h orcastra`.
 

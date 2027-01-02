@@ -158,8 +158,8 @@ def create(data, *, to_version, stamp):
 
 
 def pick(data, name, version):
-    """The backup called `name`, or the one made when this version was left, which a revert came back
-    to, or else the newest one whose data is not already this version's."""
+    """The backup called `name`, or the newest one whose data is not already this version's. After a
+    revert the data is still the later version's, and then it is the one made when this version was left."""
     have = listed(data)
     if name is not None:
         chosen = [path for path, _ in have if path.name == name]
@@ -169,9 +169,10 @@ def pick(data, name, version):
     before = [(path, about) for path, about in have if path.name.startswith("before-")]
     if not before:
         raise Refused("there is no backup here yet; the snap makes one before each update")
-    left = [path for path, about in before if about["from_version"] == version != about["to_version"]]
-    others = [path for path, about in before if about["from_version"] != version]
-    return (left or others or [before[-1][0]])[-1]
+    own = [path for path, about in before if about["from_version"] == version]
+    if own and installed_version(data) != version:
+        return own[-1]
+    return ([path for path, about in before if about["from_version"] != version] or own)[-1]
 
 
 def restore(data, backup, *, stamp):

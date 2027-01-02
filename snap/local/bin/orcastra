@@ -365,11 +365,18 @@ EOF
 The data of version $version is back, from $used.
 What was here until now is kept as $aside.
 
+EOF
+    if [ "$version" = "$SNAP_VERSION" ]; then
+      echo "That is this version. The dashboard is stopped. To start it:"
+      echo "  sudo snap start orcastra"
+    else
+      cat <<EOF
 The dashboard is stopped. To run the version from before the update:
   sudo snap revert orcastra
 To stay on this version, which updates the data again:
   sudo snap start orcastra
 EOF
+    fi
     ;;
 
   logs)

@@ -194,12 +194,19 @@ def test_the_hooks_look_before_they_change_anything() -> None:
         assert 0 < text.index("internal.py") < text.index(first_change), hook
 
 
-@pytest.mark.parametrize("before", ["nothing", "a restored snapshot", "an install the power cut off"])
-def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
+@pytest.fixture
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("before", ["nothing", "a restored snapshot", "a restored snapshot, its port taken", "an install the power cut off"])
+def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str, free_port: int) -> None:
     """Root in the snap may not change a folder of another user, nor that user one of root."""
     snap, data = tmp_path / "snap", tmp_path / "data"
     data.mkdir()
-    restored = before == "a restored snapshot"
+    restored, taken = before.startswith("a restored snapshot"), before.endswith("taken")
     for folder in ("postgres", "redis") if before != "nothing" else ():
         (data / folder).mkdir(mode=0o700)
         if restored:
@@ -212,7 +219,7 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
     fakes = {
         snap / "bin" / "python3": f'case "$1" in */snap_settings.py) exec {sys.executable} "$@";; esac',
         snap / "bin" / "snapctl": (
-            'case "$*" in "get https-port") echo 8443;; "get host") echo dashboard.example.com;; esac' if restored else "exit 0"
+            'case "$*" in "get https-port") echo ' + str(free_port) + ';; "get host") echo dashboard.example.com;; esac' if restored else "exit 0"
         ),
         snap / "bin" / "id": "echo 0",
         # chown USER:GROUP FOLDER... leaves a mark, and only a marked folder is the daemon's.
@@ -232,16 +239,23 @@ def test_an_install_runs_its_hook_to_the_end(tmp_path, before: str) -> None:
     for path, body in fakes.items():
         path.write_text(f"#!/bin/bash\n{body}\n")
         path.chmod(0o755)
-    done = subprocess.run(
-        ["bash", str(REPO / "snap" / "hooks" / "install")], capture_output=True, text=True, timeout=30,
-        env={"PATH": f"{snap}/bin:{os.environ['PATH']}", "SNAP": str(snap), "SNAP_COMMON": str(data)},
-    )
+    with socket.socket() as other:
+        if taken:
+            other.bind(("127.0.0.1", free_port))
+            other.listen()
+        done = subprocess.run(
+            ["bash", str(REPO / "snap" / "hooks" / "install")], capture_output=True, text=True, timeout=30,
+            env={"PATH": f"{snap}/bin:{os.environ['PATH']}", "SNAP": str(snap), "SNAP_COMMON": str(data)},
+        )
+    if taken:
+        assert done.returncode != 0 and "another program" in done.stderr, done.stderr
+        return
     assert done.returncode == 0, done.stderr
     env = (data / "orcastra.env").read_text()
     assert value(env, "REDIS_PASSWORD") and ("of-the-snapshot" in env) == restored
     # The last thing the hook writes: what nginx starts with, or the configure hook takes the port nginx
     # holds for another program's and the install is undone.
-    assert (data / ".settings").read_text() == ("dashboard.example.com|8443|" if restored else "|6969|")
+    assert (data / ".settings").read_text() == (f"dashboard.example.com|{free_port}|" if restored else "|6969|")
     assert all((data / folder / ".daemon").exists() for folder in ("postgres", "redis"))
 
 

@@ -39,3 +39,7 @@ ensure_settings
 
 # A snapshot brings its own settings, and nginx runs with those before the configure hook looks at them.
 keep_settings
+# Nothing of this snap listens yet, so a port that is taken is another program's. The default is left
+# alone: the Docker install an import comes from can still run on it.
+port="$(https_port)"
+[ "$port" = 6969 ] || "$PYTHON" "$SNAP/bin/snap_settings.py" check "" "$port" "" 0
