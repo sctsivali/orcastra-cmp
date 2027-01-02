@@ -20,6 +20,8 @@ export interface LeftoverTrust {
   commands: string[];
   // The removed cluster's hypervisor type, so the fallback hint names the CLI it has.
   clusterType?: string | null;
+  /** What the deletion itself still lacks, when it did not finish. */
+  unfinished?: string;
 }
 
 /**
@@ -40,8 +42,8 @@ export function LeftoverTrustDialog({
         <DialogHeader>
           <DialogTitle>Trust Entries Left on the Cluster</DialogTitle>
           <DialogDescription>
-            {leftover?.clusterId} was removed from this dashboard, but the cluster may still trust
-            its certificates.
+            {leftover?.unfinished ??
+              `${leftover?.clusterId} was removed from this dashboard, but the cluster may still trust its certificates.`}
           </DialogDescription>
         </DialogHeader>
         <Alert>

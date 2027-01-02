@@ -12,7 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.exc import DBAPIError
 
+from app.core.error_sanitizer import public_server_detail
 from app.core.vault_client import VaultClientError
 from app.routers import cluster_registration as routes
 from app.services import cluster_vault_erase
@@ -149,7 +151,7 @@ async def test_a_private_key_left_in_vault_is_not_a_success(world):
         await world.delete()
 
     assert caught.value.status_code == 503
-    assert "Delete it again" in caught.value.detail
+    assert "Delete it again" in caught.value.detail["message"]
     assert not world.db.unbound, "without the binding the organization could not finish the deletion"
     [row] = _outcome(world)
     assert row["result"] == "failure" and row["error_code"] == "DELETE_INCOMPLETE"
@@ -205,14 +207,33 @@ async def test_a_binding_that_could_not_be_removed_is_not_a_success(world):
     assert _outcome(world)[0]["details"]["organization_binding_left"] is True
 
 
+async def test_a_deadlock_on_the_binding_is_tried_again(world):
+    """Out of Vault the cluster is off the list, so nobody could repeat the deletion from there."""
+    execute, failures = world.db.execute, [DBAPIError("DELETE", {}, Exception("deadlock detected"))]
+
+    async def deadlocked(statement):
+        if "organization_clusters" in str(statement) and failures:
+            raise failures.pop()
+        return await execute(statement)
+
+    world.db.execute = deadlocked
+    answer = await world.delete()
+
+    assert answer.success and world.db.unbound
+
+
 async def test_the_commands_for_the_cluster_itself_survive_an_unfinished_deletion(world):
-    """The certificates still trusted there are named now, and again when the deletion is repeated."""
-    world.commands.append("lxc config trust remove 0123456789ab")
+    """The certificates still trusted there are named now, and again when the deletion is repeated.
+
+    Whole: the answer passes the filter every 5xx passes, which cuts a long text."""
+    commands = [f"lxc config trust remove {digit * 64}" for digit in "abc"]
+    world.commands.extend(commands)
     world.vault.refuse = {"certs": 9}
     with pytest.raises(HTTPException) as caught:
         await world.delete()
 
-    assert "lxc config trust remove 0123456789ab" in caught.value.detail
+    shown = public_server_detail(caught.value.status_code, caught.value.detail, "ref")
+    assert shown["commands"] == commands and "Delete it again" in shown["message"]
     assert _outcome(world)[-1]["details"]["manual_trust_commands"] == world.commands
     assert _outcome(world)[-1]["details"]["trust_cleanup_complete"] is False
     assert world.trust["rows"], "the superseded certificates are still tracked for the next try"

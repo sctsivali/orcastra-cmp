@@ -266,6 +266,8 @@ test-frontend: ## Run the frontend checks that exist (typecheck + structural gua
 	@node scripts/checks/check-upload-terminal-durability.mjs
 	@echo "$(COLOR_GREEN)Checking submit guards...$(COLOR_RESET)"
 	@node scripts/checks/check-submit-guards.mjs
+	@echo "$(COLOR_GREEN)Checking partial answers...$(COLOR_RESET)"
+	@node scripts/checks/check-partial-answers.mjs
 	@echo "$(COLOR_GREEN)Checking table scroll containers...$(COLOR_RESET)"
 	@node scripts/checks/check-table-scroll.mjs .
 	@echo "$(COLOR_GREEN)Checking table typography...$(COLOR_RESET)"

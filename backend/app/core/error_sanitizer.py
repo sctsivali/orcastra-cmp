@@ -158,6 +158,8 @@ _STRUCTURED_5XX: Dict[int, Dict[str, str]] = {
         "key_write_failed": "The guest could not write this account's authorized_keys.",
     },
     503: {
+        # routers/cluster_registration.py: the clusters page shows the commands it carries.
+        "cluster_delete_incomplete": "Part of the cluster's registration could not be deleted.",
         "authority_unavailable": "Current access could not be verified. Retry shortly.",
         "identity_provider_unavailable": (
             "The identity provider could not be reached to verify this sign-in. Retry shortly."
@@ -233,10 +235,15 @@ def public_server_detail(status_code: int, detail: Any, reference: str) -> Any:
     for key in ("error", "code"):
         code = detail.get(key)
         if isinstance(code, str) and code in codes:
-            return {
+            shown: Dict[str, Any] = {
                 key: code,
                 "message": sanitize_error(message if isinstance(message, str) else codes[code]),
             }
+            # One by one, so the length limit cannot cut a command in half.
+            commands = detail.get("commands")
+            if isinstance(commands, list) and commands:
+                shown["commands"] = [sanitize_error(command) for command in commands]
+            return shown
     # important: never str() a dict. The operator reads this text, and a repr hides the code from
     # the client that branches on it.
     return sanitize_error(message) if isinstance(message, str) else client_detail(reference)

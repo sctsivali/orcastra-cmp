@@ -75,6 +75,7 @@ from app.services.region_catalog import get_region_catalog
 from app.core.database import get_db
 from app.core import swr
 from app.core.swr import Built
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.shared_cluster_audit import (
     SharedClusterGuardError,
@@ -1604,7 +1605,14 @@ async def delete_cluster(
 
             deleted_rows = 0
             if not left_in_vault:
-                deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
+                try:
+                    deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
+                except (DBAPIError, asyncio.TimeoutError) as exc:
+                    # Once more: the cluster is out of Vault and so off the list, which leaves nobody
+                    # a row to repeat this from, and a lock or a deadlock has often passed by now.
+                    logger.warning("Deleting %s's binding again after: %s", cluster_id, type(exc).__name__)
+                    await db.rollback()
+                    deleted_rows = await asyncio.wait_for(_delete_binding(), timeout=DB_DELETE_TIMEOUT)
             if deleted_rows > 0:
                 forget_cluster_bounds(cluster_id)
                 logger.info(f"Deleted {deleted_rows} OrganizationCluster binding(s) for {cluster_id}")
@@ -1728,12 +1736,14 @@ async def delete_cluster(
                 if left_in_vault
                 else f"{cluster_id} was deleted, but its organization still lists it. Remove it there under Manage Clusters."
             )
-            if manual_trust_commands:
-                unfinished += (
-                    " The cluster may still trust a certificate of this dashboard. Run this on it: "
-                    + "; ".join(manual_trust_commands)
-                )
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=unfinished)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "cluster_delete_incomplete",
+                    "message": unfinished,
+                    "commands": manual_trust_commands,
+                },
+            )
 
         logger.info(f"Successfully completed deletion of cluster {cluster_id}")
 

@@ -65,6 +65,7 @@ import { defineTable, fromSort } from "@/lib/table-filter";
 import { Role } from "@/types/rbac";
 import { clusterStatusMeta } from "@/lib/cluster-status";
 import { inventoryLinks } from "@/lib/inventory-links";
+import { unfinishedDeletion } from "@/lib/partial-answers";
 import { EmptyClustersIllustration } from "@/components/illustrations/scenes/onboarding";
 import { PageReadError } from "@/components/ui/read-error-state";
 import { NoMatchIllustration } from "@/components/illustrations/scenes/states";
@@ -245,6 +246,17 @@ function ClustersContent() {
       // useDeleteCluster.onSuccess reconciles cluster.delete: this page's active queries
       // refetch now, and every other list it touched refetches when its page next mounts.
     } catch (error: any) {
+      const commands = unfinishedDeletion(error);
+      // Part of it is gone, so the row on screen may be too.
+      if (commands) void refetch();
+      if (commands?.length) {
+        setDeleteConfirmModal({ open: false, cluster: null });
+        setDeleteConfirmText("");
+        setLeftoverTrust({
+          clusterId, commands, clusterType: deleteConfirmModal.cluster.cluster_type, unfinished: error.message,
+        });
+        return;
+      }
       toast({
         title: "Could not remove cluster",
         description: error.message || "Try again.",

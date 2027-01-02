@@ -456,7 +456,7 @@ def test_every_binding_create_or_removal_drops_the_bounds(module: str, function:
 
 def test_a_deregistration_drops_the_bounds() -> None:
     source = (Path(integrations.__file__).resolve().parents[1] / "routers" / "cluster_registration.py").read_text()
-    after_delete = source.split("deleted_rows = await asyncio.wait_for(_delete_binding()", 1)[1][:400]
+    after_delete = source.rsplit("deleted_rows = await asyncio.wait_for(_delete_binding()", 1)[1][:400]
     assert "forget_cluster_bounds(cluster_id)" in after_delete
 
 
