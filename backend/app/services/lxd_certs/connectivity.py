@@ -1,7 +1,7 @@
 """Connecting to a cluster and observing whether it answers and trusts the dashboard."""
 
 import logging
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 from pylxd import Client
@@ -9,7 +9,7 @@ from pylxd import Client
 from app.core.cluster_endpoints import ClusterEndpointRefused, require_cluster_endpoint
 from app.core.url_safety import normalize_endpoint
 from app.services.lxd import cert_files, health
-from app.services.lxd.connection import DEFAULT_LXD_TIMEOUT, FingerprintHTTPAdapter
+from app.services.lxd.connection import DEFAULT_LXD_TIMEOUT, FingerprintHTTPAdapter, one_off_session
 from app.services.lxd.exceptions import LXDLocalStorageError
 
 from .pinning import PinState, fetch_server_fingerprint
@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 # raw exception text and can carry Vault URLs and paths.
 _TRIPPED_UNREACHABLE = "Cluster recently unreachable - retry shortly"
 _TRIPPED_REFUSED = "Cluster recently refused the dashboard's certificate - retry shortly"
+
+
+def _stored_pin(metadata: Dict[str, Any]) -> Optional[str]:
+    """The fingerprint this cluster was registered with, or None before its first connection."""
+    pin = PinState.from_metadata(metadata)
+    return pin.fingerprint if pin is not None else None
 
 
 class ConnectivityMixin:
@@ -78,11 +84,18 @@ class ConnectivityMixin:
             # constructor probe and every later client.api call on this standalone client
             # block forever against a peer that accepts TCP then goes silent. Same value as
             # the pooled clients LXDConnectionManager builds.
+            # important: pylxd's own session follows a redirect, and the rule above judged this
+            # endpoint, not where its answer points. Given a session, pylxd takes the certificate
+            # and `verify` from it.
+            session = one_off_session(_stored_pin(metadata) or fetch_server_fingerprint(endpoint))
+            session.cert = (cert_path, key_path)
+            session.verify = False
             client = Client(
                 endpoint=endpoint,
                 cert=(cert_path, key_path),
                 verify=False,
-                timeout=DEFAULT_LXD_TIMEOUT
+                timeout=DEFAULT_LXD_TIMEOUT,
+                session=session,
             )
 
             logger.info(f"Created standalone connection to {cluster_id}")
@@ -178,8 +191,7 @@ class ConnectivityMixin:
             # since a probe must not mint one.
             get = requests.get
             session = None
-            pin = PinState.from_metadata(metadata)
-            held_to = pin.fingerprint if pin is not None else None
+            held_to = _stored_pin(metadata)
             if not held_to and identify:
                 held_to = fetch_server_fingerprint(endpoint)
             if held_to:
