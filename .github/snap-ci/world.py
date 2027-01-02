@@ -302,7 +302,8 @@ def features():
             "cluster_id": f"own-{port}", "display_name": "own", "endpoint": f"https://127.0.0.1:{port}",
         }, {"Authorization": f"Bearer {session['access_token']}"}, cert="newcomer")
         check(f"port {port} of the dashboard is no cluster", status == 422, body)
-    ends = time.time() + 150
+    # A removal that met a sealed OpenBao is tried again after 15 s, 1 min and 5 min.
+    ends = time.time() + 420
     while leaver_key() != 401 and time.time() < ends:
         time.sleep(3)
     check("the API key of a revoked Administrator ends", leaver_key() == 401)
