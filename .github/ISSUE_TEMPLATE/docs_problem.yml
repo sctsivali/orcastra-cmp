@@ -40,7 +40,7 @@ body:
     attributes:
       label: Orcastra Version
       description: Only if the problem depends on the version you run
-      placeholder: 1.1.0
+      placeholder: 1.1.1
     validations:
       required: false
 
