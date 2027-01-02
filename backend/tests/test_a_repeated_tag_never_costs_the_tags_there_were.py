@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import event, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.models.db_models import Tag, TagAssignment, TagCategory
 from app.models.schemas import BulkTagAssignRequest
@@ -85,6 +85,23 @@ async def test_a_tag_that_cannot_exist_is_named_and_the_rest_is_saved(service) -
     answer = await service.set_resource_tags(tags=["prod", "no spaces allowed!", "blue"], **VM)
     assert not answer.success and answer.failed_tags == ["no spaces allowed!"]
     assert await _tags(service) == ["blue", "prod"]
+
+
+async def test_a_tag_that_could_not_be_looked_up_costs_none_of_them(service, monkeypatch) -> None:
+    """Saving the rest would drop a tag the resource has and the user asked to keep."""
+    await service.set_resource_tags(tags=["alpha", "beta"], **VM)
+    found = service.get_or_create_tag
+
+    async def flaky(name: str, *args: Any, **kwargs: Any) -> Tag:
+        if name == "beta":
+            raise OperationalError("SELECT", {}, Exception("connection reset"))
+        return await found(name, *args, **kwargs)
+
+    monkeypatch.setattr(service, "get_or_create_tag", flaky)
+    answer = await service.set_resource_tags(tags=["alpha", "beta", "gamma"], **VM)
+    assert not answer.success and answer.failed_tags == ["beta"] and answer.assigned_tags == []
+    assert "No tag was changed" in answer.message
+    assert await _tags(service) == ["alpha", "beta"]
 
 
 async def test_a_save_of_only_unusable_names_changes_nothing(service) -> None:

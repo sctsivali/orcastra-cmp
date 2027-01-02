@@ -38,6 +38,7 @@ import { ProjectDeleteDialog, ProjectEditDialog } from "./project-card-dialogs";
 import { NodeLink } from "@/components/ui/node-link";
 import { useByteFormat } from "@/hooks/use-byte-format";
 import { inventoryLinks } from "@/lib/inventory-links";
+import { unsavedTags } from "@/lib/partial-answers";
 import { useNavigationProgress } from "@/components/navigation/navigation-progress";
 import { useMigrationCapabilities } from "@/hooks/use-read-only-mode";
 
@@ -142,10 +143,12 @@ export function ProjectCard({ project, projectKey, rowProps, instanceCount, coun
       return;
     }
     try {
-      await updateProjectTags.mutateAsync({
+      const saved = await updateProjectTags.mutateAsync({
         host: project.host,
         projectName: project.name,
         tags: newTags });
+      const unsaved = unsavedTags(saved);
+      if (unsaved) throw new Error(unsaved);
       toast({
         title: "Tags updated",
         description: `Tags for project '${project.name}' have been updated.`,

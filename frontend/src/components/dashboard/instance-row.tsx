@@ -47,6 +47,7 @@ import { useConsoleStore } from "@/lib/console-store";
 import { VMInfo } from "@/types";
 import { useTenantAccess } from "@/hooks/use-tenant-access";
 import { instanceStatusDisplay } from "@/lib/instance-status";
+import { unsavedTags } from "@/lib/partial-answers";
 import { useActorQueryScope } from "@/hooks/use-query-scope";
 
 interface InstanceRowProps {
@@ -95,12 +96,14 @@ export function InstanceRow({ vm, onTagsUpdate, isReadOnly = false }: InstanceRo
       return;
     }
     try {
-      await updateInstanceTags.mutateAsync({
+      const saved = await updateInstanceTags.mutateAsync({
         host: vm.host,
         instanceName: vm.name,
         tags: newTags,
         project: vm.project || "default" });
       if (activeActorScopeRef.current !== requestActorScope) return;
+      const unsaved = unsavedTags(saved);
+      if (unsaved) throw new Error(unsaved);
       toast({
         title: "Tags updated",
         description: `Tags for ${vm.name} have been updated.`,

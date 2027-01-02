@@ -42,6 +42,7 @@ import { useByteFormat } from "@/hooks/use-byte-format";
 import { cn } from "@/lib/utils";
 import { capacityReading } from "@/lib/capacity-reading";
 import { storageReading } from "@/lib/storage-reading";
+import { unsavedTags } from "@/lib/partial-answers";
 import { usageLevel } from "@/lib/usage-tone";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { UsageBar } from "@/components/ui/usage-bar";
@@ -143,10 +144,12 @@ export function NodeStatusCard({ node, onViewDetails, onTagsUpdate }: NodeStatus
       return;
     }
     try {
-      await updateNodeTags.mutateAsync({
+      const saved = await updateNodeTags.mutateAsync({
         nodeName: node.name,
         tags: newTags,
       });
+      const unsaved = unsavedTags(saved);
+      if (unsaved) throw new Error(unsaved);
       toast({
         title: "Tags updated",
         description: `Tags for cluster '${node.name}' have been updated.`,
