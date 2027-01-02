@@ -1638,11 +1638,12 @@ function InstanceCreateFormContent() {
                   the VM boots from, attached at create with a high boot priority. */}
               {bootFromIso ? (
                 <div className="grid gap-2">
-                  <Label className="flex items-center gap-2">
+                  <Label htmlFor="create-iso" className="flex items-center gap-2">
                     <Disc className="h-4 w-4" />
                     Boot ISO *
                   </Label>
                   <SearchableSelect
+                    id="create-iso"
                     value={
                       form.selectedIso
                         ? `${form.selectedIsoPool}/${form.selectedIso}`
